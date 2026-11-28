@@ -105,7 +105,7 @@
     var title = (s.group || 'без группы') + (s.loadNo && s.loadNo !== 1 ? ' · замес ' + s.loadNo : '');
     var line2 = T.ruDate(s.date) + ' · ' + (c.kind === 'TMR' ? 'TMR' : c.kind) + ' · проб: ' + c.n + (c.nref ? ' + остатки' : '');
     var right = c.n >= st.p.nMin && c.kind === 'TMR' && T.isNum(c.worst) ? '<span class="tag ' + cvClass(c.worst, st) + '">CV ' + T.fix(c.worst, 1) + '\u00A0%</span>' : '';
-    return '<a class="item" href="#/s/' + rec.id + '"><div><div class="item-title">' + esc(title) + '</div><div class="item-meta">' + esc(line2) +
+    return '<a class="item" href="#/s/' + esc(encodeURIComponent(rec.id)) + '"><div><div class="item-title">' + esc(title) + '</div><div class="item-meta">' + esc(line2) +
       (rec.author ? ' · ' + esc(rec.author) : '') + '</div></div><div>' + right + '</div><div class="item-tags">' +
       (c.n ? tag(c.struct) + (c.kind === 'TMR' ? tag(c.unif) : '') + tag(c.sort) : '<span class="tag">нет проб</span>') + '</div></a>';
   }

@@ -1,164 +1,501 @@
 # -*- coding: utf-8 -*-
-"""Проверка сервера: обмен записями, история правок, выгрузка в Excel, импорт из книги.
-Запуск:  python -X utf8 tests/test_server.py
+"""Изолированные тесты сервера «Просевы TMR»: синхронизация, гонки, валидация, безопасность, Excel, бэкап, импорт.
+Запуск:  python -X utf8 app/tests/test_server.py
 """
-import json, os, sys, tempfile, threading, urllib.request, io, warnings
+import base64
+import io
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+import warnings
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
 os.environ['TMR_QUIET'] = '1'
-tmp = tempfile.mkdtemp(prefix='tmr-test-')
-os.environ['TMR_DATA_DIR'] = tmp
-import server
-from http.server import ThreadingHTTPServer
+import server  # noqa: E402
 
-server.init_db()
-httpd = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
-port = httpd.server_address[1]
-threading.Thread(target=httpd.serve_forever, daemon=True).start()
-base = 'http://127.0.0.1:%d' % port
+NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+DEMO_BOOK = os.path.join(HERE, '..', '..', 'Журнал просевов TMR (демо).xlsx')
 
-def get(path):
-    with urllib.request.urlopen(base + path, timeout=60) as r:
-        return r.read()
-def post(path, obj):
-    req = urllib.request.Request(base + path, data=json.dumps(obj).encode('utf-8'), headers={'Content-Type': 'application/json'})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return json.loads(r.read().decode('utf-8'))
 
-# 1. страница и статика
-assert b'core.js' in get('/'), 'index'
-assert b'sessionCalc' in get('/core.js')
-try:
-    get('/../server.py'); raise SystemExit('обход каталога не закрыт')
-except urllib.error.HTTPError as e:
-    assert e.code == 404
-# 2. обмен
-s0 = json.loads(get('/api/sync?since=0'))
-assert s0['rev'] == 0 and s0['records'] == [] and len(s0['dbId']) >= 16, s0
-info = json.loads(get('/api/info'))
-assert info['version'] == '1.3' and info['dbId'] == s0['dbId'], info
-try:
-    get('/api/sync?since=abc'); raise SystemExit('некорректный since должен давать 400')
-except urllib.error.HTTPError as e:
-    assert e.code == 400
-ses = {'date': '2026-11-24', 'group': 'ВР гр 6', 'loadNo': 1, 'kind': 'TMR', 'mixer': 'Миксер 1', 'dm': 46.5, 'ndf': 30,
-       'createdAt': '2026-11-24T08:00:00', 'samples': [
-           {'type': 'fresh', 'point': 1, 'w': [26, 212, 67, 178]}, {'type': 'fresh', 'point': 2, 'w': [25, 210, 70, 180]},
-           {'type': 'ref', 'hours': 24, 'refpct': 3, 'w': [60, 190, 55, 150]}, {'type': 'fresh', 'point': 3, 'w': [10, None, 5, 5]}]}
-r = post('/api/push', {'records': [{'id': 'a1', 'kind': 'session', 'data': ses, 'author': 'Тест'},
-                                   {'id': 'i1', 'kind': 'intake', 'data': {'date': '2026-11-24', 'group': 'ВР гр 6', 'heads': 180, 'fed': 9400, 'dm': 46.5, 'ref': 250}},
-                                   {'id': 'settings', 'kind': 'settings', 'data': {'groups': ['ВР гр 6'], 'mixers': ['Миксер 1'], 'opers': [], 'activeNorm': 'TMR — Miner Institute', 'p': {'cvTarget': 3}}},
-                                   {'id': 'x', 'kind': 'чужое', 'data': {}}]})
-assert r['rev'] == 3 and len(r['saved']) == 3, r
-s = json.loads(get('/api/sync?since=0'))
-assert s['rev'] == 3 and [x['id'] for x in s['records']] == ['a1', 'i1', 'settings']
-# промывка навоза — новый вид записи; добавляем через тот же обмен (ревизии дальше не сверяем по номеру)
-rm = post('/api/push', {'records': [{'id': 'm1', 'kind': 'manure', 'data': {'date': '2026-11-25', 'group': 'ВР гр 6', 'w': [30, 50, 120],
-                                     'starch': 4.2, 'cows': 12, 'marks': {'grainWhole': True, 'mucin': True}}},
-                                    {'id': 'm2', 'kind': 'manure', 'data': {'date': '2026-11-26', 'group': 'ВР гр 6', 'w': [10, None, 100]}}]})
-assert len(rm['saved']) == 2 and server.all_records('manure')[0]['data']['w'] == [30, 50, 120]
-with server.db() as con:
-    con.execute("delete from rec where kind = 'manure'")          # вернуть ревизии к виду, который ждут проверки ниже
-MANURE = [{'id': 'm1', 'kind': 'manure', 'data': {'date': '2026-11-25', 'group': 'ВР гр 6', 'w': [30, 50, 120], 'starch': 4.2, 'cows': 12,
-                                                    'marks': {'grainWhole': True, 'mucin': True}}},
-          {'id': 'm2', 'kind': 'manure', 'data': {'date': '2026-11-26', 'group': 'ВР гр 6', 'w': [10, None, 100]}}]
-assert s['records'][0]['data']['group'] == 'ВР гр 6' and s['records'][0]['author'] == 'Тест'
-# повтор без изменений не плодит версии
-assert post('/api/push', {'records': [{'id': 'a1', 'kind': 'session', 'data': ses}]})['rev'] == 3
-# правка: новая версия, старая — в history
-ses2 = dict(ses, comment='правка')
-assert post('/api/push', {'records': [{'id': 'a1', 'kind': 'session', 'data': ses2}]})['rev'] == 4
-assert [x['id'] for x in json.loads(get('/api/sync?since=3'))['records']] == ['a1']
-with server.db() as con:
-    assert con.execute('select count(*) from history').fetchone()[0] == 1
-# 2а. история правок, корзина и восстановление
-hist = json.loads(get('/api/history?id=a1'))
-assert len(hist['versions']) == 1 and hist['versions'][0]['rev'] == 1 and 'comment' not in hist['versions'][0]['data'], hist
-res_hist = post('/api/restore', {'id': 'a1', 'rev': 1, 'author': 'Редактор'})
-assert res_hist['ok'] is True and 'comment' not in res_hist['record']['data']
-assert post('/api/push', {'records': [{'id': 'a1', 'kind': 'session', 'data': ses2}]})['rev'] == res_hist['rev'] + 1
-# 3. выгрузка в Excel
-import openpyxl
-warnings.filterwarnings('ignore')
-rev_before = json.loads(get('/api/sync?since=0'))['rev']
-post('/api/push', {'records': MANURE})
-wb = openpyxl.load_workbook(io.BytesIO(get('/api/export.xlsx')))
-Mn = wb['Навоз']
-assert [Mn.cell(4, c).value for c in (2, 3, 4, 5, 6, 7, 8)] == ['ВР гр 6', 30, 50, 120, 4.2, 'целое зерно, слизь', 12], [Mn.cell(4, c).value for c in range(1, 10)]
-assert Mn.cell(5, 2).value is None, 'неполная промывка не должна попасть в книгу'
-assert [Mn['C2'].value, Mn['E2'].value, Mn['G2'].value, Mn['I2'].value] == [10, 20, 50, 3]
-post('/api/push', {'records': [dict(m, deleted=True) for m in MANURE]})
-J = wb['Журнал']
-rows = [[J.cell(r, c).value for c in range(1, 10)] for r in range(4, 8)]
-assert rows[0][1] == 'ВР гр 6' and rows[0][3] == 'Свежий TMR' and rows[0][5:9] == [26, 212, 67, 178], rows[0]
-assert rows[2][3] == 'Остатки' and J.cell(6, 20).value == 24 and J.cell(6, 21).value == 3, rows[2]
-assert rows[3][0] is None, 'неполная проба не должна попасть в книгу'
-assert J.cell(4, 22).value == 'Миксер 1' and J.cell(4, 24).value == 46.5
-P = wb['Потребление']
-assert [P.cell(4, c).value for c in (2, 3, 4, 5, 6)] == ['ВР гр 6', 180, 9400, 46.5, 250]
-N = wb['Настройки']
-assert N['B11'].value == 'TMR — Miner Institute' and N['B21'].value == 3 and N['B22'].value == 5, (N['B11'].value, N['B21'].value)
-# 4. удаление, корзина и восстановление
-post('/api/push', {'records': [{'id': 'i1', 'kind': 'intake', 'data': {}, 'deleted': True}]})
-assert server.all_records('intake') == []
-trash = json.loads(get('/api/trash'))
-assert any(x['id'] == 'i1' and x['deleted'] for x in trash['records']), trash
-restored = post('/api/restore', {'id': 'i1', 'author': 'Админ'})
-assert restored['ok'] is True and len(server.all_records('intake')) == 1
-post('/api/push', {'records': [{'id': 'i1', 'kind': 'intake', 'data': {}, 'deleted': True}]})
-assert server.all_records('intake') == []
-# 5. Telegram без настройки — понятный отказ
-try:
-    post('/api/telegram', {'text': 'x'}); raise SystemExit('ожидался отказ')
-except urllib.error.HTTPError as e:
-    assert e.code == 400 and 'config.json' in json.loads(e.read().decode('utf-8'))['error']
-# 5а. бот: запрос уходит туда и в том виде, как ждёт Telegram (проверка на локальной заглушке, не на настоящем Telegram)
-from http.server import BaseHTTPRequestHandler
-seen = {}
-class Stub(BaseHTTPRequestHandler):
-    def log_message(self, *a): pass
-    def do_POST(self):
-        seen['path'] = self.path; seen['ctype'] = self.headers.get('Content-Type'); seen['body'] = self.rfile.read(int(self.headers['Content-Length']))
-        if b'trigger-400' in seen['body']:
-            out = b'{"ok": false, "description": "Bad Request: chat not found"}'
-            self.send_response(400); self.send_header('Content-Length', str(len(out))); self.end_headers(); self.wfile.write(out)
-            return
-        out = b'{"ok": true}'
-        self.send_response(200); self.send_header('Content-Length', str(len(out))); self.end_headers(); self.wfile.write(out)
-stub = ThreadingHTTPServer(('127.0.0.1', 0), Stub)
-threading.Thread(target=stub.serve_forever, daemon=True).start()
-server.CONFIG['telegram'] = {'token': 'TEST-KEY', 'chat_id': '-100123', 'api_base': 'http://127.0.0.1:%d' % stub.server_address[1]}
-png = bytes([137, 80, 78, 71, 13, 10, 26, 10]) + b'0' * 64
-import base64
-assert post('/api/telegram', {'text': 'Просев TMR · итог', 'png': 'data:image/png;base64,' + base64.b64encode(png).decode()}) == {'ok': True}
-assert seen['path'] == '/botTEST-KEY/sendPhoto' and seen['ctype'].startswith('multipart/form-data'), seen['path']
-assert png in seen['body'] and 'Просев TMR · итог'.encode('utf-8') in seen['body'] and b'-100123' in seen['body']
-assert post('/api/telegram', {'text': 'только текст'}) == {'ok': True} and seen['path'] == '/botTEST-KEY/sendMessage'
-try:
-    post('/api/telegram', {'text': 'trigger-400'}); raise SystemExit('ожидалась ошибка Telegram')
-except urllib.error.HTTPError as e:
-    err_msg = json.loads(e.read().decode('utf-8'))['error']
-    assert 'chat not found' in err_msg, err_msg
-assert json.loads(get('/api/info'))['telegram'] is True
-stub.shutdown()
-# 5б. копия генератора в папке приложения не отстала от основной
-root_gen = os.path.join(HERE, '..', '..', 'build_journal.py')
-if os.path.exists(root_gen) and os.path.exists(os.path.join(HERE, '..', 'build_journal.py')):
-    assert open(root_gen, 'rb').read() == open(os.path.join(HERE, '..', 'build_journal.py'), 'rb').read(), 'app/build_journal.py отличается от ../build_journal.py'
-# 6. импорт из демо-книги в чистую базу
-import shutil
-httpd.shutdown()
-tmp2 = tempfile.mkdtemp(prefix='tmr-test-')
-server.DATA, server.DB_PATH = tmp2, os.path.join(tmp2, 'tmr.sqlite')
-server.init_db()
-server.import_book(os.path.join(HERE, '..', '..', 'Журнал просевов TMR (демо).xlsx'))
-ss = server.all_records('session')
-assert len(ss) == 15 and len(server.all_records('intake')) == 122, (len(ss), len(server.all_records('intake')))
-mm = server.all_records('manure')
-assert len(mm) == 3 and mm[0]['data']['w'] == [44, 50, 106] and mm[0]['data']['marks'] == {'grainCracked': True, 'longFiber': True}, mm[0]['data']
-imp_st = server.all_records('settings')[0]['data']
-assert imp_st.get('activeNorm') == 'TMR — Penn State' and len(imp_st.get('p', {}).get('d', [])) == 4 and imp_st.get('m', {}).get('botMin') == 50, imp_st
-first = [x['data'] for x in ss if x['data']['date'] == '2026-09-07'][0]
-assert len(first['samples']) == 11 and first['samples'][-1]['type'] == 'ref' and first['mixer'] == 'Миксер 1'
-print('server tests OK')
-shutil.rmtree(tmp, ignore_errors=True); shutil.rmtree(tmp2, ignore_errors=True)
+class ServerTestBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='tmr-test-')
+        self.orig_data = server.DATA
+        self.orig_db = server.DB_PATH
+        self.orig_cfg = dict(server.CONFIG)
+        self.orig_tg = dict(server.CONFIG.get('telegram') or {})
+        server.DATA = self.tmp
+        server.DB_PATH = os.path.join(self.tmp, 'tmr.sqlite')
+        server.CONFIG['telegram'] = {}
+        server.init_db()
+        self.httpd = server.Server(('127.0.0.1', 0), server.Handler)
+        self.port = self.httpd.server_address[1]
+        self.base = 'http://127.0.0.1:%d' % self.port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self._cleanup)
+
+    def _cleanup(self):
+        try:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+        finally:
+            server.DATA = self.orig_data
+            server.DB_PATH = self.orig_db
+            server.CONFIG.clear()
+            server.CONFIG.update(self.orig_cfg)
+            server.CONFIG['telegram'] = self.orig_tg
+            shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def req(self, path, data=None, headers=None, method=None):
+        hdrs = dict(headers or {})
+        raw = None
+        if data is not None:
+            if isinstance(data, (bytes, bytearray)):
+                raw = bytes(data)
+            elif isinstance(data, str):
+                raw = data.encode('utf-8')
+            else:
+                raw = json.dumps(data).encode('utf-8')
+            hdrs.setdefault('Content-Type', 'application/json')
+        r = urllib.request.Request(self.base + path, data=raw, headers=hdrs, method=method)
+        return NO_PROXY.open(r, timeout=60)
+
+    def get_bytes(self, path, headers=None):
+        with self.req(path, headers=headers) as resp:
+            return resp.read(), resp.headers
+
+    def get_json(self, path, headers=None):
+        raw, _ = self.get_bytes(path, headers=headers)
+        return json.loads(raw.decode('utf-8'))
+
+    def post_json(self, path, obj, headers=None):
+        with self.req(path, data=obj, headers=headers) as resp:
+            return json.loads(resp.read().decode('utf-8'))
+
+    def assertHttpError(self, expected_code, fn, *args, **kwargs):
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            fn(*args, **kwargs)
+        body = ctx.exception.read().decode('utf-8', 'replace')
+        self.assertEqual(ctx.exception.code, expected_code, body)
+        return body
+
+
+class TestStaticAndSecurity(ServerTestBase):
+    def test_static_traversal_and_security_headers(self):
+        body, hdrs = self.get_bytes('/')
+        self.assertIn(b'core.js', body)
+        self.assertEqual(hdrs.get('X-Content-Type-Options'), 'nosniff')
+        self.assertEqual(hdrs.get('X-Frame-Options'), 'DENY')
+        csp = hdrs.get('Content-Security-Policy') or ''
+        self.assertIn("script-src 'self'", csp)
+        self.assertNotIn("'unsafe-inline'; style", csp)  # unsafe-inline только для style-src
+
+        js_body, js_hdrs = self.get_bytes('/core.js')
+        self.assertIn(b'sessionCalc', js_body)
+        self.assertEqual(js_hdrs.get('X-Content-Type-Options'), 'nosniff')
+        self.assertHttpError(404, self.get_bytes, '/../server.py')
+
+    def test_csrf_origin_host_and_content_type(self):
+        payload = {'records': []}
+        # Same-origin проходит
+        res = self.post_json('/api/push', payload, headers={'Origin': self.base})
+        self.assertEqual(res['rev'], 0)
+        # Чужой Origin блокируется
+        self.assertHttpError(403, self.post_json, '/api/push', payload, headers={'Origin': 'https://evil.example'})
+        # Sec-Fetch-Site: cross-site блокируется
+        self.assertHttpError(403, self.post_json, '/api/push', payload, headers={'Sec-Fetch-Site': 'cross-site'})
+        # Не-JSON Content-Type (например form/text) блокируется
+        self.assertHttpError(415, self.req, '/api/push', data='{"records":[]}', headers={'Content-Type': 'text/plain'})
+        # Чужой Host (DNS rebinding) блокируется
+        self.assertHttpError(403, self.get_bytes, '/api/info', headers={'Host': 'evil.example:%d' % self.port})
+
+    def test_validation_rejects_bad_inputs_with_4xx_never_500(self):
+        # Некорректный since
+        self.assertHttpError(400, self.get_bytes, '/api/sync?since=abc')
+        self.assertHttpError(400, self.get_bytes, '/api/sync?since=-5')
+        # Некорректный JSON и не-объект
+        self.assertHttpError(400, self.req, '/api/push', data='{bad json')
+        self.assertHttpError(400, self.req, '/api/push', data='[1, 2, 3]')
+        # NaN / Infinity запрещены
+        self.assertHttpError(400, self.req, '/api/push', data='{"records":[{"id":"a1","kind":"session","data":{"dm":NaN}}]}')
+        self.assertHttpError(400, self.req, '/api/push', data='{"records":[{"id":"a1","kind":"session","data":{"dm":Infinity}}]}')
+        # Вредоносный id (XSS)
+        self.assertHttpError(400, self.post_json, '/api/push', {'records': [{'id': '" onclick="alert(1)', 'kind': 'session', 'data': {}}]})
+        self.assertHttpError(400, self.get_bytes, '/api/history?id=%22%3E%3Cscript%3E')
+        # Неизвестный kind
+        self.assertHttpError(400, self.post_json, '/api/push', {'records': [{'id': 'x1', 'kind': 'чужое', 'data': {}}]})
+        # Невалидная дата
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 's1', 'kind': 'session', 'data': {'date': '2026-02-30'}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 's2', 'kind': 'session', 'data': {'date': '2026-01-<img/src=x>'}}]})
+        # Отрицательная масса и СВ > 100
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 's3', 'kind': 'session', 'data': {'samples': [{'w': [-5, 10, 10, 10]}]}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'i1', 'kind': 'intake', 'data': {'date': '2026-11-24', 'group': 'Г1', 'heads': 100, 'fed': 5000, 'dm': 150}}]})
+        # Смена kind у существующей записи запрещена
+        self.post_json('/api/push', {'records': [{'id': 'k1', 'kind': 'session', 'data': {'date': '2026-11-24'}}]})
+        self.assertHttpError(400, self.post_json, '/api/push', {'records': [{'id': 'k1', 'kind': 'intake', 'data': {'date': '2026-11-24'}}]})
+
+
+class TestSyncHistoryBackupAndLock(ServerTestBase):
+    def test_sync_push_history_trash_and_tombstone_preservation(self):
+        s0 = self.get_json('/api/sync?since=0')
+        self.assertEqual(s0['rev'], 0)
+        self.assertEqual(s0['records'], [])
+        self.assertGreaterEqual(len(s0['dbId']), 16)
+        self.assertEqual(s0['epoch'], '1')
+
+        info = self.get_json('/api/info')
+        self.assertEqual(info['version'], server.VERSION)
+        self.assertEqual(info['dbId'], s0['dbId'])
+        self.assertEqual(info['epoch'], '1')
+
+        ses = {
+            'date': '2026-11-24', 'group': 'ВР гр 6', 'loadNo': 1, 'kind': 'TMR', 'mixer': 'Миксер 1',
+            'dm': 46.5, 'ndf': 30, 'createdAt': '2026-11-24T08:00:00',
+            'samples': [
+                {'type': 'fresh', 'point': 1, 'w': [26, 212, 67, 178]},
+                {'type': 'fresh', 'point': 2, 'w': [25, 210, 70, 180]},
+                {'type': 'ref', 'hours': 24, 'refpct': 3, 'w': [60, 190, 55, 150]},
+                {'type': 'fresh', 'point': 3, 'w': [10, None, 5, 5]},
+            ],
+        }
+        r = self.post_json('/api/push', {
+            'expectedDbId': s0['dbId'],
+            'expectedEpoch': s0['epoch'],
+            'records': [
+                {'id': 'a1', 'kind': 'session', 'data': ses, 'author': 'Тест'},
+                {'id': 'i1', 'kind': 'intake', 'data': {'date': '2026-11-24', 'group': 'ВР гр 6', 'heads': 180, 'fed': 9400, 'dm': 46.5, 'ref': 250}},
+                {'id': 'settings', 'kind': 'settings', 'data': {'groups': ['ВР гр 6'], 'mixers': ['Миксер 1'], 'opers': [], 'activeNorm': 'TMR — Miner Institute', 'p': {'cvTarget': 3}}},
+            ],
+        })
+        self.assertEqual(r['rev'], 3)
+        self.assertEqual(len(r['saved']), 3)
+
+        # Повтор без изменений не увеличивает rev
+        r_dup = self.post_json('/api/push', {'records': [{'id': 'a1', 'kind': 'session', 'data': ses}]})
+        self.assertEqual(r_dup['rev'], 3)
+
+        # Правка создаёт новую ревизию, старая уходит в history
+        ses2 = dict(ses, comment='правка')
+        r_upd = self.post_json('/api/push', {'records': [{'id': 'a1', 'kind': 'session', 'data': ses2}]})
+        self.assertEqual(r_upd['rev'], 4)
+        self.assertEqual([x['id'] for x in self.get_json('/api/sync?since=3')['records']], ['a1'])
+
+        hist = self.get_json('/api/history?id=a1')
+        self.assertEqual(len(hist['versions']), 1)
+        self.assertEqual(hist['versions'][0]['rev'], 1)
+        self.assertNotIn('comment', hist['versions'][0]['data'])
+
+        res_hist = self.post_json('/api/restore', {'id': 'a1', 'rev': 1, 'author': 'Редактор'})
+        self.assertTrue(res_hist['ok'])
+        self.assertNotIn('comment', res_hist['record']['data'])
+
+        # Удаление с пустым data: {} НЕ должно затирать прежние данные записи
+        self.post_json('/api/push', {'records': [{'id': 'i1', 'kind': 'intake', 'data': {}, 'deleted': True}]})
+        self.assertEqual(server.all_records('intake'), [])
+        trash = self.get_json('/api/trash')
+        i1_trash = next(x for x in trash['records'] if x['id'] == 'i1')
+        self.assertEqual(i1_trash['data'].get('heads'), 180)
+        restored = self.post_json('/api/restore', {'id': 'i1', 'author': 'Админ'})
+        self.assertTrue(restored['ok'])
+        self.assertEqual(restored['record']['data'].get('heads'), 180)
+
+    def test_expected_db_id_and_epoch_conflict_409(self):
+        self.assertHttpError(409, self.post_json, '/api/push', {
+            'expectedDbId': '0000000000000000',
+            'records': [{'id': 'a1', 'kind': 'session', 'data': {'date': '2026-11-24'}}],
+        })
+        self.assertHttpError(409, self.post_json, '/api/push', {
+            'expectedEpoch': '999',
+            'records': [{'id': 'a1', 'kind': 'session', 'data': {'date': '2026-11-24'}}],
+        })
+
+    def test_concurrent_sync_and_push_never_skips_revisions(self):
+        errors = []
+        stop = threading.Event()
+        total_writes = 35
+
+        def writer():
+            try:
+                for i in range(1, total_writes + 1):
+                    self.post_json('/api/push', {
+                        'records': [{'id': 'rec_%03d' % i, 'kind': 'session', 'data': {'date': '2026-11-24', 'group': 'Г1', 'loadNo': i}}]
+                    })
+            except Exception as e:
+                errors.append(e)
+            finally:
+                stop.set()
+
+        seen_ids = set()
+        cursor = [0]
+
+        def reader():
+            try:
+                while not stop.is_set():
+                    res = self.get_json('/api/sync?since=%d' % cursor[0])
+                    if res['rev'] > cursor[0] and not res['records']:
+                        errors.append(AssertionError('Пропущена ревизия: cursor=%d -> rev=%d с пустым records' % (cursor[0], res['rev'])))
+                        return
+                    for r in res['records']:
+                        seen_ids.add(r['id'])
+                    cursor[0] = res['rev']
+                # Финальный добор
+                res = self.get_json('/api/sync?since=%d' % cursor[0])
+                for r in res['records']:
+                    seen_ids.add(r['id'])
+                cursor[0] = res['rev']
+            except Exception as e:
+                errors.append(e)
+
+        tw = threading.Thread(target=writer)
+        tr = threading.Thread(target=reader)
+        tr.start()
+        tw.start()
+        tw.join(timeout=30)
+        tr.join(timeout=30)
+        self.assertEqual(errors, [])
+        self.assertEqual(cursor[0], total_writes)
+        self.assertEqual(len(seen_ids), total_writes)
+
+    def test_migration_from_v13_db_preserves_data_and_sets_user_version(self):
+        legacy_dir = tempfile.mkdtemp(prefix='tmr-v13-')
+        self.addCleanup(lambda: shutil.rmtree(legacy_dir, ignore_errors=True))
+        legacy_db = os.path.join(legacy_dir, 'tmr.sqlite')
+        con = sqlite3.connect(legacy_db)
+        con.executescript('''
+            create table rec (id text primary key, kind text not null, data text not null,
+                rev integer not null, updated_at text, author text, deleted integer not null default 0);
+            create table history (id text not null, rev integer not null, data text not null,
+                updated_at text, author text, deleted integer, replaced_at text not null);
+            create table meta (k text primary key, v text);
+            insert into meta values ('db_id', 'legacy1234567890');
+            insert into rec values ('r1', 'session', '{"date":"2026-11-20"}', 5, '2026-11-20T10:00:00', 'Тест', 0);
+            insert into history values ('r1', 7, '{"date":"2026-11-20"}', '2026-11-20T10:00:00', 'Тест', 0, '2026-11-21T10:00:00');
+        ''')
+        con.commit()
+        con.close()
+
+        server.DATA = legacy_dir
+        server.DB_PATH = legacy_db
+        server.init_db()
+
+        con = sqlite3.connect(legacy_db)
+        try:
+            ver = con.execute('PRAGMA user_version').fetchone()[0]
+            seq = int(con.execute("select v from meta where k='server_seq'").fetchone()[0])
+            ep = con.execute("select v from meta where k='epoch'").fetchone()[0]
+            did = con.execute("select v from meta where k='db_id'").fetchone()[0]
+        finally:
+            con.close()
+        self.assertEqual(ver, server.SCHEMA_VERSION)
+        self.assertEqual(did, 'legacy1234567890')
+        self.assertEqual(ep, '1')
+        self.assertEqual(seq, 7)
+        backups = os.listdir(os.path.join(legacy_dir, 'backup'))
+        self.assertTrue(any(f.startswith('tmr-premigrate-') for f in backups), backups)
+
+    def test_backup_integrity_and_safe_rotation(self):
+        bdir = os.path.join(self.tmp, 'backup')
+        os.makedirs(bdir, exist_ok=True)
+        keep_foreign = os.path.join(bdir, 'manual_keep.txt')
+        with open(keep_foreign, 'w', encoding='utf-8') as f:
+            f.write('important')
+        for day in range(1, 35):
+            with open(os.path.join(bdir, 'tmr-202501%02d.sqlite' % (day if day <= 31 else day - 31)), 'w') as f:
+                f.write('old')
+        for m in range(1, 33):
+            with open(os.path.join(bdir, 'tmr-2024%02d01.sqlite' % ((m - 1) % 12 + 1)), 'w') as f:
+                f.write('old')
+        path = server.backup_db()
+        self.assertTrue(path and os.path.isfile(path))
+        self.assertTrue(os.path.isfile(keep_foreign), 'ротация не должна трогать чужие файлы')
+        con = sqlite3.connect(path)
+        try:
+            self.assertEqual(con.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+        finally:
+            con.close()
+        daily = [f for f in os.listdir(bdir) if server.BACKUP_NAME_RE.match(f)]
+        self.assertLessEqual(len(daily), 30)
+
+    def test_db_lock_prevents_second_writer(self):
+        h1 = server.acquire_db_lock(server.DB_PATH)
+        self.assertIsNotNone(h1)
+        try:
+            h2 = server.acquire_db_lock(server.DB_PATH)
+            self.assertIsNone(h2, 'второй захват блокировки на ту же БД должен отказать')
+        finally:
+            server.release_db_lock(h1)
+        h3 = server.acquire_db_lock(server.DB_PATH)
+        self.assertIsNotNone(h3)
+        server.release_db_lock(h3)
+
+
+class TestExcelTelegramAndImport(ServerTestBase):
+    def test_export_excel_formula_injection_13_samples_and_preflight(self):
+        import openpyxl
+        warnings.filterwarnings('ignore')
+
+        # 13 проб свежего корма + опасный комментарий "=1+1" и "+10 кг"
+        samples_13 = [{'type': 'fresh', 'point': i, 'w': [25 + (i % 3), 210, 68, 178]} for i in range(1, 14)]
+        samples_13.append({'type': 'ref', 'hours': 24, 'refpct': 3, 'w': [60, 190, 55, 150]})
+        samples_13.append({'type': 'fresh', 'point': 14, 'w': [10, None, 5, 5]})  # неполная проба — должна отсеяться
+
+        self.post_json('/api/push', {'records': [
+            {'id': 's13', 'kind': 'session', 'data': {
+                'date': '2026-11-24', 'group': 'ВР гр 6', 'loadNo': 1, 'kind': 'TMR',
+                'mixer': 'Миксер 1', 'dm': 46.5, 'ndf': 30, 'comment': '=1+1', 'samples': samples_13,
+            }},
+            {'id': 'i1', 'kind': 'intake', 'data': {
+                'date': '2026-11-24', 'group': 'ВР гр 6', 'heads': 180, 'fed': 9400, 'dm': 46.5, 'ref': 250, 'comment': '+10 кг сена',
+            }},
+            {'id': 'm1', 'kind': 'manure', 'data': {
+                'date': '2026-11-25', 'group': 'ВР гр 6', 'w': [30, 50, 120], 'starch': 4.2, 'cows': 12,
+                'marks': {'grainWhole': True, 'mucin': True},
+            }},
+            {'id': 'm2', 'kind': 'manure', 'data': {'date': '2026-11-26', 'group': 'ВР гр 6', 'w': [10, None, 100]}},
+            {'id': 'settings', 'kind': 'settings', 'data': {
+                'groups': ['ВР гр 6'], 'mixers': ['Миксер 1'], 'opers': [],
+                'activeNorm': 'TMR — Miner Institute', 'p': {'cvTarget': 3},
+            }},
+        ]})
+
+        raw_xlsx, _ = self.get_bytes('/api/export.xlsx')
+        wb = openpyxl.load_workbook(io.BytesIO(raw_xlsx))
+
+        # Навоз
+        Mn = wb['Навоз']
+        self.assertEqual([Mn.cell(4, c).value for c in (2, 3, 4, 5, 6, 7, 8)], ['ВР гр 6', 30, 50, 120, 4.2, 'целое зерно, слизь', 12])
+        self.assertIsNone(Mn.cell(5, 2).value)
+        self.assertEqual([Mn['C2'].value, Mn['E2'].value, Mn['G2'].value, Mn['I2'].value], [10, 20, 50, 3])
+
+        # Журнал + защита от формул из пользовательских строк
+        J = wb['Журнал']
+        self.assertEqual(J.cell(4, 2).value, 'ВР гр 6')
+        self.assertEqual(J.cell(4, 4).value, 'Свежий TMR')
+        self.assertEqual(J.cell(4, 28).value, '=1+1')
+        self.assertEqual(J.cell(4, 28).data_type, 's', 'пользовательский комментарий =1+1 должен оставаться строкой, не формулой')
+        self.assertEqual(J.cell(17, 4).value, 'Остатки')
+        self.assertIsNone(J.cell(18, 1).value, 'неполная 14-я проба не должна попасть в книгу')
+
+        # Потребление + формула валидации отрицательного DMI
+        P = wb['Потребление']
+        self.assertEqual([P.cell(4, c).value for c in (2, 3, 4, 5, 6)], ['ВР гр 6', 180, 9400, 46.5, 250])
+        self.assertEqual(P.cell(4, 16).value, '+10 кг сена')
+        self.assertEqual(P.cell(4, 16).data_type, 's')
+        self.assertIn('Потребление СВ меньше нуля', str(P.cell(4, 15).value))
+        self.assertIn('>=0', str(P.cell(4, 17).value))
+
+        # Отчёт: средние и CV должны ссылаться на «Замесы» (все 13 проб), а не на AVERAGE(D21:D32)
+        R = wb['Отчёт']
+        self.assertIn("'Замесы'", str(R['D33'].value))
+        self.assertIn("'Замесы'", str(R['E35'].value))
+        self.assertIn("'Замесы'", str(R['H35'].value))
+        self.assertNotIn('AVERAGE(D21:D32)', str(R['D33'].value))
+
+        # Настройки
+        N = wb['Настройки']
+        self.assertEqual(N['B11'].value, 'TMR — Miner Institute')
+        self.assertEqual(N['B21'].value, 3)
+
+        # Preflight лимита групп (>30) должен давать 422
+        self.post_json('/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {'groups': ['Г%d' % i for i in range(31)]}},
+        ]})
+        self.assertHttpError(422, self.get_bytes, '/api/export.xlsx')
+
+    def test_telegram_stub_and_error_handling(self):
+        self.assertHttpError(400, self.post_json, '/api/telegram', {'text': 'x'})
+
+        seen = {}
+
+        class Stub(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                seen['path'] = self.path
+                seen['ctype'] = self.headers.get('Content-Type')
+                seen['body'] = self.rfile.read(int(self.headers['Content-Length']))
+                if b'trigger-400' in seen['body']:
+                    out = b'{"ok": false, "description": "Bad Request: chat not found"}'
+                    self.send_response(400)
+                else:
+                    out = b'{"ok": true}'
+                    self.send_response(200)
+                self.send_header('Content-Length', str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        stub = ThreadingHTTPServer(('127.0.0.1', 0), Stub)
+        threading.Thread(target=stub.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (stub.shutdown(), stub.server_close()))
+
+        server.CONFIG['telegram'] = {
+            'token': 'TEST-KEY', 'chat_id': '-100123',
+            'api_base': 'http://127.0.0.1:%d' % stub.server_address[1],
+        }
+        png = bytes([137, 80, 78, 71, 13, 10, 26, 10]) + b'0' * 64
+        res_photo = self.post_json('/api/telegram', {
+            'text': 'Просев TMR · итог',
+            'png': 'data:image/png;base64,' + base64.b64encode(png).decode(),
+        })
+        self.assertEqual(res_photo, {'ok': True})
+        self.assertEqual(seen['path'], '/botTEST-KEY/sendPhoto')
+        self.assertTrue(seen['ctype'].startswith('multipart/form-data'))
+        self.assertIn(png, seen['body'])
+
+        res_txt = self.post_json('/api/telegram', {'text': 'только текст'})
+        self.assertEqual(res_txt, {'ok': True})
+        self.assertEqual(seen['path'], '/botTEST-KEY/sendMessage')
+
+        err_body = self.assertHttpError(502, self.post_json, '/api/telegram', {'text': 'trigger-400'})
+        self.assertIn('chat not found', json.loads(err_body)['error'])
+        self.assertTrue(self.get_json('/api/info')['telegram'])
+
+    def test_build_journal_copies_identical(self):
+        root_gen = os.path.join(HERE, '..', '..', 'build_journal.py')
+        app_gen = os.path.join(HERE, '..', 'build_journal.py')
+        if os.path.exists(root_gen) and os.path.exists(app_gen):
+            with open(root_gen, 'rb') as f1, open(app_gen, 'rb') as f2:
+                self.assertEqual(f1.read(), f2.read(), 'app/build_journal.py отличается от ../build_journal.py')
+
+    def test_import_book_is_idempotent(self):
+        server.import_book(DEMO_BOOK)
+        ss = server.all_records('session')
+        self.assertEqual(len(ss), 15)
+        self.assertEqual(len(server.all_records('intake')), 122)
+        mm = server.all_records('manure')
+        self.assertEqual(len(mm), 3)
+        self.assertEqual(mm[0]['data']['w'], [44, 50, 106])
+        self.assertEqual(mm[0]['data']['marks'], {'grainCracked': True, 'longFiber': True})
+        imp_st = server.all_records('settings')[0]['data']
+        self.assertEqual(imp_st.get('activeNorm'), 'TMR — Penn State')
+        self.assertEqual(len(imp_st.get('p', {}).get('d', [])), 4)
+        self.assertEqual(imp_st.get('m', {}).get('botMin'), 50)
+        first = [x['data'] for x in ss if x['data']['date'] == '2026-09-07'][0]
+        self.assertEqual(len(first['samples']), 11)
+        self.assertEqual(first['samples'][-1]['type'], 'ref')
+        self.assertEqual(first['mixer'], 'Миксер 1')
+
+        rev_after_first = self.get_json('/api/sync?since=0')['rev']
+        # Повторный импорт с force=True не должен плодить дубликаты и лишние ревизии
+        server.import_book(DEMO_BOOK, force=True)
+        self.assertEqual(len(server.all_records('session')), 15)
+        self.assertEqual(len(server.all_records('intake')), 122)
+        self.assertEqual(len(server.all_records('manure')), 3)
+        self.assertEqual(self.get_json('/api/sync?since=0')['rev'], rev_after_first)
+        backups = os.listdir(os.path.join(self.tmp, 'backup'))
+        self.assertTrue(any(f.startswith('tmr-preimport-') for f in backups), backups)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

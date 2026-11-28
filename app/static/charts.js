@@ -1,7 +1,7 @@
 /* Графики на чистом SVG — без библиотек, чтобы работать в сети фермы без интернета. */
 (function (root) {
   'use strict';
-  var T = root.TMR;
+  var T = root.TMR || (typeof require === 'function' ? require('./core.js') : null);
   var C = { ink: '#1E2A22', muted: '#6B7568', grid: '#E2DCCB', green: '#1F4D3A', corn: '#D9972B', blue: '#2C6E9B',
     rust: '#B23A26', good: '#2E7D4F', sieve: ['#1F4D3A', '#4F8A6B', '#A9C9A4', '#D8CFB4'] };
   var FONT = "font-family:'Segoe UI',Roboto,Arial,sans-serif";
@@ -44,7 +44,8 @@
     var rg = range(allVals, o), lo = rg[0], hi = rg[1];
     var y = function (v) { return Tp + ph - (v - lo) / (hi - lo) * ph; };
     var xc = function (i) { return L + pw * (i + 0.5) / Math.max(n, 1); };
-    var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" style="' + FONT + ';width:100%;height:auto;display:block">';
+    var aria = o.title ? ' aria-label="' + esc(o.title) + '"' : '';
+    var s = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '" role="img"' + aria + ' style="' + FONT + ';width:100%;height:auto;display:block">';
     if (o.title) s += '<text x="' + L + '" y="20" font-size="14" font-weight="700" fill="' + C.ink + '">' + esc(o.title) + '</text>';
     for (var k = 0; k <= 4; k++) {
       var v = lo + (hi - lo) * k / 4, yy = y(v);
@@ -95,11 +96,21 @@
     return frame(o, all, function (g) {
       var s = '';
       o.series.forEach(function (sr) {
-        var pts = [];
-        sr.vals.forEach(function (v, i) { if (T.isNum(v)) pts.push({ x: g.xc(i), y: g.y(v), v: v, i: i }); });
-        if (pts.length > 1) s += '<polyline fill="none" stroke="' + sr.color + '" stroke-width="' + (sr.dash ? 1.8 : 2.4) + '"' +
-          (sr.dash ? ' stroke-dasharray="6 4"' : '') + ' stroke-linejoin="round" points="' + pts.map(function (p) { return p.x.toFixed(1) + ',' + p.y.toFixed(1); }).join(' ') + '"/>';
-        if (!sr.dash) pts.forEach(function (p) {
+        var segs = [[]], allPts = [];
+        sr.vals.forEach(function (v, i) {
+          if (T.isNum(v)) {
+            var pt = { x: g.xc(i), y: g.y(v), v: v, i: i };
+            segs[segs.length - 1].push(pt);
+            allPts.push(pt);
+          } else if (segs[segs.length - 1].length) {
+            segs.push([]);
+          }
+        });
+        segs.forEach(function (pts) {
+          if (pts.length > 1) s += '<polyline fill="none" stroke="' + sr.color + '" stroke-width="' + (sr.dash ? 1.8 : 2.4) + '"' +
+            (sr.dash ? ' stroke-dasharray="6 4"' : '') + ' stroke-linejoin="round" points="' + pts.map(function (p) { return p.x.toFixed(1) + ',' + p.y.toFixed(1); }).join(' ') + '"/>';
+        });
+        if (!sr.dash) allPts.forEach(function (p) {
           var tip = esc(tipText(o, p.i, sr.name, p.v));
           s += '<circle class="ch-pt" tabindex="0" data-tip="' + tip + '" cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="4.2" fill="#FFFDF7" stroke="' + sr.color + '" stroke-width="2"><title>' + tip + '</title></circle>';
         });
@@ -111,6 +122,7 @@
   function bars(o) {
     var all = [];
     o.series.forEach(function (sr) { all = all.concat(sr.vals); });
+    (o.bands || []).forEach(function (b) { all.push(b.from, b.to); });
     (o.lines || []).forEach(function (l) { all.push(l.val); });
     o.zero = true;
     o.legend = o.series.map(function (sr) { return { name: sr.name, color: sr.color }; });
@@ -236,5 +248,7 @@
     });
   }
 
-  root.Charts = { C: C, line: line, bars: bars, stack: stack, reportSvg: reportSvg, svgToPng: svgToPng };
+  var Charts = { C: C, line: line, bars: bars, stack: stack, reportSvg: reportSvg, svgToPng: svgToPng };
+  if (typeof module === 'object' && module.exports) module.exports = Charts;
+  else root.Charts = Charts;
 })(typeof self !== 'undefined' ? self : this);

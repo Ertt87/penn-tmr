@@ -10,6 +10,8 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 APP_DIR = os.path.join(ROOT, 'app')
 DIST_DIR = os.path.join(ROOT, 'dist')
 VENV_DIR = os.path.join(tempfile.gettempdir(), 'tmr-build-venv')
+PYINSTALLER_SPEC = 'pyinstaller==6.22.3'
+OPENPYXL_SPEC = 'openpyxl==3.1.5'
 
 
 def venv_python():
@@ -40,9 +42,9 @@ def ensure_venv():
         subprocess.check_call([sys.executable, '-m', 'venv', VENV_DIR])
     check = subprocess.run([py, '-c', 'import PyInstaller, openpyxl'], capture_output=True)
     if check.returncode != 0:
-        print('Устанавливаю PyInstaller и openpyxl в сборочное окружение…', flush=True)
+        print('Устанавливаю %s и %s в сборочное окружение…' % (PYINSTALLER_SPEC, OPENPYXL_SPEC), flush=True)
         subprocess.check_call([py, '-m', 'pip', 'install', '--upgrade', 'pip'])
-        subprocess.check_call([py, '-m', 'pip', 'install', 'pyinstaller', 'openpyxl'])
+        subprocess.check_call([py, '-m', 'pip', 'install', PYINSTALLER_SPEC, OPENPYXL_SPEC])
     return py
 
 

@@ -19,8 +19,16 @@
 
   var curHash = location.hash || '#/';
   var revertingHash = false;
+  var renderSeq = 0;
+  var pendingRemoteRender = false;
+
+  function decodeId(raw) {
+    try { return decodeURIComponent(raw || ''); } catch (e) { return raw || ''; }
+  }
 
   function render(fromRemote) {
+    renderSeq++;
+    pendingRemoteRender = false;
     V.flushEdit();
     U.hideChartTip();
     view.oninput = view.onclick = view.onkeydown = null;
@@ -38,10 +46,10 @@
       return;
     } else if (key === 'edit') {
       navKey = 'edit';
-      V.viewEdit(parts[1]);
+      V.viewEdit(decodeId(parts[1]));
     } else if (key === 's') {
       navKey = 'history';
-      V.viewReport(parts[1]);
+      V.viewReport(decodeId(parts[1]));
     } else {
       if (key === 'group' && parts[1]) {
         try { V.setTrendGroup(decodeURIComponent(parts.slice(1).join('/'))); } catch (e) { /* испорченный адрес */ }
@@ -62,16 +70,33 @@
     curHash = location.hash || '#/';
   }
 
-  S.setOnRemote(function () {
+  function isEditingInView() {
     var a = document.activeElement;
-    if ((a && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && view.contains(a)) || V.isDirty()) {
+    return Boolean(a && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && view.contains(a));
+  }
+
+  S.setOnRemote(function () {
+    if (isEditingInView() || V.isDirty()) {
+      pendingRemoteRender = true;
       S.toast('Пришли новые данные с другого устройства');
       return;
     }
     render(true);
   });
 
-  root.App = { render: render };
+  view.addEventListener('focusout', function () {
+    if (!pendingRemoteRender) return;
+    setTimeout(function () {
+      if (pendingRemoteRender && !isEditingInView() && !V.isDirty()) {
+        render(true);
+      }
+    }, 0);
+  });
+
+  root.App = {
+    render: render,
+    renderSeq: function () { return renderSeq; }
+  };
 
   root.addEventListener('hashchange', function () {
     if (revertingHash) { revertingHash = false; return; }
@@ -85,7 +110,14 @@
 
   root.addEventListener('online', S.sync);
   root.addEventListener('pagehide', function () { V.flushEdit(); S.sendBeaconNow(); });
-  root.addEventListener('beforeunload', function () { V.flushEdit(); S.sendBeaconNow(); });
+  root.addEventListener('beforeunload', function (e) {
+    V.flushEdit();
+    S.sendBeaconNow();
+    if (V.isDirty()) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
   document.addEventListener('visibilitychange', function () { if (!document.hidden) S.sync(); });
 
   var lastWide = root.innerWidth >= 900, resizeTimer = null;
@@ -111,7 +143,7 @@
 
   document.getElementById('sync').onclick = function () {
     if (S.state.info.version && S.state.info.version !== S.NEED_SERVER) {
-      S.toast('На компьютере фермы запущена прежняя версия. Закройте чёрное окно и снова запустите «Запустить.bat».');
+      S.toast('На компьютере фермы запущена другая версия. Закройте «Просевы TMR» (правый клик по иконке возле часов → Выход) и запустите новую версию.');
       return;
     }
     S.sync().then(function () {

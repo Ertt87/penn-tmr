@@ -14,17 +14,23 @@
 Настройки — в config.json рядом (образец: config.example.json).
 """
 import base64
+import contextlib
 import ctypes
 import datetime
+import hashlib
+import ipaddress
 import json
+import math
 import mimetypes
 import os
+import re
 import shutil
 import socket
 import sqlite3
 import sys
 import tempfile
 import threading
+import time
 import traceback
 import urllib.parse
 import urllib.request
@@ -32,7 +38,8 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '1.3'
+VERSION = '1.3.1'
+SCHEMA_VERSION = 1
 FROZEN = bool(getattr(sys, 'frozen', False))
 ROOT = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
 BUNDLE = os.path.normpath(getattr(sys, '_MEIPASS', ROOT)) if FROZEN else ROOT
@@ -40,11 +47,24 @@ STATIC = os.path.normpath(os.path.join(BUNDLE, 'static'))
 DATA = os.environ.get('TMR_DATA_DIR') or os.path.join(ROOT, 'data')
 DB_PATH = os.path.join(DATA, 'tmr.sqlite')
 MAX_BODY = 8 * 1024 * 1024
+MAX_RECORDS_PER_PUSH = 2000
+SOCKET_TIMEOUT = 60
 LOCK = threading.Lock()
+EXPORT_LOCK = threading.Lock()
+NET_LOCK = threading.Lock()
+NET_REFRESH_TS = 0.0
 CONFIG_ERROR = None
 NO_CONSOLE = False
 LOG_PATH = None
 NET_INFO = {'port': None, 'addrs': [], 'vpn': False}
+VALID_KINDS = ('session', 'intake', 'manure', 'settings')
+ID_RE = re.compile(r'^[A-Za-z0-9._-]{1,80}$')
+DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+BACKUP_NAME_RE = re.compile(r'^tmr-\d{8}\.sqlite$')
+CSP_HTML = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+)
 
 
 class HttpError(Exception):
@@ -83,25 +103,77 @@ CONFIG = load_config()
 def db():
     con = sqlite3.connect(DB_PATH, timeout=15)
     con.row_factory = sqlite3.Row
+    con.execute('PRAGMA busy_timeout = 15000')
     return con
+
+
+@contextlib.contextmanager
+def db_tx(write=False):
+    con = sqlite3.connect(DB_PATH, timeout=15, isolation_level=None)
+    con.row_factory = sqlite3.Row
+    try:
+        con.execute('PRAGMA busy_timeout = 15000')
+        con.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+        try:
+            yield con
+            if con.in_transaction:
+                con.execute('COMMIT')
+        except BaseException:
+            if con.in_transaction:
+                con.execute('ROLLBACK')
+            raise
+    finally:
+        con.close()
+
+
+def _db_needs_migration():
+    if not os.path.exists(DB_PATH):
+        return False
+    con = sqlite3.connect(DB_PATH, timeout=15)
+    try:
+        ver = con.execute('PRAGMA user_version').fetchone()[0]
+        if ver >= SCHEMA_VERSION:
+            return False
+        has_rec = con.execute("select 1 from sqlite_master where type='table' and name='rec'").fetchone()
+        if not has_rec:
+            return False
+        return con.execute('select 1 from rec limit 1').fetchone() is not None
+    finally:
+        con.close()
 
 
 def init_db():
     os.makedirs(DATA, exist_ok=True)
-    with db() as con:
-        con.executescript('''
+    if _db_needs_migration():
+        backup_db(prefix='tmr-premigrate', force=True)
+    with db_tx(write=True) as con:
+        con.execute('''
             create table if not exists rec (
                 id text primary key, kind text not null, data text not null,
-                rev integer not null, updated_at text, author text, deleted integer not null default 0);
-            create index if not exists rec_rev on rec(rev);
-            -- прежние версии записей: страховка от ошибочной правки и от встречных правок с двух устройств
+                rev integer not null, updated_at text, author text, deleted integer not null default 0)
+        ''')
+        con.execute('create index if not exists rec_rev on rec(rev)')
+        con.execute('''
             create table if not exists history (
                 id text not null, rev integer not null, data text not null, updated_at text, author text,
-                deleted integer, replaced_at text not null);
-            create table if not exists meta (k text primary key, v text);
+                deleted integer, replaced_at text not null)
         ''')
+        con.execute('create index if not exists history_id_rev on history(id, rev)')
+        con.execute('create table if not exists meta (k text primary key, v text)')
         if con.execute("select v from meta where k = 'db_id'").fetchone() is None:
             con.execute("insert into meta (k, v) values ('db_id', ?)", (uuid.uuid4().hex,))
+        if con.execute("select v from meta where k = 'epoch'").fetchone() is None:
+            con.execute("insert into meta (k, v) values ('epoch', '1')")
+        max_rec = con.execute('select coalesce(max(rev), 0) from rec').fetchone()[0]
+        max_hist = con.execute('select coalesce(max(rev), 0) from history').fetchone()[0]
+        seq_row = con.execute("select v from meta where k = 'server_seq'").fetchone()
+        cur_seq = int(seq_row['v']) if seq_row is not None else 0
+        next_seq = max(cur_seq, max_rec, max_hist)
+        if seq_row is None or next_seq != cur_seq:
+            con.execute("insert or replace into meta (k, v) values ('server_seq', ?)", (str(next_seq),))
+        ver = con.execute('PRAGMA user_version').fetchone()[0]
+        if ver < SCHEMA_VERSION:
+            con.execute('PRAGMA user_version = %d' % SCHEMA_VERSION)
 
 
 def db_id(con):
@@ -113,27 +185,84 @@ def db_id(con):
     return row['v']
 
 
-def backup_db():
-    """Копия базы раз в сутки, хранится 30 последних."""
+def db_epoch(con):
+    row = con.execute("select v from meta where k = 'epoch'").fetchone()
+    return row['v'] if row is not None else '1'
+
+
+def get_server_seq(con):
+    row = con.execute("select v from meta where k = 'server_seq'").fetchone()
+    seq = int(row['v']) if row is not None else 0
+    max_rec = con.execute('select coalesce(max(rev), 0) from rec').fetchone()[0]
+    return max(seq, max_rec)
+
+
+def set_server_seq(con, seq):
+    con.execute("insert or replace into meta (k, v) values ('server_seq', ?)", (str(int(seq)),))
+
+
+def backup_db(prefix='tmr', force=False):
+    """Атомарная копия базы с проверкой целостности. Суточные копии ротируются (30 шт.)."""
     if not os.path.exists(DB_PATH):
-        return
+        return None
     bdir = os.path.join(DATA, 'backup')
     os.makedirs(bdir, exist_ok=True)
-    target = os.path.join(bdir, 'tmr-%s.sqlite' % datetime.date.today().strftime('%Y%m%d'))
-    if not os.path.exists(target):
-        src = sqlite3.connect(DB_PATH)
-        dst = sqlite3.connect(target)
-        with dst:
+    if prefix == 'tmr' and not force:
+        target = os.path.join(bdir, 'tmr-%s.sqlite' % datetime.date.today().strftime('%Y%m%d'))
+        need_write = not os.path.exists(target)
+    else:
+        stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S')
+        target = os.path.join(bdir, '%s-%s.sqlite' % (prefix, stamp))
+        idx = 1
+        while os.path.exists(target):
+            target = os.path.join(bdir, '%s-%s-%d.sqlite' % (prefix, stamp, idx))
+            idx += 1
+        need_write = True
+    if need_write:
+        tmp_target = '%s.tmp.%d.%d' % (target, os.getpid(), threading.get_ident())
+        src = None
+        dst = None
+        try:
+            src = sqlite3.connect(DB_PATH, timeout=15)
+            dst = sqlite3.connect(tmp_target, timeout=15)
             src.backup(dst)
-        src.close()
-        dst.close()
-    for old in sorted(os.listdir(bdir))[:-30]:
-        os.remove(os.path.join(bdir, old))
+            chk = dst.execute('PRAGMA integrity_check').fetchone()
+            if not chk or chk[0] != 'ok':
+                raise RuntimeError('Ошибка проверки целостности копии: %s' % (chk[0] if chk else 'пусто'))
+            dst.close()
+            dst = None
+            src.close()
+            src = None
+            os.replace(tmp_target, target)
+        except Exception:
+            if dst is not None:
+                try:
+                    dst.close()
+                except Exception:
+                    pass
+            if src is not None:
+                try:
+                    src.close()
+                except Exception:
+                    pass
+            if os.path.exists(tmp_target):
+                try:
+                    os.remove(tmp_target)
+                except OSError:
+                    pass
+            raise
+    if prefix == 'tmr' and not force:
+        daily = sorted(f for f in os.listdir(bdir) if BACKUP_NAME_RE.match(f))
+        for old in daily[:-30]:
+            try:
+                os.remove(os.path.join(bdir, old))
+            except OSError:
+                pass
+    return target
 
 
 def current_rev(con):
-    row = con.execute('select coalesce(max(rev), 0) from rec').fetchone()
-    return row[0]
+    return get_server_seq(con)
 
 
 def rec_json(row):
@@ -142,13 +271,18 @@ def rec_json(row):
 
 
 def sync_since(since):
-    with db() as con:
-        rows = con.execute('select * from rec where rev > ? order by rev', (since,)).fetchall()
-        return {'dbId': db_id(con), 'rev': current_rev(con), 'records': [rec_json(r) for r in rows]}
+    with db_tx(write=False) as con:
+        did = db_id(con)
+        ep = db_epoch(con)
+        head = get_server_seq(con)
+        rows = con.execute('select * from rec where rev > ? and rev <= ? order by rev', (since, head)).fetchall()
+        return {'dbId': did, 'epoch': ep, 'rev': head, 'records': [rec_json(r) for r in rows]}
 
 
 def record_history(rid):
-    with db() as con:
+    if not isinstance(rid, str) or not ID_RE.match(rid):
+        raise HttpError('Некорректный id записи', 400)
+    with db_tx(write=False) as con:
         rows = con.execute(
             'select id, rev, data, updated_at, author, deleted, replaced_at from history where id = ? order by rev desc limit 50',
             (rid,),
@@ -167,14 +301,18 @@ def record_history(rid):
 
 
 def trash_records():
-    with db() as con:
+    with db_tx(write=False) as con:
         rows = con.execute('select * from rec where deleted = 1 order by rev desc limit 100').fetchall()
         return {'records': [rec_json(r) for r in rows]}
 
 
 def restore_record(rid, target_rev=None, author=''):
+    if not isinstance(rid, str) or not ID_RE.match(rid):
+        raise HttpError('Некорректный id записи', 400)
+    if not isinstance(author, str) or len(author) > 200:
+        raise HttpError('Некорректное имя автора', 400)
     now = datetime.datetime.now().isoformat(timespec='seconds')
-    with LOCK, db() as con:
+    with LOCK, db_tx(write=True) as con:
         old = con.execute('select * from rec where id = ?', (rid,)).fetchone()
         if target_rev is not None:
             h = con.execute('select * from history where id = ? and rev = ?', (rid, target_rev)).fetchone()
@@ -194,42 +332,173 @@ def restore_record(rid, target_rev=None, author=''):
                 'insert into history values (?,?,?,?,?,?,?)',
                 (old['id'], old['rev'], old['data'], old['updated_at'], old['author'], old['deleted'], now),
             )
-        rev = current_rev(con) + 1
+        rev = get_server_seq(con) + 1
         con.execute(
             'insert or replace into rec (id, kind, data, rev, updated_at, author, deleted) values (?,?,?,?,?,?,0)',
             (rid, kind, data_str, rev, now, next_author),
         )
+        set_server_seq(con, rev)
         new_row = con.execute('select * from rec where id = ?', (rid,)).fetchone()
         return {'ok': True, 'rev': rev, 'record': rec_json(new_row)}
 
 
-def push(records):
+def _is_num(x):
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _check_iso_date(val, label='дата'):
+    if not isinstance(val, str) or not DATE_RE.match(val):
+        raise HttpError('Некорректная %s: %r' % (label, val), 422)
+    try:
+        datetime.date.fromisoformat(val)
+    except ValueError:
+        raise HttpError('Некорректная %s: %r' % (label, val), 422)
+
+
+def _check_num(val, label, lo=None, hi=None, gt=None, integer=False):
+    if val is None:
+        return
+    if not _is_num(val):
+        raise HttpError('Поле «%s» должно быть числом' % label, 422)
+    if integer and int(val) != val:
+        raise HttpError('Поле «%s» должно быть целым числом' % label, 422)
+    if gt is not None and val <= gt:
+        raise HttpError('Поле «%s» должно быть больше %s' % (label, gt), 422)
+    if lo is not None and val < lo:
+        raise HttpError('Поле «%s» не может быть меньше %s' % (label, lo), 422)
+    if hi is not None and val > hi:
+        raise HttpError('Поле «%s» не может быть больше %s' % (label, hi), 422)
+
+
+def validate_record(r):
+    if not isinstance(r, dict):
+        raise HttpError('Каждая запись должна быть JSON-объектом', 400)
+    rid = r.get('id')
+    kind = r.get('kind')
+    if not isinstance(rid, str) or not ID_RE.match(rid):
+        raise HttpError('Некорректный id записи', 400)
+    if not isinstance(kind, str) or kind not in VALID_KINDS:
+        raise HttpError('Некорректный тип записи: %r' % (kind,), 400)
+    if kind == 'settings' and rid != 'settings':
+        raise HttpError('Некорректный id настроек', 400)
+    if rid == 'settings' and kind != 'settings':
+        raise HttpError('Зарезервированный id: settings', 400)
+    data = r.get('data')
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise HttpError('Поле data должно быть объектом', 400)
+    deleted = bool(r.get('deleted'))
+    author = r.get('author')
+    if author is not None and (not isinstance(author, str) or len(author) > 200):
+        raise HttpError('Некорректное поле author', 400)
+    updated_at = r.get('updatedAt')
+    if updated_at is not None and (not isinstance(updated_at, str) or len(updated_at) > 64):
+        raise HttpError('Некорректное поле updatedAt', 400)
+    if not deleted:
+        if kind == 'session':
+            if data.get('date') not in (None, ''):
+                _check_iso_date(data['date'])
+            _check_num(data.get('loadNo'), 'loadNo', lo=1, hi=1000, integer=True)
+            _check_num(data.get('dm'), 'dm', lo=0, hi=100)
+            _check_num(data.get('ndf'), 'ndf', lo=0, hi=100)
+            _check_num(data.get('mixmin'), 'mixmin', lo=0, hi=10000)
+            _check_num(data.get('loadkg'), 'loadkg', lo=0, hi=1000000)
+            samples = data.get('samples')
+            if samples is not None:
+                if not isinstance(samples, list) or len(samples) > 500:
+                    raise HttpError('Некорректный список проб', 422)
+                for smp in samples:
+                    if not isinstance(smp, dict):
+                        raise HttpError('Каждая проба должна быть объектом', 422)
+                    w = smp.get('w')
+                    if w is not None:
+                        if not isinstance(w, list) or len(w) != 4:
+                            raise HttpError('В пробе должно быть 4 массы сит', 422)
+                        for x in w:
+                            _check_num(x, 'масса на сите', lo=0, hi=100000)
+                    _check_num(smp.get('point'), 'point', lo=0, hi=1000)
+                    _check_num(smp.get('hours'), 'hours', lo=0, hi=1000)
+                    _check_num(smp.get('refpct'), 'refpct', lo=0, hi=100)
+        elif kind == 'intake':
+            if data.get('date') not in (None, ''):
+                _check_iso_date(data['date'])
+            _check_num(data.get('heads'), 'heads', gt=0, hi=1000000, integer=True)
+            _check_num(data.get('fed'), 'fed', gt=0, hi=100000000)
+            _check_num(data.get('dm'), 'dm', gt=0, hi=100)
+            _check_num(data.get('ref'), 'ref', lo=0, hi=100000000)
+            _check_num(data.get('refdm'), 'refdm', gt=0, hi=100)
+        elif kind == 'manure':
+            if data.get('date') not in (None, ''):
+                _check_iso_date(data['date'])
+            w = data.get('w')
+            if w is not None:
+                if not isinstance(w, list) or len(w) != 3:
+                    raise HttpError('В промывке должно быть 3 массы сит', 422)
+                for x in w:
+                    _check_num(x, 'масса навоза', lo=0, hi=100000)
+            _check_num(data.get('starch'), 'starch', lo=0, hi=100)
+            _check_num(data.get('cows'), 'cows', gt=0, hi=100000, integer=True)
+        elif kind == 'settings':
+            for lk in ('groups', 'mixers', 'opers', 'users'):
+                lv = data.get(lk)
+                if lv is not None:
+                    if not isinstance(lv, list) or len(lv) > 500 or any(not isinstance(it, str) for it in lv):
+                        raise HttpError('Список «%s» должен состоять из строк' % lk, 422)
+    return {
+        'id': rid,
+        'kind': kind,
+        'data': data,
+        'deleted': deleted,
+        'author': author or '',
+        'updatedAt': updated_at or '',
+    }
+
+
+def push(records, expected_db_id=None, expected_epoch=None):
     """Сохранить записи. Побеждает последняя запись; прежняя версия уходит в history."""
+    if not isinstance(records, list):
+        raise HttpError('Поле records должно быть списком', 400)
+    if len(records) > MAX_RECORDS_PER_PUSH:
+        raise HttpError('Слишком много записей в одном пакете (макс. %d)' % MAX_RECORDS_PER_PUSH, 413)
+    clean = [validate_record(r) for r in records]
     saved = []
     now = datetime.datetime.now().isoformat(timespec='seconds')
-    with LOCK, db() as con:
-        rev = current_rev(con)
-        for r in records:
-            rid, kind = str(r['id']), str(r['kind'])
-            if kind not in ('session', 'intake', 'manure', 'settings'):
-                continue
-            data = json.dumps(r.get('data') or {}, ensure_ascii=False)
+    with LOCK, db_tx(write=True) as con:
+        did = db_id(con)
+        ep = db_epoch(con)
+        if expected_db_id and str(expected_db_id) != did:
+            raise HttpError('База данных на сервере изменилась — обновите синхронизацию.', 409)
+        if expected_epoch and str(expected_epoch) != str(ep):
+            raise HttpError('База данных была восстановлена из копии — обновите синхронизацию.', 409)
+        rev = get_server_seq(con)
+        for r in clean:
+            rid, kind = r['id'], r['kind']
             old = con.execute('select * from rec where id = ?', (rid,)).fetchone()
+            if old is not None and old['kind'] != kind:
+                raise HttpError('Нельзя менять тип существующей записи (%s)' % rid, 400)
+            data_obj = r['data']
+            # Tombstone не должен затирать прежние данные пустым {}, иначе корзина восстановит пустышку
+            if r['deleted'] and not data_obj and old is not None:
+                data_str = old['data']
+            else:
+                data_str = json.dumps(data_obj, ensure_ascii=False, allow_nan=False)
             if old is not None:
-                if old['data'] == data and bool(old['deleted']) == bool(r.get('deleted')):
+                if old['data'] == data_str and bool(old['deleted']) == r['deleted']:
                     saved.append({'id': rid, 'rev': old['rev']})
                     continue
                 con.execute('insert into history values (?,?,?,?,?,?,?)',
                             (old['id'], old['rev'], old['data'], old['updated_at'], old['author'], old['deleted'], now))
             rev += 1
             con.execute('insert or replace into rec (id, kind, data, rev, updated_at, author, deleted) values (?,?,?,?,?,?,?)',
-                        (rid, kind, data, rev, r.get('updatedAt') or now, r.get('author') or '', 1 if r.get('deleted') else 0))
+                        (rid, kind, data_str, rev, r['updatedAt'] or now, r['author'], 1 if r['deleted'] else 0))
             saved.append({'id': rid, 'rev': rev})
-        return {'rev': rev, 'saved': saved}
+        set_server_seq(con, rev)
+        return {'rev': rev, 'dbId': did, 'epoch': ep, 'saved': saved}
 
 
 def all_records(kind):
-    with db() as con:
+    with db_tx(write=False) as con:
         rows = con.execute('select * from rec where kind = ? and deleted = 0 order by rev', (kind,)).fetchall()
     return [rec_json(r) for r in rows]
 
@@ -244,10 +513,12 @@ PARAM_ORDER = ['cvTarget', 'cvLimit', 'nMin', 'nRec', 'sortThr', 'pefMin', 'pefM
 
 
 def as_date(iso):
-    parts = str(iso or '').split('-')
-    if len(parts) != 3:
-        raise ValueError('Некорректная дата: %s' % iso)
-    return datetime.date(int(parts[0]), int(parts[1]), int(parts[2]))
+    if not isinstance(iso, str) or not DATE_RE.match(iso):
+        raise HttpError('Некорректная дата: %s' % iso, 422)
+    try:
+        return datetime.date.fromisoformat(iso)
+    except ValueError:
+        raise HttpError('Некорректная дата: %s' % iso, 422)
 
 
 def export_source():
@@ -256,21 +527,29 @@ def export_source():
     sessions = sorted((r['data'] for r in all_records('session')),
                       key=lambda d: (d.get('date') or '', d.get('createdAt') or ''))
     journal, row = {}, bj.J0
+    session_keys = set()
     for s in sessions:
         if not s.get('date') or not s.get('group'):
             continue
         first = True
+        sdate = as_date(s['date'])
+        load_no = s.get('loadNo') or 1
+        s_kind = s.get('kind') or 'TMR'
         for smp in s.get('samples') or []:
             w = smp.get('w') or []
-            if len(w) != 4 or any(not isinstance(x, (int, float)) for x in w):
+            if len(w) != 4 or any(not _is_num(x) or x < 0 for x in w) or sum(w) <= 0:
                 continue
-            d = {'date': as_date(s['date']), 'group': s['group'],
-                 'type': bj.T_REF if smp.get('type') == 'ref' else (bj.T_TMR if s.get('kind', 'TMR') == 'TMR' else s['kind']),
+            t_label = bj.T_REF if smp.get('type') == 'ref' else (bj.T_TMR if s_kind == 'TMR' else s_kind)
+            tcode = 1 if t_label in (bj.T_TMR, bj.T_REF) else (2 if t_label == bj.T_CS else (3 if t_label == bj.T_HL else None))
+            if tcode is None:
+                continue
+            d = {'date': sdate, 'group': s['group'],
+                 'type': t_label,
                  'g19': w[0], 'g8': w[1], 'g4': w[2], 'gpan': w[3]}
-            if s.get('loadNo') not in (None, '', 1):
-                d['load'] = s['loadNo']
+            if load_no not in (None, '', 1):
+                d['load'] = load_no
             for src_key, dst_key in (('point', 'point'), ('hours', 'hours'), ('refpct', 'refpct')):
-                if isinstance(smp.get(src_key), (int, float)):
+                if _is_num(smp.get(src_key)):
                     d[dst_key] = smp[src_key]
             if first:
                 for k in ('mixer', 'oper', 'dm', 'ndf', 'mixmin', 'loadkg', 'comment'):
@@ -278,9 +557,12 @@ def export_source():
                         d[k] = s[k]
                 first = False
             journal[row] = d
+            session_keys.add((sdate, s['group'], load_no, tcode))
             row += 1
     if row - bj.J0 > bj.N_ROWS:
-        raise ValueError('В истории %d проб, а книга Excel вмещает %d.' % (row - bj.J0, bj.N_ROWS))
+        raise HttpError('В истории %d проб, а книга Excel вмещает %d.' % (row - bj.J0, bj.N_ROWS), 422)
+    if len(session_keys) > bj.N_SESS:
+        raise HttpError('В истории %d замесов, а книга Excel вмещает %d.' % (len(session_keys), bj.N_SESS), 422)
     intake, row = {}, bj.I0
     for d in sorted((r['data'] for r in all_records('intake')), key=lambda d: (d.get('date') or '', d.get('group') or '')):
         if not d.get('date') or not d.get('group'):
@@ -292,11 +574,11 @@ def export_source():
         intake[row] = out
         row += 1
     if row - bj.I0 > bj.N_INT:
-        raise ValueError('Строк потребления %d, а книга Excel вмещает %d.' % (row - bj.I0, bj.N_INT))
+        raise HttpError('Строк потребления %d, а книга Excel вмещает %d.' % (row - bj.I0, bj.N_INT), 422)
     manure, row = {}, bj.M0
     for d in sorted((r['data'] for r in all_records('manure')), key=lambda d: (d.get('date') or '', d.get('group') or '')):
         w = d.get('w') or []
-        if not d.get('date') or not d.get('group') or len(w) != 3 or any(not isinstance(x, (int, float)) for x in w):
+        if not d.get('date') or not d.get('group') or len(w) != 3 or any(not _is_num(x) or x < 0 for x in w) or sum(w) <= 0:
             continue
         out = {'date': as_date(d['date']), 'group': d['group'], 'top': w[0], 'mid': w[1], 'bot': w[2]}
         marks = [label for key, label in MARKS if (d.get('marks') or {}).get(key)]
@@ -308,7 +590,7 @@ def export_source():
         manure[row] = out
         row += 1
     if row - bj.M0 > bj.N_MAN:
-        raise ValueError('Промывок %d, а книга Excel вмещает %d.' % (row - bj.M0, bj.N_MAN))
+        raise HttpError('Промывок %d, а книга Excel вмещает %d.' % (row - bj.M0, bj.N_MAN), 422)
     src = {'journal': journal, 'intake': intake, 'manure': manure}
     st = next((r['data'] for r in all_records('settings')), None)
     if st and st.get('m'):
@@ -319,31 +601,61 @@ def export_source():
         for i, v in enumerate(p.get('d') or []):
             p['d%d' % i] = v
         src['params'] = [p.get(k) for k in PARAM_ORDER]
-        src['groups'], src['mixers'], src['opers'] = st.get('groups') or [], st.get('mixers') or [], st.get('opers') or []
+        src['groups'], src['mixers'], src['opers'] = list(st.get('groups') or []), list(st.get('mixers') or []), list(st.get('opers') or [])
         src['normset'] = st.get('activeNorm')
         own = (st.get('normSets') or {}).get('TMR — свои нормы')
         if own:
             src['own_norms'] = own
+    # Preflight ёмкости справочников книги Excel (чтобы группы/миксеры/операторы не обрезались молча)
+    all_g = list(src.get('groups') or [])
+    all_m = list(src.get('mixers') or [])
+    all_o = list(src.get('opers') or [])
+    for d in list(journal.values()) + list(intake.values()) + list(manure.values()):
+        if d.get('group') and d['group'] not in all_g:
+            all_g.append(d['group'])
+        if d.get('mixer') and d['mixer'] not in all_m:
+            all_m.append(d['mixer'])
+        if d.get('oper') and d['oper'] not in all_o:
+            all_o.append(d['oper'])
+    if len(all_g) > bj.N_GROUPS:
+        raise HttpError('В базе %d групп, а книга Excel вмещает %d.' % (len(all_g), bj.N_GROUPS), 422)
+    if len(all_m) > bj.N_MIXERS:
+        raise HttpError('В базе %d миксеров, а книга Excel вмещает %d.' % (len(all_m), bj.N_MIXERS), 422)
+    if len(all_o) > bj.N_OPERS:
+        raise HttpError('В базе %d операторов, а книга Excel вмещает %d.' % (len(all_o), bj.N_OPERS), 422)
     return src
 
 
 def export_xlsx():
     import build_journal as bj
-    fd, path = tempfile.mkstemp(suffix='.xlsx')
-    os.close(fd)
-    try:
-        bj.build(path, False, export_source())
-        with open(path, 'rb') as f:
-            return f.read()
-    finally:
-        os.remove(path)
+    with EXPORT_LOCK:
+        src = export_source()
+        fd, path = tempfile.mkstemp(suffix='.xlsx')
+        os.close(fd)
+        try:
+            bj.build(path, False, src)
+            with open(path, 'rb') as f:
+                return f.read()
+        finally:
+            if os.path.exists(path):
+                os.remove(path)
 
 
 # ---------------------------------------------------------------- импорт из книги Excel
+def _import_id(prefix, *parts):
+    raw = '|'.join([prefix] + [str(p) for p in parts])
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:32]
+
+
 def import_book(path, force=False):
     import build_journal as bj
-    if all_records('session') and not force:
+    existing_sessions = all_records('session')
+    existing_intakes = all_records('intake')
+    existing_manures = all_records('manure')
+    if existing_sessions and not force:
         sys.exit('В базе уже есть замесы. Чтобы всё равно загрузить книгу, добавьте --force.')
+    if existing_sessions or existing_intakes or existing_manures:
+        backup_db(prefix='tmr-preimport', force=True)
     try:
         src = bj.read_source(path)
     except ModuleNotFoundError as e:
@@ -351,17 +663,29 @@ def import_book(path, force=False):
             sys.exit('Для импорта из Excel нужен модуль openpyxl.')
         raise
     now = datetime.datetime.now().isoformat(timespec='seconds')
+    sess_by_key = {}
+    for r in existing_sessions:
+        d = r['data']
+        k = (d.get('date') or '', d.get('group') or '', int(d.get('loadNo') or 1), d.get('kind') or 'TMR')
+        sess_by_key.setdefault(k, r)
+    int_by_key = {(r['data'].get('date') or '', r['data'].get('group') or ''): r for r in existing_intakes}
+    man_by_key = {(r['data'].get('date') or '', r['data'].get('group') or ''): r for r in existing_manures}
+
     sessions, order = {}, []
     for r in sorted(src['journal']):
         d = src['journal'][r]
         w = [d.get(k) for k in ('g19', 'g8', 'g4', 'gpan')]
         if not d.get('date') or not d.get('group') or not d.get('type'):
             continue
+        iso_date = d['date'].isoformat()
         kind = 'TMR' if d['type'] in (bj.T_TMR, bj.T_REF) else d['type']
-        key = (d['date'], d['group'], d.get('load') or 1, kind)
+        load_no = int(d.get('load') or 1)
+        key = (iso_date, d['group'], load_no, kind)
         if key not in sessions:
-            sessions[key] = {'date': d['date'].isoformat(), 'group': d['group'], 'loadNo': key[2], 'kind': kind,
-                             'samples': [], 'createdAt': now}
+            prev_rec = sess_by_key.get(key)
+            created_at = (prev_rec['data'].get('createdAt') if prev_rec else None) or (iso_date + 'T00:00:00')
+            sessions[key] = {'date': iso_date, 'group': d['group'], 'loadNo': load_no, 'kind': kind,
+                             'samples': [], 'createdAt': created_at}
             order.append(key)
         s = sessions[key]
         for k in ('mixer', 'oper', 'dm', 'ndf', 'mixmin', 'loadkg', 'comment'):
@@ -369,27 +693,42 @@ def import_book(path, force=False):
                 s[k] = d[k]
         s['samples'].append({'type': 'ref' if d['type'] == bj.T_REF else 'fresh', 'point': d.get('point'), 'w': w,
                              'hours': d.get('hours'), 'refpct': d.get('refpct')})
-    recs = [{'id': uuid.uuid4().hex, 'kind': 'session', 'data': sessions[k], 'updatedAt': now, 'author': 'импорт из Excel'}
-            for k in order]
+    recs = []
+    for k in order:
+        rid = sess_by_key[k]['id'] if k in sess_by_key else _import_id('session', *k)
+        recs.append({'id': rid, 'kind': 'session', 'data': sessions[k], 'updatedAt': now, 'author': 'импорт из Excel'})
+    seen_int = set()
     for r in sorted(src['intake']):
         d = dict(src['intake'][r])
         if not d.get('date') or not d.get('group'):
             continue
         d['date'] = d['date'].isoformat()
-        recs.append({'id': uuid.uuid4().hex, 'kind': 'intake', 'data': d, 'updatedAt': now, 'author': 'импорт из Excel'})
+        ik = (d['date'], d['group'])
+        if ik in seen_int:
+            continue
+        seen_int.add(ik)
+        rid = int_by_key[ik]['id'] if ik in int_by_key else _import_id('intake', *ik)
+        recs.append({'id': rid, 'kind': 'intake', 'data': d, 'updatedAt': now, 'author': 'импорт из Excel'})
     n_manure = 0
+    seen_man = set()
     for r in sorted(src.get('manure', {})):
         d = src['manure'][r]
         w = [d.get('top'), d.get('mid'), d.get('bot')]
         if not d.get('date') or not d.get('group'):
             continue
+        iso_date = d['date'].isoformat()
+        mk = (iso_date, d['group'])
+        if mk in seen_man:
+            continue
+        seen_man.add(mk)
         text = str(d.get('marks') or '').lower()
-        rec = {'date': d['date'].isoformat(), 'group': d['group'], 'w': w,
+        rec = {'date': iso_date, 'group': d['group'], 'w': w,
                'marks': {key: True for key, label in MARKS if label in text}}
         for k in ('starch', 'cows', 'comment'):
             if d.get(k) not in (None, ''):
                 rec[k] = d[k]
-        recs.append({'id': uuid.uuid4().hex, 'kind': 'manure', 'data': rec, 'updatedAt': now, 'author': 'импорт из Excel'})
+        rid = man_by_key[mk]['id'] if mk in man_by_key else _import_id('manure', *mk)
+        recs.append({'id': rid, 'kind': 'manure', 'data': rec, 'updatedAt': now, 'author': 'импорт из Excel'})
         n_manure += 1
     if not next((r for r in all_records('settings')), None):
         st = {'groups': src.get('groups') or [], 'mixers': [str(x) for x in src.get('mixers') or []],
@@ -478,20 +817,86 @@ class Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def _reject_json_constant(val):
+    raise HttpError('Недопустимое значение в JSON (%s)' % val, 400)
+
+
+def _extract_host(host_header):
+    raw = str(host_header or '').strip()
+    if not raw:
+        return ''
+    if raw.startswith('['):
+        end = raw.find(']')
+        return raw[1:end].lower() if end > 0 else ''
+    return raw.rsplit(':', 1)[0].lower()
+
+
+def _is_allowed_host(host_header):
+    host = _extract_host(host_header)
+    if not host:
+        return True
+    if host in ('localhost', '127.0.0.1', '::1'):
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    try:
+        hn = socket.gethostname().lower()
+        if host in (hn, hn + '.local'):
+            return True
+    except OSError:
+        pass
+    extra = CONFIG.get('allowed_hosts') or []
+    return host in {str(h).strip().lower() for h in extra if h}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'TMRSieve/' + VERSION
+
+    def setup(self):
+        super().setup()
+        self.request.settimeout(SOCKET_TIMEOUT)
 
     def log_message(self, fmt, *args):
         if os.environ.get('TMR_QUIET'):
             return
         sys.stderr.write('%s  %s\n' % (datetime.datetime.now().strftime('%H:%M:%S'), fmt % args))
 
+    def send_security_headers(self, is_html=False):
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        if is_html:
+            self.send_header('Content-Security-Policy', CSP_HTML)
+
+    def check_request_security(self, is_write=False):
+        host = (self.headers.get('Host') or '').strip()
+        if not _is_allowed_host(host):
+            raise HttpError('Запрещённый Host', 403)
+        origin = (self.headers.get('Origin') or '').strip()
+        if origin:
+            parsed = urllib.parse.urlparse(origin)
+            if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+                raise HttpError('Запрещённый Origin', 403)
+            if host and parsed.netloc.lower() != host.lower():
+                raise HttpError('Запрещённый межсайтовый запрос', 403)
+        if is_write:
+            sec_site = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
+            if sec_site == 'cross-site':
+                raise HttpError('Запрещённый межсайтовый запрос', 403)
+            ctype = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+            if ctype != 'application/json':
+                raise HttpError('Ожидается Content-Type: application/json', 415)
+
     def send_json(self, obj, status=200):
-        body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+        body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode('utf-8')
         self.send_response(status)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_security_headers(False)
         self.end_headers()
         self.wfile.write(body)
 
@@ -504,14 +909,34 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError('Некорректный размер запроса', 400)
         if n > MAX_BODY:
             raise HttpError('Слишком большой запрос', 413)
+        raw = self.rfile.read(n)
         try:
-            return json.loads(self.rfile.read(n).decode('utf-8') or '{}')
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError:
+            raise HttpError('Некорректная кодировка UTF-8', 400)
+        try:
+            obj = json.loads(text or '{}', parse_constant=_reject_json_constant)
+        except HttpError:
+            raise
         except ValueError:
             raise HttpError('Некорректный JSON', 400)
+        if not isinstance(obj, dict):
+            raise HttpError('Тело запроса должно быть JSON-объектом', 400)
+        return obj
+
+    def _log_internal_error(self):
+        sys.stderr.write('[%s] HTTP 500 %s\n%s\n' % (
+            datetime.datetime.now().isoformat(timespec='seconds'),
+            self.path,
+            traceback.format_exc(),
+        ))
 
     def do_GET(self):
+        global NET_REFRESH_TS
         url = urllib.parse.urlparse(self.path)
         try:
+            if url.path.startswith('/api/'):
+                self.check_request_security(is_write=False)
             if url.path == '/api/sync':
                 raw_since = urllib.parse.parse_qs(url.query).get('since', ['0'])[0]
                 try:
@@ -524,17 +949,23 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == '/api/info':
                 qs = urllib.parse.parse_qs(url.query)
                 if qs.get('refresh', ['0'])[0] == '1':
-                    addrs, vpn = phone_addresses()
-                    NET_INFO['addrs'] = addrs
-                    NET_INFO['vpn'] = vpn
-                with db() as con:
+                    with NET_LOCK:
+                        now_ts = time.monotonic()
+                        if now_ts - NET_REFRESH_TS >= 2.0:
+                            addrs, vpn = phone_addresses()
+                            NET_INFO['addrs'] = addrs
+                            NET_INFO['vpn'] = vpn
+                            NET_REFRESH_TS = now_ts
+                with db_tx(write=False) as con:
                     did = db_id(con)
+                    ep = db_epoch(con)
                 port = NET_INFO['port']
                 addrs = [{'ip': a, 'name': n, 'url': 'http://%s:%d' % (a, port)} for a, n in NET_INFO['addrs']] if port else []
                 return self.send_json({
                     'version': VERSION,
                     'telegram': telegram_ready(),
                     'dbId': did,
+                    'epoch': ep,
                     'port': port,
                     'addrs': addrs,
                     'vpn': bool(NET_INFO['vpn']),
@@ -553,26 +984,38 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + urllib.parse.quote(name))
                 self.send_header('Content-Length', str(len(body)))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_security_headers(False)
                 self.end_headers()
                 return self.wfile.write(body)
             return self.static(url.path)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, socket.timeout):
             return
         except HttpError as e:
             self.send_json({'error': str(e)}, e.status)
-        except Exception as e:                                  # ошибка доходит до человека, а не теряется в консоли
-            self.send_json({'error': str(e)}, 500)
+        except Exception:
+            self._log_internal_error()
+            self.send_json({'error': 'Внутренняя ошибка сервера'}, 500)
 
     def do_HEAD(self):
         self.send_response(200)
+        self.send_security_headers(False)
         self.end_headers()
 
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
         try:
+            self.check_request_security(is_write=True)
             body = self.read_json()
             if url.path == '/api/push':
-                return self.send_json(push(body.get('records') or []))
+                recs = body.get('records')
+                if recs is None:
+                    recs = []
+                return self.send_json(push(
+                    recs,
+                    expected_db_id=body.get('expectedDbId'),
+                    expected_epoch=body.get('expectedEpoch'),
+                ))
             if url.path == '/api/restore':
                 rid = str(body.get('id') or '').strip()
                 if not rid:
@@ -580,6 +1023,8 @@ class Handler(BaseHTTPRequestHandler):
                 raw_rev = body.get('rev')
                 target_rev = None
                 if raw_rev is not None:
+                    if isinstance(raw_rev, bool):
+                        raise HttpError('Некорректная ревизия', 400)
                     try:
                         target_rev = int(raw_rev)
                     except (TypeError, ValueError):
@@ -590,16 +1035,25 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({'error': 'Бот не настроен: впишите ключ и чат в config.json на компьютере с базой.'}, 400)
                 png = None
                 if body.get('png'):
-                    png = base64.b64decode(body['png'].split(',', 1)[-1])
-                res = telegram_send(str(body.get('text') or ''), png)
+                    if not isinstance(body['png'], str):
+                        raise HttpError('Некорректное изображение PNG', 400)
+                    try:
+                        png = base64.b64decode(body['png'].split(',', 1)[-1])
+                    except Exception:
+                        raise HttpError('Некорректное изображение PNG', 400)
+                try:
+                    res = telegram_send(str(body.get('text') or ''), png)
+                except RuntimeError as e:
+                    raise HttpError(str(e), 502)
                 return self.send_json({'ok': bool(res.get('ok'))})
             self.send_json({'error': 'Нет такого адреса'}, 404)
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, socket.timeout):
             return
         except HttpError as e:
             self.send_json({'error': str(e)}, e.status)
-        except Exception as e:
-            self.send_json({'error': str(e)}, 500)
+        except Exception:
+            self._log_internal_error()
+            self.send_json({'error': 'Внутренняя ошибка сервера'}, 500)
 
     STATIC_MIME = {
         '.html': 'text/html; charset=utf-8',
@@ -628,6 +1082,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-cache')
+        self.send_security_headers(ext == '.html')
         self.end_headers()
         self.wfile.write(body)
 
@@ -733,6 +1188,92 @@ def setup_file_logging():
     return None
 
 
+def _db_mutex_name(path):
+    canon = os.path.normcase(os.path.abspath(path))
+    return 'Local\\TMRSieveDB_' + hashlib.sha256(canon.encode('utf-8')).hexdigest()[:32]
+
+
+def acquire_db_lock(path=None):
+    """Занять межпроцессную блокировку, привязанную к каноническому пути БД."""
+    target = path or DB_PATH
+    if os.name == 'nt':
+        k32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        k32.CreateMutexW.restype = ctypes.c_void_p
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        k32.CloseHandle.restype = ctypes.c_int
+        h = k32.CreateMutexW(None, False, _db_mutex_name(target))
+        if not h:
+            return None
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            k32.CloseHandle(h)
+            return None
+        return ('win32', h, k32)
+    import fcntl
+    os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+    lock_path = os.path.abspath(target) + '.lock'
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return ('posix', fd, lock_path)
+
+
+def release_db_lock(handle):
+    if not handle:
+        return
+    try:
+        if handle[0] == 'win32':
+            handle[2].CloseHandle(handle[1])
+        else:
+            import fcntl
+            try:
+                fcntl.flock(handle[1], fcntl.LOCK_UN)
+            finally:
+                os.close(handle[1])
+    except Exception:
+        pass
+
+
+def _instance_file():
+    return os.path.join(DATA, '.instance.json')
+
+
+def _read_running_port():
+    try:
+        with open(_instance_file(), encoding='utf-8') as f:
+            return int(json.load(f).get('port') or 0)
+    except Exception:
+        return 0
+
+
+def _write_instance_port(port):
+    try:
+        with open(_instance_file(), 'w', encoding='utf-8') as f:
+            json.dump({'pid': os.getpid(), 'port': int(port)}, f)
+    except OSError:
+        pass
+
+
+def _remove_instance_file():
+    try:
+        if os.path.exists(_instance_file()):
+            os.remove(_instance_file())
+    except OSError:
+        pass
+
+
+def _backup_loop(stop_event):
+    """Фоновая проверка раз в час: создаёт суточный бэкап после смены дня, пока приложение в трее."""
+    while not stop_event.wait(3600):
+        try:
+            backup_db()
+        except Exception as e:
+            print('Ошибка фонового резервного копирования: %s' % e, file=sys.stderr, flush=True)
+
+
 def already_running(port):
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -826,8 +1367,14 @@ def main():
         if imp_arg is not None:
             check_data_dir()
             setup_file_logging()
-            init_db()
-            return import_book(imp_arg, '--force' in args)
+            db_lock = acquire_db_lock(DB_PATH)
+            if db_lock is None:
+                sys.exit('Приложение сейчас запущено с этой базой. Закройте «Просевы TMR» (правый клик по иконке возле часов → Выход) и повторите импорт.')
+            try:
+                init_db()
+                return import_book(imp_arg, '--force' in args)
+            finally:
+                release_db_lock(db_lock)
         port_arg = arg_value(args, '--port')
         if port_arg is not None:
             try:
@@ -839,87 +1386,106 @@ def main():
                 want = int(CONFIG.get('port') or 8090)
             except (TypeError, ValueError):
                 want = 8090
-        if want > 0 and already_running(want):
-            url = 'http://localhost:%d' % want
-            print('«Просевы TMR» уже запущены: %s' % url, flush=True)
-            if not no_browser:
-                webbrowser.open(url)
-            if not NO_CONSOLE:
-                pause_if_frozen()
-            return
         check_data_dir()
-        setup_file_logging()
-        if CONFIG_ERROR:
-            print('ВНИМАНИЕ: не удалось прочитать config.json (%s) — используются настройки по умолчанию.' % CONFIG_ERROR, flush=True)
-        init_db()
-        backup_db()
-        candidates = []
-        for p in [want, 8090, 8080, 18090, 28090, *range(8091, 8100), 0]:
-            if p not in candidates:
-                candidates.append(p)
-        httpd = None
-        # Windows иногда резервирует диапазоны портов (Hyper-V, Docker) — тогда берём следующий из списка
-        for p in candidates:
-            try:
-                httpd = Server(('0.0.0.0', p), Handler)
-                break
-            except OSError:
-                if p != 0:
-                    print('Порт %d занят или запрещён системой, пробую другой…' % p, flush=True)
-        if httpd is None:
-            sys.exit('Не удалось открыть ни один порт. Укажите свободный в config.json ("port").')
-        port = httpd.server_address[1]
-        addrs, vpn = phone_addresses()
-        NET_INFO['port'] = port
-        NET_INFO['addrs'] = addrs
-        NET_INFO['vpn'] = vpn
-        local_url = 'http://localhost:%d' % port
-        print('«Просевы TMR» v%s запущены. База: %s' % (VERSION, DB_PATH), flush=True)
-        print('На этом компьютере:      %s' % local_url, flush=True)
-        for a, name in addrs:
-            print('С телефона:              http://%s:%d%s' % (a, port, '   (%s)' % name if name else ''), flush=True)
-        if len(addrs) > 1:
-            print('  Адресов несколько: берите тот, чья сеть совпадает с сетью телефона.', flush=True)
-        if vpn:
-            print('  ВНИМАНИЕ: на компьютере включён VPN. Он может не пускать телефон — если страница', flush=True)
-            print('  с телефона не открывается, отключите VPN или разрешите в нём локальную сеть.', flush=True)
-        print('  Если телефон не подключается: откройте порт %d в брандмауэре (см. ПРОЧТИ.md).' % port, flush=True)
-        print('Бот Telegram: %s' % ('настроен' if telegram_ready() else 'не настроен (config.json)'), flush=True)
-        if not NO_CONSOLE:
-            print('Окно не закрывать: пока оно открыто, приложение работает.', flush=True)
-        if not no_browser:
-            t = threading.Timer(0.3, webbrowser.open, args=(local_url,))
-            t.daemon = True
-            t.start()
-        use_tray = (os.name == 'nt') and (('--tray' in args) or (FROZEN and not no_tray))
-        if use_tray:
-            try:
-                import tray
-                srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-                srv_thread.start()
-                tray_app = tray.TrayApp(
-                    version=VERSION,
-                    port=port,
-                    local_url=local_url,
-                    addrs=addrs,
-                    vpn=vpn,
-                    data_dir=DATA,
-                    log_path=LOG_PATH,
-                    on_quit=lambda: threading.Thread(target=httpd.shutdown, daemon=True).start(),
-                    refresh_addrs=phone_addresses,
-                )
-                try:
-                    tray_app.run()
-                finally:
-                    httpd.shutdown()
-                    httpd.server_close()
+        db_lock = acquire_db_lock(DB_PATH)
+        if db_lock is None:
+            running_port = _read_running_port()
+            found_port = None
+            for p in [running_port, want, 8090, 8080, 18090, 28090]:
+                if p and p > 0 and already_running(p):
+                    found_port = p
+                    break
+            if found_port:
+                url = 'http://localhost:%d' % found_port
+                print('«Просевы TMR» уже запущены: %s' % url, flush=True)
+                if not no_browser:
+                    webbrowser.open(url)
+                if not NO_CONSOLE:
+                    pause_if_frozen()
                 return
-            except Exception as e:
-                print('Не удалось создать иконку в трее (%s) — продолжаю без трея.' % e, file=sys.stderr, flush=True)
+            sys.exit('Другой экземпляр «Просевы TMR» уже работает с этой базой данных (%s).' % DB_PATH)
+        stop_bg = threading.Event()
         try:
-            httpd.serve_forever()
-        except KeyboardInterrupt:
-            pass
+            setup_file_logging()
+            if CONFIG_ERROR:
+                print('ВНИМАНИЕ: не удалось прочитать config.json (%s) — используются настройки по умолчанию.' % CONFIG_ERROR, flush=True)
+            init_db()
+            backup_db()
+            candidates = []
+            for p in [want, 8090, 8080, 18090, 28090, *range(8091, 8100), 0]:
+                if p not in candidates:
+                    candidates.append(p)
+            httpd = None
+            # Windows иногда резервирует диапазоны портов (Hyper-V, Docker) — тогда берём следующий из списка
+            for p in candidates:
+                try:
+                    httpd = Server(('0.0.0.0', p), Handler)
+                    break
+                except OSError:
+                    if p != 0:
+                        print('Порт %d занят или запрещён системой, пробую другой…' % p, flush=True)
+            if httpd is None:
+                sys.exit('Не удалось открыть ни один порт. Укажите свободный в config.json ("port").')
+            port = httpd.server_address[1]
+            _write_instance_port(port)
+            threading.Thread(target=_backup_loop, args=(stop_bg,), daemon=True).start()
+            addrs, vpn = phone_addresses()
+            NET_INFO['port'] = port
+            NET_INFO['addrs'] = addrs
+            NET_INFO['vpn'] = vpn
+            local_url = 'http://localhost:%d' % port
+            print('«Просевы TMR» v%s запущены. База: %s' % (VERSION, DB_PATH), flush=True)
+            print('На этом компьютере:      %s' % local_url, flush=True)
+            for a, name in addrs:
+                print('С телефона:              http://%s:%d%s' % (a, port, '   (%s)' % name if name else ''), flush=True)
+            if len(addrs) > 1:
+                print('  Адресов несколько: берите тот, чья сеть совпадает с сетью телефона.', flush=True)
+            if vpn:
+                print('  ВНИМАНИЕ: на компьютере включён VPN. Он может не пускать телефон — если страница', flush=True)
+                print('  с телефона не открывается, отключите VPN или разрешите в нём локальную сеть.', flush=True)
+            print('  Если телефон не подключается: откройте порт %d в брандмауэре (см. ПРОЧТИ.md).' % port, flush=True)
+            print('Бот Telegram: %s' % ('настроен' if telegram_ready() else 'не настроен (config.json)'), flush=True)
+            if not NO_CONSOLE:
+                print('Окно не закрывать: пока оно открыто, приложение работает.', flush=True)
+            if not no_browser:
+                t = threading.Timer(0.3, webbrowser.open, args=(local_url,))
+                t.daemon = True
+                t.start()
+            use_tray = (os.name == 'nt') and (('--tray' in args) or (FROZEN and not no_tray))
+            if use_tray:
+                try:
+                    import tray
+                    srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                    srv_thread.start()
+                    tray_app = tray.TrayApp(
+                        version=VERSION,
+                        port=port,
+                        local_url=local_url,
+                        addrs=addrs,
+                        vpn=vpn,
+                        data_dir=DATA,
+                        log_path=LOG_PATH,
+                        on_quit=lambda: threading.Thread(target=httpd.shutdown, daemon=True).start(),
+                        refresh_addrs=phone_addresses,
+                    )
+                    try:
+                        tray_app.run()
+                    finally:
+                        httpd.shutdown()
+                        httpd.server_close()
+                    return
+                except Exception as e:
+                    print('Не удалось создать иконку в трее (%s) — продолжаю без трея.' % e, file=sys.stderr, flush=True)
+            try:
+                httpd.serve_forever()
+            except KeyboardInterrupt:
+                pass
+            finally:
+                httpd.server_close()
+        finally:
+            stop_bg.set()
+            _remove_instance_file()
+            release_db_lock(db_lock)
     except SystemExit as e:
         if isinstance(e.code, str) and e.code:
             notify_error(e.code)

@@ -4,10 +4,13 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 const T = require('../static/core.js');
+const Ch = require('../static/charts.js');
 
 const st = T.defaults();
 const near = (a, b, msg, eps = 1e-9) => {
   if (b === null || b === undefined) { assert.ok(a === null || a === undefined, `${msg}: ожидалось пусто, получено ${a}`); return; }
+  assert.strictEqual(typeof a, 'number', `${msg}: ожидалось число, получено ${typeof a} (${a})`);
+  assert.ok(Number.isFinite(a), `${msg}: нечисловое значение ${a}`);
   assert.ok(Math.abs(a - b) < eps, `${msg}: ${a} вместо ${b}`);
 };
 
@@ -69,7 +72,7 @@ test(`замесы демо-книги совпадают с Excel (${fx.session
     if (e.nref) {
       e.refMean.forEach((v, i) => near(c.refMean[i], v, `${tag} остатки ${i}`));
       e.delta.forEach((v, i) => near(c.delta[i], v, `${tag} разница ${i}`));
-      assert.strictEqual(c.sort.split(':')[0], e.sort.split(':')[0], tag + ' сортировка');
+      assert.strictEqual(c.sort, e.sort, tag + ' сортировка');
     }
   }
 });
@@ -216,4 +219,55 @@ test('выводы: было → стало и чужие группы не ме
   assert.ok(r.compare.prev.feed.pef < r.compare.last.feed.pef);
   assert.deepStrictEqual(titles(r), ['Корм и навоз согласованы']);
   assert.strictEqual(r.chain.manure.row.date, '2026-11-20');
+});
+
+test('near() не принимает null как 0 и отрицательное DMI отклоняется', () => {
+  assert.throws(() => near(null, 0, 'null != 0'));
+  assert.throws(() => near(NaN, 0, 'NaN != 0'));
+  const neg = T.intakeCalc({ date: '2026-11-20', group: 'Г1', heads: 100, fed: 1000, dm: 40, ref: 600, refdm: 80 }, st);
+  assert.strictEqual(neg.valid, false);
+  assert.match(neg.check, /меньше нуля/);
+  assert.strictEqual(T.ruDate('bad'), 'bad');
+  assert.strictEqual(Number.isNaN(T.dayNum('bad')), true);
+});
+
+test('intakeAll: скользящее окно 7 дней совпадает с эталонным расчётом (включая дубликаты дат)', () => {
+  const rows = [];
+  for (let i = 0; i < 60; i++) {
+    const day = 1 + (i % 25);
+    const iso = '2026-10-' + String(day).padStart(2, '0');
+    rows.push({ date: iso, group: i % 2 ? 'Г2' : 'Г1', heads: 100, fed: 4800 + (i % 7) * 120, dm: 46, ref: 100 + (i % 5) * 20 });
+  }
+  // Специально добавим повтор одной даты в одной группе и неупорядоченный порядок
+  rows.push({ date: '2026-10-10', group: 'Г1', heads: 100, fed: 5500, dm: 46, ref: 100 });
+  const fast = T.intakeAll(rows, st);
+  fast.forEach((c) => {
+    if (!T.isNum(c.dmi)) return;
+    const d = T.dayNum(c.row.date);
+    const vals = fast.filter(o => T.isNum(o.dmi) && o.row.group === c.row.group && (d - T.dayNum(o.row.date)) >= 0 && (d - T.dayNum(o.row.date)) <= 6).map(o => o.dmi);
+    const expAvg = T.mean(vals);
+    near(c.avg7, expAvg, `${c.row.date} ${c.row.group} avg7`, 1e-12);
+    near(c.dev, (c.dmi / expAvg - 1) * 100, `${c.row.date} ${c.row.group} dev`, 1e-12);
+  });
+});
+
+test('графики: разрыв линии на null и учёт bands в bars()', () => {
+  const svgLine = Ch.line({
+    title: 'Тест разрыва',
+    labels: ['1', '2', '3', '4', '5'],
+    series: [{ name: 'ряд', color: '#1F4D3A', vals: [10, 20, null, 30, 40] }]
+  });
+  const polylines = svgLine.match(/<polyline\b/g) || [];
+  assert.strictEqual(polylines.length, 2, 'null должен разрывать polyline на 2 сегмента');
+  assert.ok(svgLine.includes('aria-label="Тест разрыва"'));
+
+  const svgBars = Ch.bars({
+    title: 'Остатки',
+    labels: ['1', '2'],
+    bands: [{ from: 1, to: 10 }],
+    series: [{ name: 'остаток', color: '#1F4D3A', vals: [0.5, 0.8] }]
+  });
+  assert.ok(svgBars.includes('opacity="0.12"'), 'зона нормы должна отображаться');
+  // При учёте bands (до 10) верхняя граница шкалы >= 10, а не ~1
+  assert.ok(svgBars.includes('>10<') || svgBars.includes('>12<') || svgBars.includes('>15<') || svgBars.includes('>20<'), svgBars);
 });

@@ -208,27 +208,50 @@
     return r;
   }
 
-  function dayNum(iso) { var a = iso.split('-'); return Math.round(Date.UTC(+a[0], +a[1] - 1, +a[2]) / 86400000); }
+  function dayNum(iso) {
+    if (!iso || typeof iso !== 'string') return NaN;
+    var a = iso.split('-');
+    if (a.length !== 3) return NaN;
+    return Math.round(Date.UTC(+a[0], +a[1] - 1, +a[2]) / 86400000);
+  }
 
-  // Потребление по всем строкам: добавляет среднее за 7 дней по группе и отклонение от него.
+  // Потребление по всем строкам: добавляет среднее за 7 дней по группе и отклонение от него (O(N log N)).
   function intakeAll(rows, st) {
     var out = rows.map(function (row) { var c = intakeCalc(row, st); c.row = row; return c; });
+    var byGroup = {};
     out.forEach(function (c) {
       if (!isNum(c.dmi)) return;
-      var d = dayNum(c.row.date), vals = [];
-      out.forEach(function (o) {
-        if (isNum(o.dmi) && o.row.group === c.row.group) {
-          var k = d - dayNum(o.row.date);
-          if (k >= 0 && k <= 6) vals.push(o.dmi);
+      var d = dayNum(c.row.date);
+      if (!isNum(d)) return;
+      var g = String(c.row.group || '');
+      if (!byGroup[g]) byGroup[g] = [];
+      byGroup[g].push({ day: d, c: c });
+    });
+    Object.keys(byGroup).forEach(function (g) {
+      var arr = byGroup[g];
+      arr.sort(function (a, b) { return a.day - b.day; });
+      var left = 0, right = 0;
+      for (var i = 0; i < arr.length; i++) {
+        var d = arr[i].day;
+        while (right < arr.length && arr[right].day <= d) right++;
+        while (left < right && arr[left].day < d - 6) left++;
+        var cnt = right - left;
+        if (cnt > 0) {
+          var s = 0;
+          for (var j = left; j < right; j++) s += arr[j].c.dmi;
+          arr[i].c.avg7 = s / cnt;
+          arr[i].c.dev = arr[i].c.avg7 > 0 ? (arr[i].c.dmi / arr[i].c.avg7 - 1) * 100 : null;
         }
-      });
-      c.avg7 = mean(vals);
-      c.dev = c.avg7 > 0 ? (c.dmi / c.avg7 - 1) * 100 : null;
+      }
     });
     return out;
   }
 
-  function ruDate(iso) { if (!iso) return ''; var a = iso.split('-'); return a[2] + '.' + a[1] + '.' + a[0]; }
+  function ruDate(iso) {
+    if (!iso || typeof iso !== 'string') return '';
+    var a = iso.split('-');
+    return a.length === 3 ? a[2] + '.' + a[1] + '.' + a[0] : iso;
+  }
 
   // Текст итога по замесу — для Telegram и для копирования.
   function summaryText(session, c, st, intake) {

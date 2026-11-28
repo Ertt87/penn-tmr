@@ -342,13 +342,13 @@ def read_source(path):
 
 # ============================================================================
 def build(path, demo=False, src=None):
-    wb = xlsxwriter.Workbook(path)
+    wb = xlsxwriter.Workbook(path, {'strings_to_formulas': False, 'strings_to_urls': False})
     wb.formats[0].set_font_name('Arial')
     wb.formats[0].set_font_size(10)
     wb.set_properties({
         'title': 'Журнал просевов TMR' + (' (демо)' if demo else ''),
         'subject': 'Пенсильванское сито 19 / 8 / 4 мм: структура, однородность, сортировка',
-        'comments': 'Версия 1.2 от 24.11.2026. Сгенерировано build_journal.py',
+        'comments': 'Версия 1.3.1 от 28.11.2026. Сгенерировано build_journal.py',
     })
     wb.set_calc_mode('auto')
 
@@ -646,14 +646,15 @@ def build(path, demo=False, src=None):
             f'=IF(AND(COUNT({g})=0,{A}="",{B}="",{Dt}=""),"",'
             f'IF(COUNT({g})=0,"Введите массы",'
             f'IF(COUNT({g})<4,"Нужны все 4 массы (пустое сито = 0)",'
+            f'IF(MIN({g})<0,"Массы не могут быть отрицательными",'
             f'IF({A}="","Нет даты",IF({B}="","Нет группы",IF({Dt}="","Нет типа пробы",'
             f'IF(NOT(ISNUMBER({TC})),"Неизвестный тип пробы",'
             f'IF(SUM({g})<=0,"Сумма масс = 0",'
             f'IF(AND({TC}=1,OR({jx("total", r)}<{W_MIN},{jx("total", r)}>{W_MAX})),'
-            f'"Навеска вне "&{W_MIN}&"–"&{W_MAX}&" г","ОК")))))))))', ct)
+            f'"Навеска вне "&{W_MIN}&"–"&{W_MAX}&" г","ОК"))))))))))', ct)
         f['tcode'] = (f'=IF({Dt}="{T_TMR}",1,IF({Dt}="{T_CS}",2,IF({Dt}="{T_HL}",3,'
                       f'IF({Dt}="{T_REF}",0,""))))', plain)
-        f['valid'] = (f'=IF(AND(COUNT({g})=4,SUM({g})>0,{A}<>"",{B}<>"",ISNUMBER({TC})),1,0)', plain)
+        f['valid'] = (f'=IF(AND(COUNT({g})=4,MIN({g})>=0,SUM({g})>0,{A}<>"",{B}<>"",ISNUMBER({TC})),1,0)', plain)
         f['key'] = (f'=IF({V}=1,{A}&"|"&{B}&"|"&IF({C}="",1,{C})&"|"&IF({TC}=0,1,{TC}),"")', plain)
         kc = L(JI['key'])
         f['firstpos'] = (f'=IF({K}="","",MATCH({K},${kc}${J0}:${kc}${J1},0))', plain)
@@ -791,12 +792,19 @@ def build(path, demo=False, src=None):
         A, B, C, D_, E, Fr, G = (px(n, r) for n in ('date', 'group', 'heads', 'fed', 'dm', 'ref', 'refdm'))
         V, K, Hp = px('valid', r), px('dmi', r), px('refpct', r)
         nums = f'{C}:{G}'
+        dup = f'COUNTIFS(${pd_}${I0}:${pd_}${I1},{A},${pg_}${I0}:${pg_}${I1},{B})>1'
+        dmi_expr = f'({D_}*{E}-{Fr}*IF(ISNUMBER({G}),{G},{E}))/100/{C}'
         f = {}
-        f['valid'] = (f'=IF(AND({A}<>"",{B}<>"",ISNUMBER({C}),{C}>0,ISNUMBER({D_}),{D_}>0,ISNUMBER({E})),1,0)', plain)
-        f['refpct'] = (f'=IF(AND({V}=1,ISNUMBER({Fr}),{Fr}<={D_}),{Fr}/{D_}*100,"")', c1)
+        f['valid'] = (
+            f'=IF(AND({A}<>"",{B}<>"",ISNUMBER({C}),{C}>0,ISNUMBER({D_}),{D_}>0,'
+            f'ISNUMBER({E}),{E}>0,{E}<=100,NOT({dup}),'
+            f'OR(NOT(ISNUMBER({Fr})),AND({Fr}>=0,{Fr}<={D_})),'
+            f'OR(NOT(ISNUMBER({G})),AND({G}>0,{G}<=100)),'
+            f'OR(NOT(ISNUMBER({Fr})),{dmi_expr}>=0)),1,0)', plain)
+        f['refpct'] = (f'=IF(AND({V}=1,ISNUMBER({Fr})),{Fr}/{D_}*100,"")', c1)
         f['feddm'] = (f'=IF({V}=1,{D_}*{E}/100/{C},"")', c1)
-        f['asfed'] = (f'=IF(AND({V}=1,ISNUMBER({Fr}),{Fr}<={D_}),({D_}-{Fr})/{C},"")', c1)
-        f['dmi'] = (f'=IF(AND({V}=1,ISNUMBER({Fr}),{Fr}<={D_}),({D_}*{E}-{Fr}*IF(ISNUMBER({G}),{G},{E}))/100/{C},"")',
+        f['asfed'] = (f'=IF(AND({V}=1,ISNUMBER({Fr})),({D_}-{Fr})/{C},"")', c1)
+        f['dmi'] = (f'=IF(AND({V}=1,ISNUMBER({Fr})),{dmi_expr},"")',
                     F(bold=True, num_format='0.0', align='center', **CALC))
         f['avg7'] = (f'=IF(ISNUMBER({K}),AVERAGEIFS(${pk_}${I0}:${pk_}${I1},${pg_}${I0}:${pg_}${I1},{B},'
                      f'${pd_}${I0}:${pd_}${I1},">="&({A}-6),${pd_}${I0}:${pd_}${I1},"<="&{A}),"")', c1)
@@ -807,9 +815,13 @@ def build(path, demo=False, src=None):
             f'IF(NOT(AND(ISNUMBER({C}),{C}>0)),"Укажите поголовье",'
             f'IF(NOT(AND(ISNUMBER({D_}),{D_}>0)),"Укажите, сколько корма роздано",'
             f'IF(NOT(ISNUMBER({E})),"Укажите СВ корма",'
-            f'IF(COUNTIFS(${pd_}${I0}:${pd_}${I1},{A},${pg_}${I0}:${pg_}${I1},{B})>1,"Повтор: эта группа за эту дату уже внесена",'
+            f'IF(OR({E}<=0,{E}>100),"СВ корма должно быть от 0 до 100 %",'
+            f'IF({dup},"Повтор: эта группа за эту дату уже внесена",'
+            f'IF(AND(ISNUMBER({Fr}),{Fr}<0),"Остатки не могут быть отрицательными",'
+            f'IF(AND(ISNUMBER({Fr}),{Fr}>{D_}),"Остатков больше, чем роздано",'
+            f'IF(AND(ISNUMBER({G}),OR({G}<=0,{G}>100)),"СВ остатков должно быть от 0 до 100 %",'
             f'IF(NOT(ISNUMBER({Fr})),"Нет остатков — потребление не считается",'
-            f'IF({Fr}>{D_},"Остатков больше, чем роздано","ОК")))))))))', ct)
+            f'IF({dmi_expr}<0,"Потребление СВ меньше нуля — проверьте массу и СВ остатков","ОК")))))))))))))', ct)
         f['full'] = (f'=IF(ISNUMBER({K}),1,0)', plain)
         f['gord'] = (f'=IF({px("full", r)}=1,COUNTIFS(${pg_}${I0}:${pg_}{r},{B},${pf_}${I0}:${pf_}{r},1),"")', plain)
         f['gkey'] = (f'=IF({px("full", r)}=1,{B}&"|"&{px("gord", r)},"")', plain)
@@ -888,7 +900,9 @@ def build(path, demo=False, src=None):
                 ws.write(r0, MI[n], v, min_[n])
         A, B = f'$A{r}', f'$B{r}'
         w3 = f'$C{r}:$E{r}'
-        ok = f'AND({A}<>"",{B}<>"",COUNT({w3})=3,SUM({w3})>0)'
+        ok = (f'AND({A}<>"",{B}<>"",COUNT({w3})=3,MIN({w3})>=0,SUM({w3})>0,'
+              f'OR(NOT(ISNUMBER($F{r})),AND($F{r}>=0,$F{r}<=100)),'
+              f'OR(NOT(ISNUMBER($H{r})),$H{r}>0))')
         Kp, Lp, Mp = f'$K{r}', f'$L{r}', f'$M{r}'
         ws.write_formula(r0, MI['total'], f'=IF(COUNT({w3})=0,"",SUM({w3}))', F(align='center', **CALC))
         for n, col in (('ptop', 'C'), ('pmid', 'D'), ('pbot', 'E')):
@@ -898,8 +912,12 @@ def build(path, demo=False, src=None):
             f'TRIM(IF({Kp}>{NT},"верхнее ↑ ","")&IF({Lp}>{NM},"среднее ↑ ","")&IF({Mp}<{NB},"нижнее ↓",""))))'), ct)
         ws.write_formula(r0, MI['check'], (
             f'=IF(AND({A}="",{B}="",COUNT({w3})=0),"",IF({A}="","Нет даты",IF({B}="","Нет группы",'
-            f'IF(COUNT({w3})<3,"Нужны все три массы (пустое сито = 0)",IF(SUM({w3})<=0,"Сумма масс = 0",'
-            f'IF(AND(ISNUMBER($F{r}),$F{r}>{NS}),"Крахмал выше ориентира","ОК"))))))'), ct)
+            f'IF(COUNT({w3})<3,"Нужны все три массы (пустое сито = 0)",'
+            f'IF(MIN({w3})<0,"Массы не могут быть отрицательными",'
+            f'IF(SUM({w3})<=0,"Сумма масс = 0",'
+            f'IF(AND(ISNUMBER($F{r}),OR($F{r}<0,$F{r}>100)),"Крахмал должен быть от 0 до 100 %",'
+            f'IF(AND(ISNUMBER($H{r}),$H{r}<=0),"Число коров должно быть больше нуля",'
+            f'IF(AND(ISNUMBER($F{r}),$F{r}>{NS}),"Крахмал выше ориентира","ОК")))))))))'), ct)
     mrng = lambda n: (M0 - 1, MI[n], M1 - 1, MI[n])
     ws.data_validation(*mrng('date'), {
         'validate': 'date', 'criteria': 'between', 'minimum': datetime.date(2015, 1, 1),
@@ -1203,12 +1221,25 @@ def build(path, demo=False, src=None):
     for r, name in ((RM, 'Среднее'), (RSD, 'Ст. отклонение'), (RCV, 'CV, %'), (RMIN, 'Норма, мин'), (RMAX, 'Норма, макс')):
         ws.merge_range(r - 1, 0, r - 1, 1, name, lbl)
         ws.write_blank(r - 1, 9, None, ct)
+    # Средние, CV и ст. откл. считаются по всем пробам замеса (из листа «Замесы» / «Журнал»),
+    # а не только по первым RPT_PTS (12) видимым строкам — чтобы 13+ проб не расходились с оценкой.
+    z_mean_cols = {3: 'm19', 4: 'm8', 5: 'm4', 6: 'mpan', 7: 'mbot', 8: 'pef'}
+    z_cv_cols = {3: 'cv19', 4: 'cv8', 7: 'cvbot'}
     for c in range(2, 9):
         col = L(c)
         pr = f'{col}{P0}:{col}{P1}'
-        ws.write_formula(RM - 1, c, f'=IFERROR(AVERAGE({pr}),"")', bold1)
-        ws.write_formula(RSD - 1, c, f'=IFERROR(STDEV({pr}),"")', F(num_format='0.00', align='center', **CALC))
-        ws.write_formula(RCV - 1, c, f'=IFERROR({col}{RSD}/{col}{RM}*100,"")', bold2)
+        if c == 2:
+            ws.write_formula(RM - 1, c, f'=IF(OR({KR}="",{NN}=0),"",IFERROR(AVERAGEIFS({JR("total")},{JR("sidx")},{KR},{JR("main")},1),""))', bold1)
+        else:
+            ws.write_formula(RM - 1, c, zget(z_mean_cols[c], True), bold1)
+        if c in z_cv_cols:
+            ws.write_formula(RCV - 1, c, zget(z_cv_cols[c], True), bold2)
+            ws.write_formula(RSD - 1, c, f'=IF(OR(NOT(ISNUMBER({col}{RCV})),NOT(ISNUMBER({col}{RM}))),"",{col}{RCV}*{col}{RM}/100)',
+                             F(num_format='0.00', align='center', **CALC))
+        else:
+            ws.write_formula(RSD - 1, c, f'=IF(AND(ISNUMBER({NN}),{NN}<={RPT_PTS}),IFERROR(STDEV({pr}),""),"")',
+                             F(num_format='0.00', align='center', **CALC))
+            ws.write_formula(RCV - 1, c, f'=IF(NOT(ISNUMBER({col}{RSD})),"",IFERROR({col}{RSD}/{col}{RM}*100,""))', bold2)
     ws.write_blank(RMIN - 1, 2, None, ct)
     ws.write_blank(RMAX - 1, 2, None, ct)
     for c, jmin in ((3, 1), (4, 3), (5, 5), (6, 7)):
@@ -1616,7 +1647,7 @@ def build(path, demo=False, src=None):
     gr = F(text_wrap=True, valign='top', bg_color='#F2F2F2', border=1, border_color='#BFBFBF')
     lines = [
         (h1, 'Журнал просевов TMR — Пенсильванское сито 19 / 8 / 4 мм' + (' (ДЕМО-ДАННЫЕ)' if demo else '')),
-        (hint, 'Версия 1.2 от 24.11.2026. Заменяет файл «Пенсельванское сито.xlsx»: те же расчёты Penn State, '
+        (hint, 'Версия 1.3.1 от 28.11.2026. Заменяет файл «Пенсельванское сито.xlsx»: те же расчёты Penn State, '
                'плюс журнал, однородность смешивания, сортировка и динамика.'),
         (None, ''),
         (h2, 'ЦВЕТА'),

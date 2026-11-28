@@ -74,7 +74,7 @@
         var ago = days === 0 ? 'сегодня' : days === 1 ? 'вчера' : days <= 60 ? days + '\u00A0дн. назад' : T.ruDate(rec.data.date);
         var lm = S.manures().filter(function (r) { return r.data.group === g; })[0], lmc = lm ? T.manureCalc(lm.data, st) : null;
         var mtag = lmc && lmc.valid ? '<span class="tag ' + cls(lmc.verdict) + '">навоз: ' + esc(lmc.verdict.toLowerCase()) + '</span>' : '';
-        html += '<a class="card" style="text-decoration:none;color:inherit;margin:0" href="#/group/' + encodeURIComponent(g) + '"><h2>' + esc(g) + '<small>' + ago + (days > 14 ? ' — пора просеять' : '') + '</small></h2>' +
+        html += '<a class="card" style="text-decoration:none;color:inherit;margin:0" href="#/group/' + encodeURIComponent(g) + '"><h2>' + esc(g) + '<small>' + esc(ago) + (days > 14 ? ' — пора просеять' : '') + '</small></h2>' +
           trays(c.mean, c.norms, c.fl) + '<div class="item-tags" style="margin-top:12px">' + tag(c.struct) + tag(c.unif) + tag(c.sort) + mtag + '</div></a>';
       });
       html += '</div>';
@@ -147,8 +147,9 @@
     };
     var listHtml = function (type) { return s.samples.map(function (x, i) { return x.type === type ? sampleHtml(x, i) : ''; }).join(''); };
 
+    var encId = esc(encodeURIComponent(id));
     vEl.innerHTML = '<div class="has-livebar"><div class="page-head"><div><h1>Просев</h1><p>Данные сохраняются сами после ввода массы пробы.</p></div>' +
-      '<div class="actions"><a class="btn btn-primary" href="#/s/' + id + '" id="to-report">Открыть отчёт</a></div></div>' +
+      '<div class="actions"><a class="btn btn-primary" href="#/s/' + encId + '" id="to-report">Открыть отчёт</a></div></div>' +
       '<div class="grid cols"><div>' +
       '<div class="card"><h2>Замес</h2><div class="fields">' +
       '<label class="field"><span>Дата раздачи</span><input type="date" id="f-date" value="' + esc(s.date) + '"></label>' +
@@ -176,14 +177,14 @@
 
       '<div class="actions no-print"><button class="btn btn-danger" type="button" id="del">Удалить замес</button></div></div>' +
       '<aside class="live-desktop"><div class="card live"><h2>Сейчас получается</h2><div id="live"></div></div></aside></div>' +
-      '<div class="livebar" id="livebar"><span class="lb-main" id="lb-main"></span><a href="#/s/' + id + '" id="lb-report">Отчёт →</a></div></div>';
+      '<div class="livebar" id="livebar"><span class="lb-main" id="lb-main"></span><a href="#/s/' + encId + '" id="lb-report">Отчёт →</a></div></div>';
 
     function paintLoadWarning() {
       var box = $('#load-warn');
       if (!box) return;
       if (S.hasLoadConflict(s.date, s.group, s.kind, s.loadNo, id)) {
         var next = S.nextLoadNo(s.date, s.group, s.kind, id);
-        box.innerHTML = '<div class="warn-inline"><span>За ' + T.ruDate(s.date) + ' по этой группе уже есть замес №\u00A0' + (s.loadNo || 1) +
+        box.innerHTML = '<div class="warn-inline"><span>За ' + esc(T.ruDate(s.date)) + ' по этой группе уже есть замес №\u00A0' + esc(String(s.loadNo || 1)) +
           ' — при выгрузке в Excel их пробы объединятся.</span><button class="btn btn-sm" type="button" id="fix-load">Поставить №\u00A0' + next + '</button></div>';
         $('#fix-load').onclick = function () {
           s.loadNo = next;
@@ -253,7 +254,17 @@
     bindSelect($('#f-oper'), 'opers', function (v) { s.oper = v; touch(); });
     $('#f-load').oninput = function (e) { var v = num(e.target.value); s.loadNo = v && v > 0 ? Math.round(v) : 1; touch(); };
     $('#f-comment').oninput = function (e) { s.comment = e.target.value; touch(); };
-    $$('[data-s]', vEl).forEach(function (inp) { inp.oninput = function () { s[inp.dataset.s] = num(inp.value); touch(); }; });
+    $$('[data-s]', vEl).forEach(function (inp) {
+      inp.oninput = function () {
+        var k = inp.dataset.s, v = num(inp.value);
+        if (v !== null && (v < 0 || ((k === 'dm' || k === 'ndf') && v > 100))) {
+          S.toast((k === 'dm' || k === 'ndf') ? 'Значение должно быть от 0 до 100 %' : 'Значение не может быть отрицательным');
+          return;
+        }
+        s[k] = v;
+        touch();
+      };
+    });
     $$('#f-kind button').forEach(function (b) {
       b.onclick = function () {
         s.kind = b.dataset.kind;
@@ -299,6 +310,10 @@
       var inp = e.target, box = inp.closest && inp.closest('.sample');
       if (!box || !inp.dataset.f) return;
       var x = s.samples[+box.dataset.i], f = inp.dataset.f, v = num(inp.value);
+      if (v !== null && (v < 0 || (f === 'refpct' && v > 100))) {
+        S.toast(f === 'refpct' ? 'Остаток должен быть от 0 до 100 %' : 'Значение не может быть отрицательным');
+        return;
+      }
       if (f.charAt(0) === 'w') x.w[+f.charAt(1)] = v; else x[f] = v;
       touch();
     };
@@ -371,10 +386,11 @@
     if (T.isNum(s.mixmin)) meta.push('смешивание ' + T.fmt(s.mixmin, 1) + '\u00A0мин');
     if (T.isNum(s.loadkg)) meta.push('загрузка ' + T.fmt(s.loadkg, 0) + '\u00A0кг');
 
-    var html = '<div class="fade-in"><div class="page-head"><div><h1>' + esc(s.group || 'Без группы') + (s.loadNo && s.loadNo !== 1 ? ' · замес ' + s.loadNo : '') + '</h1><p>' + esc(meta.join(' · ')) +
-      (rec.author ? ' · внёс(ла) ' + esc(rec.author) : '') + '</p></div><div class="actions no-print"><a class="btn" href="#/edit/' + id + '">Изменить</a></div></div>';
+    var encId = esc(encodeURIComponent(id));
+    var html = '<div class="fade-in"><div class="page-head"><div><h1>' + esc(s.group || 'Без группы') + (s.loadNo && s.loadNo !== 1 ? ' · замес ' + esc(String(s.loadNo)) : '') + '</h1><p>' + esc(meta.join(' · ')) +
+      (rec.author ? ' · внёс(ла) ' + esc(rec.author) : '') + '</p></div><div class="actions no-print"><a class="btn" href="#/edit/' + encId + '">Изменить</a></div></div>';
     if (!c.n) {
-      vEl.innerHTML = html + '<div class="empty card"><b>Проб пока нет</b>Введите массы на ситах — отчёт построится сам.<br><br><a class="btn btn-primary" href="#/edit/' + id + '">Ввести пробы</a></div></div>';
+      vEl.innerHTML = html + '<div class="empty card"><b>Проб пока нет</b>Введите массы на ситах — отчёт построится сам.<br><br><a class="btn btn-primary" href="#/edit/' + encId + '">Ввести пробы</a></div></div>';
       return;
     }
 
@@ -450,7 +466,7 @@
     var after = S.manures().filter(function (r) { var d = T.dayNum(r.data.date) - T.dayNum(s.date); return r.data.group === s.group && d >= 0 && d <= st.m.lagDays; }).pop();
     var afterC = after ? T.manureCalc(after.data, st) : null, manureCard = '';
     if (afterC && afterC.valid) {
-      manureCard = '<a class="card" style="display:block;margin-top:14px;text-decoration:none;color:inherit" href="#/group/' + encodeURIComponent(s.group) + '"><h2>Навоз после этого замеса <small>' + T.ruDate(after.data.date) + '</small></h2>' +
+      manureCard = '<a class="card" style="display:block;margin-top:14px;text-decoration:none;color:inherit" href="#/group/' + encodeURIComponent(s.group) + '"><h2>Навоз после этого замеса <small>' + esc(T.ruDate(after.data.date)) + '</small></h2>' +
         manureTrays(afterC, st) + '<div class="item-tags" style="margin-top:12px">' + tag(afterC.verdict) + (afterC.starchHigh ? '<span class="tag bad">крахмал ' + T.fmt(after.data.starch, 1) + '\u00A0%</span>' : '') + '<span class="tag">общая картина по группе →</span></div></a>';
     }
 
@@ -510,6 +526,7 @@
     }
 
     var histLoaded = false;
+    var reportSeq = root.App && root.App.renderSeq ? root.App.renderSeq() : 0;
     $('#rep-hist').addEventListener('toggle', function () {
       var box = $('#rep-hist');
       if (!box.open || histLoaded) return;
@@ -517,14 +534,16 @@
       var body = $('#rep-hist-body');
       body.textContent = 'Загружаю историю…';
       S.api('/api/history?id=' + encodeURIComponent(id)).then(function (res) {
+        if (root.App && root.App.renderSeq && root.App.renderSeq() !== reportSeq) return;
         var vers = res.versions || [];
         if (!vers.length) { body.textContent = 'Прежних версий нет — запись ещё не правилась.'; return; }
         body.innerHTML = '<div class="hist-list">' + vers.map(function (ver) {
           var d = ver.data || {}, cnt = (d.samples || []).filter(function (x) { return x.type !== 'ref' && (x.w || []).some(T.isNum); }).length;
           var when = ver.replacedAt ? T.ruDate(ver.replacedAt.slice(0, 10)) + ' ' + ver.replacedAt.slice(11, 16) : '';
-          return '<div class="hist-item"><div><strong>Ревизия №\u00A0' + ver.rev + ' · проб: ' + cnt + (ver.deleted ? ' (была удалена)' : '') + '</strong>' +
+          var rStr = esc(String(ver.rev));
+          return '<div class="hist-item"><div><strong>Ревизия №\u00A0' + rStr + ' · проб: ' + cnt + (ver.deleted ? ' (была удалена)' : '') + '</strong>' +
             '<small>Заменена: ' + esc(when || '—') + (ver.author ? ' · автор: ' + esc(ver.author) : '') + (d.comment ? ' · «' + esc(d.comment) + '»' : '') + '</small></div>' +
-            '<button class="btn btn-sm" type="button" data-rev="' + ver.rev + '">Вернуть эту версию</button></div>';
+            '<button class="btn btn-sm" type="button" data-rev="' + rStr + '">Вернуть эту версию</button></div>';
         }).join('') + '</div>';
         $$('[data-rev]', body).forEach(function (btn) {
           btn.onclick = function () {
@@ -535,15 +554,18 @@
               if (r.record) { S.state.recs[r.record.id] = r.record; S.persist(); }
               return S.sync();
             }).then(function () {
+              if (root.App && root.App.renderSeq && root.App.renderSeq() !== reportSeq) return;
               S.toast('Версия восстановлена');
               viewReport(id);
             }).catch(function (e) {
+              if (root.App && root.App.renderSeq && root.App.renderSeq() !== reportSeq) return;
               btn.disabled = false;
               S.toast(e.message);
             });
           };
         });
       }).catch(function (e) {
+        if (root.App && root.App.renderSeq && root.App.renderSeq() !== reportSeq) return;
         body.textContent = 'Не удалось загрузить историю: ' + e.message;
         histLoaded = false;
       });
@@ -585,10 +607,10 @@
     var g = T.groupInsights(group, S.allData(), st), ch = g.chain;
     var tile = function (title, href, main, sub, level, date) {
       return '<a class="tile ' + (level || '') + '" href="' + href + '"><span class="tile-t">' + title + '</span><b>' + main + '</b><span class="tile-s">' + sub + '</span>' +
-        '<span class="tile-d">' + (date ? T.ruDate(date) : 'нет данных') + '</span></a>';
+        '<span class="tile-d">' + (date ? esc(T.ruDate(date)) : 'нет данных') + '</span></a>';
     };
     var lvl = function (text) { var c2 = cls(text); return c2 === 'good' ? 'good' : c2 === 'warn' ? 'warn' : c2 === 'bad' ? 'bad' : ''; };
-    var recOf = function (data) { var r = S.list('session').filter(function (x) { return x.data === data; })[0]; return r ? '#/s/' + r.id : '#/history'; };
+    var recOf = function (data) { var r = S.list('session').filter(function (x) { return x.data === data; })[0]; return r ? '#/s/' + esc(encodeURIComponent(r.id)) : '#/history'; };
     var h = '<div class="chain">';
     h += ch.feed ? tile('Корм на столе', recOf(ch.feed.s), esc(nbsp(ch.feed.c.struct)), 'однородность: ' + esc(ch.feed.c.unif.toLowerCase()) + (T.isNum(ch.feed.c.worst) ? ', CV\u00A0' + T.fix(ch.feed.c.worst, 1) + '\u00A0%' : ''),
       lvl(ch.feed.c.unif) === 'bad' ? 'bad' : lvl(ch.feed.c.struct) || lvl(ch.feed.c.unif), ch.feed.s.date)
@@ -611,7 +633,7 @@
         var diff = T.isNum(x) && T.isNum(y) ? y - x : null, c3 = diff === null || Math.abs(diff) < 0.05 ? '' : ((diff < 0) === goodWhenDown ? 'good' : 'bad');
         return '<tr><td>' + name + '</td><td>' + T.fix(x, d) + '</td><td>' + T.fix(y, d) + '</td><td class="' + (goodWhenDown === null ? '' : c3) + '">' + T.signed(diff, d) + '</td></tr>';
       };
-      h += '<div class="card"><h2>Было → стало <small>две последние промывки</small></h2><div class="tbl-wrap"><table><thead><tr><th></th><th>' + T.ruDate(a1.date) + '</th><th>' + T.ruDate(b1.date) + '</th><th>Изменение</th></tr></thead><tbody>' +
+      h += '<div class="card"><h2>Было → стало <small>две последние промывки</small></h2><div class="tbl-wrap"><table><thead><tr><th></th><th>' + esc(T.ruDate(a1.date)) + '</th><th>' + esc(T.ruDate(b1.date)) + '</th><th>Изменение</th></tr></thead><tbody>' +
         row(names[0], a1.p[0], b1.p[0], 1, true) + row(names[1], a1.p[1], b1.p[1], 1, true) + row(names[2], a1.p[2], b1.p[2], 1, false) +
         (T.isNum(a1.starch) || T.isNum(b1.starch) ? row('Крахмал в навозе, %', a1.starch, b1.starch, 1, true) : '') +
         (a1.feed || b1.feed ? row('Корм: крупнее 4 мм, %', a1.feed && a1.feed.pef, b1.feed && b1.feed.pef, 1, null) + row('Корм: худший CV, %', a1.feed && a1.feed.worst, b1.feed && b1.feed.worst, 2, true) : '') +
@@ -711,8 +733,6 @@
     var groupsSeen = st.groups.slice();
     recs.forEach(function (r) { if (r.data.group && groupsSeen.indexOf(r.data.group) < 0) groupsSeen.push(r.data.group); });
     if (intakeFilterGroup && groupsSeen.indexOf(intakeFilterGroup) < 0) intakeFilterGroup = '';
-    var filtered = intakeFilterGroup ? allCalc.filter(function (x) { return x.calc.row.group === intakeFilterGroup; }) : allCalc;
-    var shown = filtered.slice(0, intakeLimit);
 
     var cur = intakeEdit ? Object.assign({}, S.state.recs[intakeEdit].data) : { date: todayIso(), group: S.state.lastGroup || '' };
     var prefill = function () {
@@ -736,17 +756,35 @@
       '<div class="actions" style="margin-top:14px"><button class="btn btn-primary" type="button" id="i-save">Сохранить</button>' +
       (intakeEdit ? '<button class="btn" type="button" id="i-cancel">Отмена</button><button class="btn btn-danger" type="button" id="i-del">Удалить</button>' : '') + '</div></div></div>' +
       '<aside><div class="card live"><h2>Получается</h2><div id="i-live"></div></div></aside></div>' +
-      '<div class="card"><h2>Записи <small>показано ' + shown.length + ' из ' + filtered.length + '</small>' +
-      '<select id="i-fgroup" aria-label="Фильтр по группе" style="max-width:220px;min-height:38px">' + options(groupsSeen, intakeFilterGroup, 'все группы') + '</select></h2>' +
-      (shown.length ? '<div class="tbl-wrap"><table><thead><tr><th>Дата</th><th class="l">Группа</th><th>Голов</th><th>Роздано, кг</th><th>Остаток, %</th><th>СВ/гол, кг</th><th>Среднее 7 дн.</th><th>Откл., %</th><th class="l">Остатки</th><th></th></tr></thead><tbody>' +
-        shown.map(function (it) {
-          var c = it.calc;
-          return '<tr><td>' + T.ruDate(c.row.date) + '</td><td class="l">' + esc(c.row.group) + '</td><td>' + show(c.row.heads) + '</td><td>' + show(c.row.fed) + '</td><td>' + T.fix(c.refpct, 1) + '</td><td><b>' +
-            (T.isNum(c.dmi) ? T.fix(c.dmi, 1) : '<span class="muted">роздано ' + T.fix(c.feddm, 1) + '</span>') + '</b></td><td>' + T.fix(c.avg7, 1) + '</td><td>' + T.signed(c.dev, 1) + '</td><td class="l">' +
-            (c.verdict ? tag(c.verdict) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td><td><button class="btn btn-sm" type="button" data-edit="' + it.id + '">Изменить</button></td></tr>';
-        }).join('') + '</tbody></table></div>' +
-        (filtered.length > shown.length ? '<button class="btn btn-block" type="button" id="i-more" style="margin-top:10px">Показать ещё (+60, осталось ' + (filtered.length - shown.length) + ')</button>' : '')
-        : '<div class="empty"><b>Записей пока нет</b>Внесите раздачу и остатки за сутки.</div>') + '</div>';
+      '<div class="card" id="i-list-card"></div>';
+
+    var renderList = function () {
+      var listCard = $('#i-list-card');
+      if (!listCard) return;
+      var curFiltered = intakeFilterGroup ? allCalc.filter(function (x) { return x.calc.row.group === intakeFilterGroup; }) : allCalc;
+      var curShown = curFiltered.slice(0, intakeLimit);
+      listCard.innerHTML = '<h2>Записи <small>показано ' + curShown.length + ' из ' + curFiltered.length + '</small>' +
+        '<select id="i-fgroup" aria-label="Фильтр по группе" style="max-width:220px;min-height:38px">' + options(groupsSeen, intakeFilterGroup, 'все группы') + '</select></h2>' +
+        (curShown.length ? '<div class="tbl-wrap"><table><thead><tr><th>Дата</th><th class="l">Группа</th><th>Голов</th><th>Роздано, кг</th><th>Остаток, %</th><th>СВ/гол, кг</th><th>Среднее 7 дн.</th><th>Откл., %</th><th class="l">Остатки</th><th></th></tr></thead><tbody>' +
+          curShown.map(function (it) {
+            var c = it.calc;
+            return '<tr><td>' + esc(T.ruDate(c.row.date)) + '</td><td class="l">' + esc(c.row.group) + '</td><td>' + show(c.row.heads) + '</td><td>' + show(c.row.fed) + '</td><td>' + T.fix(c.refpct, 1) + '</td><td><b>' +
+              (T.isNum(c.dmi) ? T.fix(c.dmi, 1) : '<span class="muted">роздано ' + T.fix(c.feddm, 1) + '</span>') + '</b></td><td>' + T.fix(c.avg7, 1) + '</td><td>' + T.signed(c.dev, 1) + '</td><td class="l">' +
+              (c.verdict ? tag(c.verdict) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td><td><button class="btn btn-sm" type="button" data-edit="' + esc(it.id) + '">Изменить</button></td></tr>';
+          }).join('') + '</tbody></table></div>' +
+          (curFiltered.length > curShown.length ? '<button class="btn btn-block" type="button" id="i-more" style="margin-top:10px">Показать ещё (+60, осталось ' + (curFiltered.length - curShown.length) + ')</button>' : '')
+          : '<div class="empty"><b>Записей пока нет</b>Внесите раздачу и остатки за сутки.</div>');
+      $('#i-fgroup').onchange = function (e) { intakeFilterGroup = e.target.value; intakeLimit = 60; renderList(); };
+      if ($('#i-more')) $('#i-more').onclick = function () { intakeLimit += 60; renderList(); };
+      $$('[data-edit]', listCard).forEach(function (b) {
+        b.onclick = function () {
+          if (dirtyForm && !confirm('Есть несохранённые изменения. Перейти к другой записи без сохранения?')) return;
+          intakeEdit = b.dataset.edit;
+          viewIntake();
+          root.scrollTo(0, 0);
+        };
+      });
+    };
 
     var live = function () {
       var c = T.intakeCalc(cur, st), el = $('#i-live');
@@ -791,16 +829,7 @@
       var r = S.state.recs[intakeEdit]; r.deleted = true; S.save(r);
       intakeEdit = null; dirtyForm = false; viewIntake();
     };
-    $('#i-fgroup').onchange = function (e) { intakeFilterGroup = e.target.value; intakeLimit = 60; viewIntake(); };
-    if ($('#i-more')) $('#i-more').onclick = function () { intakeLimit += 60; viewIntake(); };
-    $$('[data-edit]', vEl).forEach(function (b) {
-      b.onclick = function () {
-        if (dirtyForm && !confirm('Есть несохранённые изменения. Перейти к другой записи без сохранения?')) return;
-        intakeEdit = b.dataset.edit;
-        viewIntake();
-        root.scrollTo(0, 0);
-      };
-    });
+    renderList();
     live();
   }
 
@@ -822,8 +851,6 @@
     var groupsSeen = st.groups.slice();
     recs.forEach(function (r) { if (r.data.group && groupsSeen.indexOf(r.data.group) < 0) groupsSeen.push(r.data.group); });
     if (manureFilterGroup && groupsSeen.indexOf(manureFilterGroup) < 0) manureFilterGroup = '';
-    var filtered = manureFilterGroup ? recs.filter(function (r) { return r.data.group === manureFilterGroup; }) : recs;
-    var shown = filtered.slice(0, manureLimit);
 
     var cur = manureEdit ? JSON.parse(JSON.stringify(S.state.recs[manureEdit].data)) : { date: todayIso(), group: S.state.lastGroup || '', w: [null, null, null], marks: {} };
     cur.w = cur.w || [null, null, null]; cur.marks = cur.marks || {};
@@ -856,16 +883,34 @@
       '<button class="btn" type="button" id="m-save-go">Сохранить и к группе</button>' +
       (manureEdit ? '<button class="btn" type="button" id="m-cancel">Отмена</button><button class="btn btn-danger" type="button" id="m-del">Удалить</button>' : '') + '</div></div></div>' +
       '<aside><div class="card live"><h2>Получается</h2><div id="m-live"></div></div></aside></div>' +
-      '<div class="card"><h2>Промывки <small>показано ' + shown.length + ' из ' + filtered.length + '</small>' +
-      '<select id="m-fgroup" aria-label="Фильтр по группе" style="max-width:220px;min-height:38px">' + options(groupsSeen, manureFilterGroup, 'все группы') + '</select></h2>' +
-      (shown.length ? '<div class="tbl-wrap"><table><thead><tr><th>Дата</th><th class="l">Группа</th><th>Верх, %</th><th>Сред, %</th><th>Низ, %</th><th>Крахмал, %</th><th class="l">Оценка</th><th class="l">На ситах</th><th></th></tr></thead><tbody>' +
-        shown.map(function (r) {
-          var c = T.manureCalc(r.data, st);
-          return '<tr><td>' + T.ruDate(r.data.date) + '</td><td class="l">' + esc(r.data.group) + '</td>' + (c.valid ? c.p.map(function (p, i) { return '<td class="' + (c.fl[i] ? 'bad' : '') + '">' + T.fix(p, 1) + '</td>'; }).join('') : '<td></td><td></td><td></td>') +
-            '<td class="' + (c.starchHigh ? 'bad' : '') + '">' + (T.isNum(r.data.starch) ? T.fmt(r.data.starch, 1) : '') + '</td><td class="l">' + (c.valid ? tag(c.verdict) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td><td class="l small">' + esc((c.marks || []).join(', ')) + '</td><td><button class="btn btn-sm" type="button" data-edit="' + r.id + '">Изменить</button></td></tr>';
-        }).join('') + '</tbody></table></div>' +
-        (filtered.length > shown.length ? '<button class="btn btn-block" type="button" id="m-more" style="margin-top:10px">Показать ещё (+60, осталось ' + (filtered.length - shown.length) + ')</button>' : '')
-        : '<div class="empty"><b>Промывок пока нет</b>Возьмите навоз от 10–12 коров группы, промойте до чистой воды, отожмите и взвесьте остаток с каждого сита.</div>') + '</div>';
+      '<div class="card" id="m-list-card"></div>';
+
+    var renderList = function () {
+      var listCard = $('#m-list-card');
+      if (!listCard) return;
+      var curFiltered = manureFilterGroup ? recs.filter(function (r) { return r.data.group === manureFilterGroup; }) : recs;
+      var curShown = curFiltered.slice(0, manureLimit);
+      listCard.innerHTML = '<h2>Промывки <small>показано ' + curShown.length + ' из ' + curFiltered.length + '</small>' +
+        '<select id="m-fgroup" aria-label="Фильтр по группе" style="max-width:220px;min-height:38px">' + options(groupsSeen, manureFilterGroup, 'все группы') + '</select></h2>' +
+        (curShown.length ? '<div class="tbl-wrap"><table><thead><tr><th>Дата</th><th class="l">Группа</th><th>Верх, %</th><th>Сред, %</th><th>Низ, %</th><th>Крахмал, %</th><th class="l">Оценка</th><th class="l">На ситах</th><th></th></tr></thead><tbody>' +
+          curShown.map(function (r) {
+            var c = T.manureCalc(r.data, st);
+            return '<tr><td>' + esc(T.ruDate(r.data.date)) + '</td><td class="l">' + esc(r.data.group) + '</td>' + (c.valid ? c.p.map(function (p, i) { return '<td class="' + (c.fl[i] ? 'bad' : '') + '">' + T.fix(p, 1) + '</td>'; }).join('') : '<td></td><td></td><td></td>') +
+              '<td class="' + (c.starchHigh ? 'bad' : '') + '">' + (T.isNum(r.data.starch) ? T.fmt(r.data.starch, 1) : '') + '</td><td class="l">' + (c.valid ? tag(c.verdict) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td><td class="l small">' + esc((c.marks || []).join(', ')) + '</td><td><button class="btn btn-sm" type="button" data-edit="' + esc(r.id) + '">Изменить</button></td></tr>';
+          }).join('') + '</tbody></table></div>' +
+          (curFiltered.length > curShown.length ? '<button class="btn btn-block" type="button" id="m-more" style="margin-top:10px">Показать ещё (+60, осталось ' + (curFiltered.length - curShown.length) + ')</button>' : '')
+          : '<div class="empty"><b>Промывок пока нет</b>Возьмите навоз от 10–12 коров группы, промойте до чистой воды, отожмите и взвесьте остаток с каждого сита.</div>');
+      $('#m-fgroup').onchange = function (e) { manureFilterGroup = e.target.value; manureLimit = 60; renderList(); };
+      if ($('#m-more')) $('#m-more').onclick = function () { manureLimit += 60; renderList(); };
+      $$('[data-edit]', listCard).forEach(function (b) {
+        b.onclick = function () {
+          if (dirtyForm && !confirm('Есть несохранённые изменения. Перейти к другой записи без сохранения?')) return;
+          manureEdit = b.dataset.edit;
+          viewManure();
+          root.scrollTo(0, 0);
+        };
+      });
+    };
 
     var live = function () {
       var c = T.manureCalc(cur, st), el = $('#m-live'), pcts = $$('.s3 .pct', vEl);
@@ -931,16 +976,7 @@
       var r = S.state.recs[manureEdit]; r.deleted = true; S.save(r);
       manureEdit = null; dirtyForm = false; viewManure();
     };
-    $('#m-fgroup').onchange = function (e) { manureFilterGroup = e.target.value; manureLimit = 60; viewManure(); };
-    if ($('#m-more')) $('#m-more').onclick = function () { manureLimit += 60; viewManure(); };
-    $$('[data-edit]', vEl).forEach(function (b) {
-      b.onclick = function () {
-        if (dirtyForm && !confirm('Есть несохранённые изменения. Перейти к другой записи без сохранения?')) return;
-        manureEdit = b.dataset.edit;
-        viewManure();
-        root.scrollTo(0, 0);
-      };
-    });
+    renderList();
     live();
   }
 
@@ -1075,9 +1111,11 @@
         if (addrs.length) {
           out += '<p style="margin:0 0 8px">Откройте на телефоне в той же сети Wi-Fi:</p><ul style="margin:0 0 10px;padding-left:20px">';
           addrs.forEach(function (a) {
-            out += '<li style="margin:6px 0"><a href="' + esc(a.url) + '" target="_blank" rel="noopener">' + esc(a.url) + '</a>' +
+            var safeUrl = /^https?:\/\//i.test(String(a.url || '')) ? String(a.url) : '';
+            if (!safeUrl) return;
+            out += '<li style="margin:6px 0"><a href="' + esc(safeUrl) + '" target="_blank" rel="noopener">' + esc(safeUrl) + '</a>' +
               (a.name ? ' <span class="muted small">(' + esc(a.name) + ')</span>' : '') +
-              ' <button class="btn btn-sm" type="button" data-copy-url="' + esc(a.url) + '" style="margin-left:6px">Скопировать</button></li>';
+              ' <button class="btn btn-sm" type="button" data-copy-url="' + esc(safeUrl) + '" style="margin-left:6px">Скопировать</button></li>';
           });
           out += '</ul>';
         } else if (port) {
@@ -1196,10 +1234,12 @@
     };
 
     var trashLoaded = false;
+    var settingsSeq = root.App && root.App.renderSeq ? root.App.renderSeq() : 0;
     function loadTrash() {
       var body = $('#trash-body');
       body.textContent = 'Загружаю удалённые записи…';
       S.api('/api/trash').then(function (res) {
+        if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
         var list = res.records || [];
         if (!list.length) { body.textContent = 'Корзина пуста.'; return; }
         var kindName = { session: 'Просев', intake: 'Потребление', manure: 'Промывка навоза', settings: 'Настройки' };
@@ -1218,15 +1258,18 @@
               if (r.record) { S.state.recs[r.record.id] = r.record; S.persist(); }
               return S.sync();
             }).then(function () {
+              if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
               S.toast('Запись восстановлена');
               loadTrash();
             }).catch(function (e) {
+              if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
               btn.disabled = false;
               S.toast(e.message);
             });
           };
         });
       }).catch(function (e) {
+        if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
         body.textContent = 'Не удалось загрузить корзину: ' + e.message;
         trashLoaded = false;
       });
@@ -1258,9 +1301,11 @@
         btn.textContent = 'Обновляю…';
         S.api('/api/info?refresh=1').then(function (info) {
           S.state.info = info;
+          if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
           S.toast('Адреса обновлены');
           viewSettings();
         }).catch(function (e) {
+          if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
           btn.disabled = false;
           btn.textContent = 'Обновить адреса';
           S.toast(e.message);

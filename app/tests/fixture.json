@@ -1,0 +1,4731 @@
+{
+ "sessions": [
+  {
+   "session": {
+    "date": "2023-05-13",
+    "group": "ВР гр 6",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       26,
+       212,
+       67,
+       178
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       25,
+       210,
+       70,
+       180
+      ],
+      "hours": null,
+      "refpct": null
+     }
+    ]
+   },
+   "expected": {
+    "n": 2,
+    "mean": [
+     5.268830974792427,
+     43.595654308339206,
+     14.152312650743847,
+     36.98320206612452
+    ],
+    "pef": 63.01679793387548,
+    "pendf": null,
+    "dgm": 5.906238500953419,
+    "cv19": 3.065036483166332,
+    "cv8": 0.9624268551751936,
+    "cvBot": 1.1363293780939068,
+    "struct": "В норме",
+    "unif": "Мало проб (n=2)",
+    "nref": 0,
+    "refMean": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "delta": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "sort": null
+   }
+  },
+  {
+   "session": {
+    "date": "2026-09-07",
+    "group": "Группа 1 (демо)",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       27,
+       210,
+       72,
+       197
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       22,
+       234,
+       60,
+       155
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       26,
+       224,
+       59,
+       153
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 4,
+      "w": [
+       26,
+       222,
+       60,
+       154
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 5,
+      "w": [
+       19,
+       198,
+       64,
+       162
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 6,
+      "w": [
+       24,
+       236,
+       67,
+       192
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 7,
+      "w": [
+       29,
+       234,
+       61,
+       167
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 8,
+      "w": [
+       25,
+       204,
+       63,
+       178
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 9,
+      "w": [
+       30,
+       193,
+       68,
+       193
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 10,
+      "w": [
+       28,
+       199,
+       62,
+       176
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "ref",
+      "point": null,
+      "w": [
+       52,
+       188,
+       58,
+       142
+      ],
+      "hours": 24,
+      "refpct": 3
+     }
+    ],
+    "dm": 46.5,
+    "ndf": 30.5,
+    "mixmin": 3,
+    "loadkg": 9800
+   },
+   "expected": {
+    "n": 10,
+    "mean": [
+     5.362082416016525,
+     45.162145117677504,
+     13.329287278561988,
+     36.146485187743984
+    ],
+    "pef": 63.85351481225602,
+    "pendf": 19.475322017738087,
+    "dgm": 6.040371008964518,
+    "cv19": 12.03450481179881,
+    "cv8": 7.246316950520744,
+    "cvBot": 6.349911095010249,
+    "struct": "В норме",
+    "unif": "Неоднородно",
+    "nref": 1,
+    "refMean": [
+     11.818181818181818,
+     42.72727272727273,
+     13.18181818181818,
+     32.27272727272727
+    ],
+    "delta": [
+     6.456099402165293,
+     -2.4348723904047773,
+     -0.1474690967438086,
+     -3.8737579150167107
+    ],
+    "sort": "Сортировка: 19 мм +6,5"
+   }
+  },
+  {
+   "session": {
+    "date": "2026-09-14",
+    "group": "Группа 1 (демо)",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       29,
+       233,
+       61,
+       173
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       31,
+       230,
+       71,
+       178
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       20,
+       197,
+       63,
+       175
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 4,
+      "w": [
+       24,
+       199,
+       65,
+       188
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 5,
+      "w": [
+       24,
+       207,
+       73,
+       194
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 6,
+      "w": [
+       27,
+       202,
+       61,
+       160
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 7,
+      "w": [
+       31,
+       211,
+       65,
+       183
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 8,
+      "w": [
+       30,
+       201,
+       68,
+       168
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 9,
+      "w": [
+       28,
+       219,
+       65,
+       178
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 10,
+      "w": [
+       29,
+       211,
+       72,
+       194
+      ],
+      "hours": null,
+      "refpct": null
+     }
+    ],
+    "dm": 46.5,
+    "ndf": 30.5,
+    "mixmin": 3,
+    "loadkg": 9600
+   },
+   "expected": {
+    "n": 10,
+    "mean": [
+     5.6378128369210545,
+     43.612781761094666,
+     13.725665094297591,
+     37.02374030768669
+    ],
+    "pef": 62.97625969231331,
+    "pendf": 19.20775920615556,
+    "dgm": 5.94098291401166,
+    "cv19": 11.889796397039119,
+    "cv8": 4.055475933161593,
+    "cvBot": 4.168307961416735,
+    "struct": "В норме",
+    "unif": "Допустимо",
+    "nref": 0,
+    "refMean": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "delta": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "sort": null
+   }
+  },
+  {
+   "session": {
+    "date": "2026-09-21",
+    "group": "Группа 1 (демо)",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       26,
+       206,
+       60,
+       167
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       28,
+       206,
+       62,
+       164
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       23,
+       228,
+       68,
+       188
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 4,
+      "w": [
+       24,
+       220,
+       72,
+       188
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 5,
+      "w": [
+       19,
+       217,
+       66,
+       185
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 6,
+      "w": [
+       23,
+       205,
+       66,
+       179
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 7,
+      "w": [
+       22,
+       204,
+       64,
+       176
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 8,
+      "w": [
+       27,
+       208,
+       70,
+       180
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 9,
+      "w": [
+       25,
+       217,
+       68,
+       183
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 10,
+      "w": [
+       23,
+       185,
+       64,
+       175
+      ],
+      "hours": null,
+      "refpct": null
+     }
+    ],
+    "dm": 46.5,
+    "ndf": 30.5,
+    "mixmin": 4,
+    "loadkg": 9000
+   },
+   "expected": {
+    "n": 10,
+    "mean": [
+     5.031830324304423,
+     43.824956671133364,
+     13.803162124182993,
+     37.34005088037922
+    ],
+    "pef": 62.65994911962078,
+    "pendf": 19.111284481484336,
+    "dgm": 5.871614805221743,
+    "cv19": 12.456257985954156,
+    "cv8": 2.523644770729044,
+    "cvBot": 2.425764828724413,
+    "struct": "В норме",
+    "unif": "Допустимо",
+    "nref": 0,
+    "refMean": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "delta": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "sort": null
+   }
+  },
+  {
+   "session": {
+    "date": "2026-09-28",
+    "group": "Группа 1 (демо)",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       22.5,
+       281,
+       75,
+       121
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       28,
+       279,
+       75,
+       118
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       28,
+       277.5,
+       75,
+       119.5
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 4,
+      "w": [
+       34,
+       276,
+       75,
+       115
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 5,
+      "w": [
+       17,
+       285.5,
+       75,
+       122.5
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 6,
+      "w": [
+       19,
+       283,
+       75,
+       123
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 7,
+      "w": [
+       25,
+       277.5,
+       75,
+       122.5
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 8,
+      "w": [
+       21,
+       277,
+       75,
+       127
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 9,
+      "w": [
+       13,
+       279.5,
+       75,
+       132.5
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 10,
+      "w": [
+       19.5,
+       272.5,
+       75,
+       132.5
+      ],
+      "hours": null,
+      "refpct": null
+     }
+    ],
+    "dm": 47,
+    "ndf": 30,
+    "mixmin": 5,
+    "loadkg": 8500
+   },
+   "expected": {
+    "n": 10,
+    "mean": [
+     4.540840840840842,
+     55.78108108108108,
+     15.003003003003005,
+     24.67507507507508
+    ],
+    "pef": 75.32492492492493,
+    "pendf": 22.59747747747748,
+    "dgm": 7.292042190284453,
+    "cv19": 27.169502411471342,
+    "cv8": 1.3086362560460585,
+    "cvBot": 2.929361298882019,
+    "struct": "8 мм ↑ поддон ↓",
+    "unif": "Допустимо",
+    "nref": 0,
+    "refMean": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "delta": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "sort": null
+   }
+  },
+  {
+   "session": {
+    "date": "2026-10-05",
+    "group": "Группа 1 (демо)",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       32,
+       225,
+       70,
+       188
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       17,
+       211,
+       67,
+       176
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       28,
+       196,
+       69,
+       169
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 4,
+      "w": [
+       19,
+       213,
+       65,
+       188
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 5,
+      "w": [
+       32,
+       216,
+       61,
+       167
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 6,
+      "w": [
+       35,
+       223,
+       59,
+       174
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 7,
+      "w": [
+       21,
+       208,
+       64,
+       172
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 8,
+      "w": [
+       22,
+       215,
+       71,
+       184
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 9,
+      "w": [
+       19,
+       204,
+       67,
+       181
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 10,
+      "w": [
+       27,
+       201,
+       61,
+       165
+      ],
+      "hours": null,
+      "refpct": null
+     }
+    ],
+    "dm": 46.5,
+    "ndf": 30.5,
+    "mixmin": 5,
+    "loadkg": 8500
+   },
+   "expected": {
+    "n": 10,
+    "mean": [
+     5.262084512823601,
+     44.16406560591415,
+     13.684134380417465,
+     36.88971550084479
+    ],
+    "pef": 63.11028449915521,
+    "pendf": 19.24863677224234,
+    "dgm": 5.9375398676875895,
+    "cv19": 24.417104874705544,
+    "cv8": 2.139587652003969,
+    "cvBot": 3.495978738264897,
+    "struct": "В норме",
+    "unif": "Допустимо",
+    "nref": 0,
+    "refMean": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "delta": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "sort": null
+   }
+  },
+  {
+   "session": {
+    "date": "2026-10-12",
+    "group": "Группа 1 (демо)",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       29,
+       224,
+       71,
+       187
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       32,
+       218,
+       65,
+       183
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       26,
+       215,
+       70,
+       198
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 4,
+      "w": [
+       25,
+       220,
+       67,
+       185
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 5,
+      "w": [
+       25,
+       205,
+       63,
+       173
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 6,
+      "w": [
+       23,
+       194,
+       61,
+       165
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 7,
+      "w": [
+       26,
+       219,
+       67,
+       181
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 8,
+      "w": [
+       17,
+       206,
+       64,
+       174
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 9,
+      "w": [
+       19,
+       219,
+       65,
+       186
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 10,
+      "w": [
+       28,
+       199,
+       57,
+       165
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "ref",
+      "point": null,
+      "w": [
+       27,
+       206,
+       68,
+       181
+      ],
+      "hours": 12,
+      "refpct": 4
+     },
+     {
+      "type": "ref",
+      "point": null,
+      "w": [
+       31,
+       204,
+       66,
+       176
+      ],
+      "hours": 24,
+      "refpct": 2.5
+     }
+    ],
+    "dm": 46.5,
+    "ndf": 30.5,
+    "mixmin": 5,
+    "loadkg": 8400
+   },
+   "expected": {
+    "n": 10,
+    "mean": [
+     5.18787961317498,
+     44.011309926457976,
+     13.492937786949046,
+     37.307872673418
+    ],
+    "pef": 62.692127326581996,
+    "pendf": 19.12109883460751,
+    "dgm": 5.897437587649818,
+    "cv19": 16.859697164816875,
+    "cv8": 1.6342866188469047,
+    "cvBot": 1.8159912654731456,
+    "struct": "В норме",
+    "unif": "Однородно",
+    "nref": 2,
+    "refMean": [
+     6.050305766503997,
+     42.75294240455126,
+     13.972180902424384,
+     37.22457092652035
+    ],
+    "delta": [
+     0.8624261533290172,
+     -1.2583675219067132,
+     0.47924311547533804,
+     -0.08330174689764647
+    ],
+    "sort": "Нет сортировки"
+   }
+  },
+  {
+   "session": {
+    "date": "2026-10-19",
+    "group": "Группа 1 (демо)",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       29,
+       219,
+       64,
+       174
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       22,
+       224,
+       74,
+       193
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       29,
+       213,
+       70,
+       179
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 4,
+      "w": [
+       22,
+       201,
+       62,
+       169
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 5,
+      "w": [
+       28,
+       197,
+       60,
+       160
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 6,
+      "w": [
+       21,
+       206,
+       64,
+       179
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 7,
+      "w": [
+       30,
+       225,
+       68,
+       187
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 8,
+      "w": [
+       20,
+       205,
+       62,
+       177
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 9,
+      "w": [
+       24,
+       217,
+       67,
+       195
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 10,
+      "w": [
+       28,
+       227,
+       64,
+       188
+      ],
+      "hours": null,
+      "refpct": null
+     }
+    ],
+    "dm": 46.5,
+    "ndf": 30.5,
+    "mixmin": 5,
+    "loadkg": 8500
+   },
+   "expected": {
+    "n": 10,
+    "mean": [
+     5.225467775998569,
+     44.06928892153325,
+     13.524560568415358,
+     37.18068273405283
+    ],
+    "pef": 62.81931726594718,
+    "pendf": 19.15989176611389,
+    "dgm": 5.911616971341093,
+    "cv19": 14.70010409993023,
+    "cv8": 1.3388935760387763,
+    "cvBot": 2.228590711094469,
+    "struct": "В норме",
+    "unif": "Однородно",
+    "nref": 0,
+    "refMean": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "delta": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "sort": null
+   }
+  },
+  {
+   "session": {
+    "date": "2026-10-26",
+    "group": "Группа 1 (демо)",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       26,
+       222,
+       64,
+       182
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       19,
+       214,
+       67,
+       184
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       28,
+       219,
+       71,
+       189
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 4,
+      "w": [
+       26,
+       207,
+       61,
+       170
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 5,
+      "w": [
+       24,
+       217,
+       68,
+       181
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 6,
+      "w": [
+       23,
+       192,
+       66,
+       167
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 7,
+      "w": [
+       26,
+       195,
+       62,
+       160
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 8,
+      "w": [
+       23,
+       211,
+       65,
+       180
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 9,
+      "w": [
+       18,
+       206,
+       66,
+       171
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 10,
+      "w": [
+       22,
+       230,
+       70,
+       197
+      ],
+      "hours": null,
+      "refpct": null
+     }
+    ],
+    "dm": 46.5,
+    "ndf": 30.5,
+    "mixmin": 5,
+    "loadkg": 8450
+   },
+   "expected": {
+    "n": 10,
+    "mean": [
+     4.9161017160868585,
+     44.117396141387204,
+     13.79282326005324,
+     37.173678882472686
+    ],
+    "pef": 62.8263211175273,
+    "pendf": 19.162027940845825,
+    "dgm": 5.8838263838643785,
+    "cv19": 14.21099544430218,
+    "cv8": 1.4676378973095623,
+    "cvBot": 1.596305900472153,
+    "struct": "В норме",
+    "unif": "Однородно",
+    "nref": 0,
+    "refMean": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "delta": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "sort": null
+   }
+  },
+  {
+   "session": {
+    "date": "2026-09-09",
+    "group": "Группа 2 (демо)",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       15,
+       185,
+       68,
+       185
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       15,
+       187,
+       73,
+       188
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       11,
+       216,
+       78,
+       210
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 4,
+      "w": [
+       17,
+       201,
+       76,
+       204
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 5,
+      "w": [
+       20,
+       207,
+       71,
+       216
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 6,
+      "w": [
+       11,
+       190,
+       75,
+       207
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 7,
+      "w": [
+       19,
+       199,
+       76,
+       207
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 8,
+      "w": [
+       16,
+       185,
+       69,
+       185
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 9,
+      "w": [
+       13,
+       193,
+       78,
+       195
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 10,
+      "w": [
+       18,
+       204,
+       81,
+       211
+      ],
+      "hours": null,
+      "refpct": null
+     }
+    ],
+    "dm": 48,
+    "ndf": 32,
+    "mixmin": 4,
+    "loadkg": 6200
+   },
+   "expected": {
+    "n": 10,
+    "mean": [
+     3.1793891028663923,
+     40.35015530815016,
+     15.290280686642731,
+     41.18017490234072
+    ],
+    "pef": 58.81982509765928,
+    "pendf": 18.82234403125097,
+    "dgm": 5.324038067572616,
+    "cv19": 19.03046581923535,
+    "cv8": 1.7981753821745712,
+    "cvBot": 1.4005787513458188,
+    "struct": "поддон ↑",
+    "unif": "Однородно",
+    "nref": 0,
+    "refMean": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "delta": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "sort": null
+   }
+  },
+  {
+   "session": {
+    "date": "2026-09-23",
+    "group": "Группа 2 (демо)",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       13,
+       197,
+       73,
+       202
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       19,
+       211,
+       76,
+       205
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       15,
+       183,
+       65,
+       179
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 4,
+      "w": [
+       13,
+       206,
+       75,
+       195
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 5,
+      "w": [
+       16,
+       193,
+       67,
+       178
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 6,
+      "w": [
+       17,
+       185,
+       70,
+       177
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 7,
+      "w": [
+       18,
+       211,
+       77,
+       207
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 8,
+      "w": [
+       18,
+       208,
+       77,
+       199
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 9,
+      "w": [
+       13,
+       184,
+       70,
+       183
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 10,
+      "w": [
+       14,
+       208,
+       81,
+       211
+      ],
+      "hours": null,
+      "refpct": null
+     }
+    ],
+    "dm": 48.5,
+    "ndf": 32,
+    "mixmin": 4,
+    "loadkg": 6100
+   },
+   "expected": {
+    "n": 10,
+    "mean": [
+     3.246823805511198,
+     41.3074014143696,
+     15.197826261494452,
+     40.247948518624746
+    ],
+    "pef": 59.75205148137525,
+    "pendf": 19.12065647404008,
+    "dgm": 5.422232713029863,
+    "cv19": 14.015688797408906,
+    "cv8": 1.519094862141743,
+    "cvBot": 1.586481181709732,
+    "struct": "поддон ↑",
+    "unif": "Однородно",
+    "nref": 0,
+    "refMean": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "delta": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "sort": null
+   }
+  },
+  {
+   "session": {
+    "date": "2026-10-07",
+    "group": "Группа 2 (демо)",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       19,
+       190,
+       70,
+       195
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       16,
+       200,
+       72,
+       195
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       13,
+       185,
+       73,
+       191
+      ],
+      "hours": null,
+      "refpct": null
+     }
+    ],
+    "dm": 48,
+    "ndf": 32.5,
+    "mixmin": 4,
+    "loadkg": 6100
+   },
+   "expected": {
+    "n": 3,
+    "mean": [
+     3.3783070106680455,
+     40.51184857458936,
+     15.158543529484641,
+     40.95130088525796
+    ],
+    "pef": 59.04869911474204,
+    "pendf": 19.190827212291165,
+    "dgm": 5.361208607652042,
+    "cv19": 17.760229453540997,
+    "cv8": 1.916099148929672,
+    "cvBot": 1.689660440467355,
+    "struct": "поддон ↑",
+    "unif": "Мало проб (n=3)",
+    "nref": 0,
+    "refMean": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "delta": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "sort": null
+   }
+  },
+  {
+   "session": {
+    "date": "2026-10-21",
+    "group": "Группа 2 (демо)",
+    "loadNo": 1,
+    "kind": "TMR",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       13,
+       199,
+       69,
+       198
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       21,
+       217,
+       75,
+       207
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       18,
+       218,
+       76,
+       206
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 4,
+      "w": [
+       16,
+       187,
+       66,
+       185
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 5,
+      "w": [
+       14,
+       192,
+       61,
+       175
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 6,
+      "w": [
+       19,
+       208,
+       67,
+       199
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 7,
+      "w": [
+       14,
+       202,
+       72,
+       197
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 8,
+      "w": [
+       15,
+       190,
+       67,
+       175
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 9,
+      "w": [
+       12,
+       201,
+       69,
+       174
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 10,
+      "w": [
+       17,
+       191,
+       66,
+       174
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "ref",
+      "point": null,
+      "w": [
+       16,
+       205,
+       64,
+       205
+      ],
+      "hours": 24,
+      "refpct": 2
+     }
+    ],
+    "dm": 48,
+    "ndf": 32,
+    "mixmin": 4,
+    "loadkg": 6000
+   },
+   "expected": {
+    "n": 10,
+    "mean": [
+     3.344148219253422,
+     42.30475605213811,
+     14.512641258321173,
+     39.83845447028729
+    ],
+    "pef": 60.161545529712704,
+    "pendf": 19.251694569508064,
+    "dgm": 5.496745607866775,
+    "cv19": 14.58150385632338,
+    "cv8": 2.1178116599263235,
+    "cvBot": 1.6134429295382124,
+    "struct": "В норме",
+    "unif": "Однородно",
+    "nref": 1,
+    "refMean": [
+     3.2653061224489797,
+     41.83673469387755,
+     13.061224489795919,
+     41.83673469387755
+    ],
+    "delta": [
+     -0.07884209680444254,
+     -0.46802135826055746,
+     -1.4514167685252541,
+     1.998280223590264
+    ],
+    "sort": "Нет сортировки"
+   }
+  },
+  {
+   "session": {
+    "date": "2026-10-16",
+    "group": "Траншея 1 (демо)",
+    "loadNo": 1,
+    "kind": "Кукурузный силос",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       22,
+       262,
+       118,
+       38
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       25,
+       255,
+       121,
+       41
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       19,
+       268,
+       115,
+       36
+      ],
+      "hours": null,
+      "refpct": null
+     }
+    ]
+   },
+   "expected": {
+    "n": 3,
+    "mean": [
+     4.998002713554688,
+     59.47499228321146,
+     26.81648506386621,
+     8.710519939367643
+    ],
+    "pef": 91.28948006063236,
+    "pendf": null,
+    "dgm": 8.928468065822345,
+    "cv19": 13.187403736402656,
+    "cv8": 2.9399223642073915,
+    "cvBot": 3.0685291301384794,
+    "struct": "В норме",
+    "unif": "—",
+    "nref": 0,
+    "refMean": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "delta": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "sort": null
+   }
+  },
+  {
+   "session": {
+    "date": "2026-10-16",
+    "group": "Траншея 2 (демо)",
+    "loadNo": 1,
+    "kind": "Сенаж",
+    "samples": [
+     {
+      "type": "fresh",
+      "point": 1,
+      "w": [
+       48,
+       176,
+       102,
+       24
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 2,
+      "w": [
+       55,
+       170,
+       98,
+       27
+      ],
+      "hours": null,
+      "refpct": null
+     },
+     {
+      "type": "fresh",
+      "point": 3,
+      "w": [
+       44,
+       181,
+       105,
+       22
+      ],
+      "hours": null,
+      "refpct": null
+     }
+    ]
+   },
+   "expected": {
+    "n": 3,
+    "mean": [
+     13.976190476190476,
+     50.092532467532465,
+     28.990800865800868,
+     6.94047619047619
+    ],
+    "pef": 93.05952380952381,
+    "pendf": null,
+    "dgm": 9.819214360747795,
+    "cv19": 11.613101851553093,
+    "cv8": 2.863308112183883,
+    "cvBot": 0.5345838356798008,
+    "struct": "4 мм ↓",
+    "unif": "—",
+    "nref": 0,
+    "refMean": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "delta": [
+     null,
+     null,
+     null,
+     null
+    ],
+    "sort": null
+   }
+  }
+ ],
+ "intake": [
+  {
+   "row": {
+    "date": "2026-09-01",
+    "group": "Группа 1 (демо)",
+    "heads": 181,
+    "fed": 9580,
+    "dm": 46.4,
+    "ref": 130,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.3569937369519833,
+    "feddm": 24.55867403314917,
+    "asfed": 52.209944751381215,
+    "dmi": 24.225414364640883,
+    "avg7": 24.225414364640883,
+    "dev": 0,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-01",
+    "group": "Группа 2 (демо)",
+    "heads": 145,
+    "fed": 6850,
+    "dm": 48.1,
+    "ref": 185,
+    "refdm": 49.3
+   },
+   "expected": {
+    "refpct": 2.7007299270072993,
+    "feddm": 22.72310344827586,
+    "asfed": 45.96551724137931,
+    "dmi": 22.094103448275863,
+    "avg7": 22.094103448275863,
+    "dev": 0,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-02",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9320,
+    "dm": 47,
+    "ref": 130,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.3948497854077253,
+    "feddm": 24.471508379888267,
+    "asfed": 51.340782122905026,
+    "dmi": 24.130167597765364,
+    "avg7": 24.177790981203124,
+    "dev": -0.1969716070206129,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-02",
+    "group": "Группа 2 (демо)",
+    "heads": 146,
+    "fed": 6800,
+    "dm": 47.6,
+    "ref": 95,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.397058823529412,
+    "feddm": 22.16986301369863,
+    "asfed": 45.92465753424658,
+    "dmi": 21.86013698630137,
+    "avg7": 21.977120217288615,
+    "dev": -0.5322955411383612,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-03",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9360,
+    "dm": 46.5,
+    "ref": 355,
+    "refdm": 47.2
+   },
+   "expected": {
+    "refpct": 3.7927350427350426,
+    "feddm": 24.31508379888268,
+    "asfed": 50.3072625698324,
+    "dmi": 23.37899441340782,
+    "avg7": 23.91152545860469,
+    "dev": -2.2270893846516815,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-03",
+    "group": "Группа 2 (демо)",
+    "heads": 145,
+    "fed": 6720,
+    "dm": 47.8,
+    "ref": 220,
+    "refdm": 49.2
+   },
+   "expected": {
+    "refpct": 3.273809523809524,
+    "feddm": 22.152827586206897,
+    "asfed": 44.827586206896555,
+    "dmi": 21.406344827586206,
+    "avg7": 21.78686175405448,
+    "dev": -1.7465430807053317,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-04",
+    "group": "Группа 1 (демо)",
+    "heads": 180,
+    "fed": 9200,
+    "dm": 46.9,
+    "ref": 130,
+    "refdm": 47.7
+   },
+   "expected": {
+    "refpct": 1.4130434782608696,
+    "feddm": 23.971111111111114,
+    "asfed": 50.388888888888886,
+    "dmi": 23.62661111111111,
+    "avg7": 23.840296871731297,
+    "dev": -0.8963217269058688,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-04",
+    "group": "Группа 2 (демо)",
+    "heads": 150,
+    "fed": 6870,
+    "dm": 47.9,
+    "ref": 180,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.6200873362445414,
+    "feddm": 21.9382,
+    "asfed": 44.6,
+    "dmi": 21.363400000000002,
+    "avg7": 21.68099631554086,
+    "dev": -1.464860336299234,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-05",
+    "group": "Группа 1 (демо)",
+    "heads": 181,
+    "fed": 9310,
+    "dm": 47.2,
+    "ref": 305,
+    "refdm": 48.6
+   },
+   "expected": {
+    "refpct": 3.2760472610096674,
+    "feddm": 24.278011049723755,
+    "asfed": 49.751381215469614,
+    "dmi": 23.459060773480665,
+    "avg7": 23.764049652081173,
+    "dev": -1.2834044830982716,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-05",
+    "group": "Группа 2 (демо)",
+    "heads": 149,
+    "fed": 6940,
+    "dm": 48,
+    "ref": 175,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.521613832853026,
+    "feddm": 22.35704697986577,
+    "asfed": 45.40268456375839,
+    "dmi": 21.793288590604025,
+    "avg7": 21.703454770553492,
+    "dev": 0.413914839827334,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-06",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9450,
+    "dm": 46.8,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 24.707262569832405,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-06",
+    "group": "Группа 2 (демо)",
+    "heads": 151,
+    "fed": 6980,
+    "dm": 48.8,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 22.557880794701987,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-07",
+    "group": "Группа 1 (демо)",
+    "heads": 182,
+    "fed": 9730,
+    "dm": 46.6,
+    "ref": 340,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.494347379239465,
+    "feddm": 24.913076923076925,
+    "asfed": 51.59340659340659,
+    "dmi": 24.04252747252747,
+    "avg7": 23.810462622155555,
+    "dev": 0.974633941618519,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-07",
+    "group": "Группа 2 (демо)",
+    "heads": 151,
+    "fed": 7080,
+    "dm": 48.6,
+    "ref": 210,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.9661016949152543,
+    "feddm": 22.787284768211922,
+    "asfed": 45.496688741721854,
+    "dmi": 22.111390728476824,
+    "avg7": 21.77144409687405,
+    "dev": 1.56143354611733,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-08",
+    "group": "Группа 1 (демо)",
+    "heads": 182,
+    "fed": 9540,
+    "dm": 46.6,
+    "ref": 190,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.9916142557651992,
+    "feddm": 24.42659340659341,
+    "asfed": 51.37362637362637,
+    "dmi": 23.94010989010989,
+    "avg7": 23.762911876400384,
+    "dev": 0.7456914987152174,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-08",
+    "group": "Группа 2 (демо)",
+    "heads": 145,
+    "fed": 7100,
+    "dm": 48.2,
+    "ref": 225,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.169014084507042,
+    "feddm": 23.601379310344825,
+    "asfed": 47.41379310344828,
+    "dmi": 22.853448275862068,
+    "avg7": 21.898001568138415,
+    "dev": 4.363168505357251,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-09",
+    "group": "Группа 1 (демо)",
+    "heads": 185,
+    "fed": 9340,
+    "dm": 46.7,
+    "ref": 360,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.854389721627409,
+    "feddm": 23.577189189189188,
+    "asfed": 48.54054054054054,
+    "dmi": 22.668432432432432,
+    "avg7": 23.519289348844897,
+    "dev": -3.6176982382091105,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-09",
+    "group": "Группа 2 (демо)",
+    "heads": 148,
+    "fed": 6900,
+    "dm": 48.4,
+    "ref": 185,
+    "refdm": 49.3
+   },
+   "expected": {
+    "refpct": 2.681159420289855,
+    "feddm": 22.564864864864866,
+    "asfed": 45.37162162162162,
+    "dmi": 21.948614864864865,
+    "avg7": 21.91274788123233,
+    "dev": 0.16368090312970374,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-10",
+    "group": "Группа 1 (демо)",
+    "heads": 184,
+    "fed": 9570,
+    "dm": 46.9,
+    "ref": 365,
+    "refdm": 48.1
+   },
+   "expected": {
+    "refpct": 3.8140020898641587,
+    "feddm": 24.393097826086954,
+    "asfed": 50.02717391304348,
+    "dmi": 23.438940217391306,
+    "avg7": 23.529280316175477,
+    "dev": -0.3839475647798074,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-10",
+    "group": "Группа 2 (демо)",
+    "heads": 149,
+    "fed": 7060,
+    "dm": 48.2,
+    "ref": 175,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.4787535410764874,
+    "feddm": 22.838389261744968,
+    "asfed": 46.20805369127517,
+    "dmi": 22.272281879194633,
+    "avg7": 22.05707072316707,
+    "dev": 0.9757014370975536,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-11",
+    "group": "Группа 1 (демо)",
+    "heads": 184,
+    "fed": 9420,
+    "dm": 46.7,
+    "ref": 365,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.8747346072186835,
+    "feddm": 23.90836956521739,
+    "asfed": 49.21195652173913,
+    "dmi": 22.981983695652175,
+    "avg7": 23.42184241359899,
+    "dev": -1.8779851310562479,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-11",
+    "group": "Группа 2 (демо)",
+    "heads": 146,
+    "fed": 7010,
+    "dm": 48.1,
+    "ref": 225,
+    "refdm": 49.8
+   },
+   "expected": {
+    "refpct": 3.209700427960057,
+    "feddm": 23.09458904109589,
+    "asfed": 46.47260273972603,
+    "dmi": 22.327123287671235,
+    "avg7": 22.217691271112276,
+    "dev": 0.49254450079267986,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-12",
+    "group": "Группа 1 (демо)",
+    "heads": 180,
+    "fed": 9360,
+    "dm": 46.5,
+    "ref": 230,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.4572649572649574,
+    "feddm": 24.18,
+    "asfed": 50.72222222222222,
+    "dmi": 23.585833333333333,
+    "avg7": 23.442971173574435,
+    "dev": 0.6094029579319482,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-12",
+    "group": "Группа 2 (демо)",
+    "heads": 149,
+    "fed": 7050,
+    "dm": 48.2,
+    "ref": 265,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.7588652482269502,
+    "feddm": 22.806040268456375,
+    "asfed": 45.53691275167785,
+    "dmi": 21.948791946308724,
+    "avg7": 22.243608497063054,
+    "dev": -1.325398937826372,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-13",
+    "group": "Группа 1 (демо)",
+    "heads": 184,
+    "fed": 9540,
+    "dm": 46.4,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 24.057391304347828,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-13",
+    "group": "Группа 2 (демо)",
+    "heads": 151,
+    "fed": 7230,
+    "dm": 47.2,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 22.59973509933775,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-14",
+    "group": "Группа 1 (демо)",
+    "heads": 185,
+    "fed": 9450,
+    "dm": 46.4,
+    "ref": 225,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.380952380952381,
+    "feddm": 23.701621621621623,
+    "asfed": 49.86486486486486,
+    "dmi": 23.137297297297295,
+    "avg7": 23.292099477702738,
+    "dev": -0.664612395948394,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-14",
+    "group": "Группа 2 (демо)",
+    "heads": 148,
+    "fed": 7080,
+    "dm": 48.1,
+    "ref": 130,
+    "refdm": 49.1
+   },
+   "expected": {
+    "refpct": 1.8361581920903955,
+    "feddm": 23.01,
+    "asfed": 46.95945945945946,
+    "dmi": 22.57871621621622,
+    "avg7": 22.321496078352954,
+    "dev": 1.1523427325855318,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-15",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9490,
+    "dm": 46.8,
+    "ref": 265,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.792413066385669,
+    "feddm": 24.811843575418994,
+    "asfed": 51.53631284916201,
+    "dmi": 24.118994413407822,
+    "avg7": 23.32191356491906,
+    "dev": 3.4177334817316884,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-15",
+    "group": "Группа 2 (демо)",
+    "heads": 149,
+    "fed": 7380,
+    "dm": 48.1,
+    "ref": 225,
+    "refdm": 49
+   },
+   "expected": {
+    "refpct": 3.048780487804878,
+    "feddm": 23.824026845637587,
+    "asfed": 48.02013422818792,
+    "dmi": 23.084093959731543,
+    "avg7": 22.359937025664536,
+    "dev": 3.2386358388926784,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-16",
+    "group": "Группа 1 (демо)",
+    "heads": 181,
+    "fed": 9250,
+    "dm": 46.2,
+    "ref": 145,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.5675675675675675,
+    "feddm": 23.61049723756906,
+    "asfed": 50.30386740331492,
+    "dmi": 23.24038674033149,
+    "avg7": 23.41723928290224,
+    "dev": -0.7552237069203827,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-16",
+    "group": "Группа 2 (демо)",
+    "heads": 148,
+    "fed": 6900,
+    "dm": 48,
+    "ref": 115,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.6666666666666667,
+    "feddm": 22.37837837837838,
+    "asfed": 45.8445945945946,
+    "dmi": 22.005405405405405,
+    "avg7": 22.369402115754625,
+    "dev": -1.6272080427793822,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-17",
+    "group": "Группа 1 (демо)",
+    "heads": 184,
+    "fed": 9540,
+    "dm": 47.2,
+    "ref": 160,
+    "refdm": 49.1
+   },
+   "expected": {
+    "refpct": 1.6771488469601679,
+    "feddm": 24.47217391304348,
+    "asfed": 50.97826086956522,
+    "dmi": 24.045217391304345,
+    "avg7": 23.518285478554407,
+    "dev": 2.2405200975659234,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-17",
+    "group": "Группа 2 (демо)",
+    "heads": 149,
+    "fed": 6930,
+    "dm": 48.5,
+    "ref": 275,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.968253968253968,
+    "feddm": 22.55738255033557,
+    "asfed": 44.66442953020134,
+    "dmi": 21.66224832214765,
+    "avg7": 22.2677298562468,
+    "dev": -2.719098614937132,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-18",
+    "group": "Группа 1 (демо)",
+    "heads": 181,
+    "fed": 9770,
+    "dm": 46.4,
+    "ref": 320,
+    "refdm": 47.5
+   },
+   "expected": {
+    "refpct": 3.2753326509723646,
+    "feddm": 25.04574585635359,
+    "asfed": 52.209944751381215,
+    "dmi": 24.205966850828727,
+    "avg7": 23.722282671083835,
+    "dev": 2.0389445082132696,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-18",
+    "group": "Группа 2 (демо)",
+    "heads": 146,
+    "fed": 6870,
+    "dm": 48.2,
+    "ref": 195,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.8384279475982535,
+    "feddm": 22.680410958904112,
+    "asfed": 45.71917808219178,
+    "dmi": 22.036643835616438,
+    "avg7": 22.21931661423766,
+    "dev": -0.8221349998863925,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-19",
+    "group": "Группа 1 (демо)",
+    "heads": 184,
+    "fed": 9620,
+    "dm": 47.2,
+    "ref": 400,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 4.158004158004158,
+    "feddm": 24.67739130434783,
+    "asfed": 50.108695652173914,
+    "dmi": 23.651304347826088,
+    "avg7": 23.73319450683263,
+    "dev": -0.3450448231188008,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-19",
+    "group": "Группа 2 (демо)",
+    "heads": 151,
+    "fed": 7180,
+    "dm": 48.4,
+    "ref": 260,
+    "refdm": 49.6
+   },
+   "expected": {
+    "refpct": 3.6211699164345403,
+    "feddm": 23.014039735099338,
+    "asfed": 45.82781456953642,
+    "dmi": 22.16,
+    "avg7": 22.25451795651954,
+    "dev": -0.4247135646982203,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-20",
+    "group": "Группа 1 (демо)",
+    "heads": 184,
+    "fed": 9610,
+    "dm": 46.5,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 24.286141304347826,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-20",
+    "group": "Группа 2 (демо)",
+    "heads": 147,
+    "fed": 6890,
+    "dm": 48,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 22.49795918367347,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-21",
+    "group": "Группа 1 (демо)",
+    "heads": 183,
+    "fed": 9710,
+    "dm": 46.4,
+    "ref": 390,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 4.016477857878476,
+    "feddm": 24.61989071038251,
+    "asfed": 50.92896174863388,
+    "dmi": 23.631038251366117,
+    "avg7": 23.815484665844096,
+    "dev": -0.7744810448577999,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-21",
+    "group": "Группа 2 (демо)",
+    "heads": 147,
+    "fed": 7040,
+    "dm": 48.1,
+    "ref": 185,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.627840909090909,
+    "feddm": 23.0356462585034,
+    "asfed": 46.63265306122449,
+    "dmi": 22.43030612244898,
+    "avg7": 22.229782940891667,
+    "dev": 0.9020474113062615,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-22",
+    "group": "Группа 1 (демо)",
+    "heads": 182,
+    "fed": 9190,
+    "dm": 45.9,
+    "ref": 340,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.6996735582154514,
+    "feddm": 23.176978021978023,
+    "asfed": 48.62637362637363,
+    "dmi": 22.319505494505496,
+    "avg7": 23.515569846027045,
+    "dev": -5.086265650175703,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-22",
+    "group": "Группа 2 (демо)",
+    "heads": 150,
+    "fed": 7010,
+    "dm": 48.5,
+    "ref": 260,
+    "refdm": 49.6
+   },
+   "expected": {
+    "refpct": 3.7089871611982885,
+    "feddm": 22.665666666666667,
+    "asfed": 45,
+    "dmi": 21.805933333333332,
+    "avg7": 22.0167561698253,
+    "dev": -0.9575563033255019,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-23",
+    "group": "Группа 1 (демо)",
+    "heads": 184,
+    "fed": 9570,
+    "dm": 46,
+    "ref": 165,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.7241379310344827,
+    "feddm": 23.925,
+    "asfed": 51.11413043478261,
+    "dmi": 23.5125,
+    "avg7": 23.560922055971798,
+    "dev": -0.20551851008532296,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-23",
+    "group": "Группа 2 (демо)",
+    "heads": 147,
+    "fed": 7290,
+    "dm": 48.5,
+    "ref": 245,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.3607681755829906,
+    "feddm": 24.05204081632653,
+    "asfed": 47.925170068027214,
+    "dmi": 23.243707482993194,
+    "avg7": 22.223139849423266,
+    "dev": 4.592364717519493,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-24",
+    "group": "Группа 1 (демо)",
+    "heads": 184,
+    "fed": 9850,
+    "dm": 46.3,
+    "ref": 170,
+    "refdm": 47
+   },
+   "expected": {
+    "refpct": 1.7258883248730965,
+    "feddm": 24.785597826086956,
+    "asfed": 52.608695652173914,
+    "dmi": 24.351358695652173,
+    "avg7": 23.611945606696434,
+    "dev": 3.1315212277383875,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-24",
+    "group": "Группа 2 (демо)",
+    "heads": 148,
+    "fed": 7060,
+    "dm": 47.8,
+    "ref": 260,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.6827195467422094,
+    "feddm": 22.80189189189189,
+    "asfed": 45.945945945945944,
+    "dmi": 21.962162162162162,
+    "avg7": 22.273125489425684,
+    "dev": -1.3961369158143278,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-25",
+    "group": "Группа 1 (демо)",
+    "heads": 184,
+    "fed": 9670,
+    "dm": 46.4,
+    "ref": 275,
+    "refdm": 48.1
+   },
+   "expected": {
+    "refpct": 2.843846949327818,
+    "feddm": 24.385217391304348,
+    "asfed": 51.05978260869565,
+    "dmi": 23.666331521739128,
+    "avg7": 23.5220063851815,
+    "dev": 0.6135749399700519,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-25",
+    "group": "Группа 2 (демо)",
+    "heads": 150,
+    "fed": 7020,
+    "dm": 47.6,
+    "ref": 280,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.9886039886039883,
+    "feddm": 22.2768,
+    "asfed": 44.93333333333333,
+    "dmi": 21.388266666666667,
+    "avg7": 22.165062627934052,
+    "dev": -3.5045962842821354,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-26",
+    "group": "Группа 1 (демо)",
+    "heads": 185,
+    "fed": 9750,
+    "dm": 47.3,
+    "ref": 125,
+    "refdm": 48.6
+   },
+   "expected": {
+    "refpct": 1.282051282051282,
+    "feddm": 24.92837837837838,
+    "asfed": 52.027027027027025,
+    "dmi": 24.6,
+    "avg7": 23.680122327210483,
+    "dev": 3.8845984833976166,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-26",
+    "group": "Группа 2 (демо)",
+    "heads": 151,
+    "fed": 7070,
+    "dm": 47.8,
+    "ref": 175,
+    "refdm": 49.7
+   },
+   "expected": {
+    "refpct": 2.4752475247524752,
+    "feddm": 22.380529801324503,
+    "asfed": 45.66225165562914,
+    "dmi": 21.80453642384106,
+    "avg7": 22.10581869857423,
+    "dev": -1.3629093716967855,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-27",
+    "group": "Группа 1 (демо)",
+    "heads": 181,
+    "fed": 9630,
+    "dm": 46.1,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 24.527237569060777,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-27",
+    "group": "Группа 2 (демо)",
+    "heads": 151,
+    "fed": 7300,
+    "dm": 47.8,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 23.10860927152318,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-28",
+    "group": "Группа 1 (демо)",
+    "heads": 183,
+    "fed": 9590,
+    "dm": 46.7,
+    "ref": 260,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.7111574556830034,
+    "feddm": 24.472841530054644,
+    "asfed": 50.98360655737705,
+    "dmi": 23.80934426229508,
+    "avg7": 23.709839995698644,
+    "dev": 0.41967498141906034,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-28",
+    "group": "Группа 2 (демо)",
+    "heads": 151,
+    "fed": 7180,
+    "dm": 48,
+    "ref": 260,
+    "refdm": 49.2
+   },
+   "expected": {
+    "refpct": 3.6211699164345403,
+    "feddm": 22.82384105960265,
+    "asfed": 45.82781456953642,
+    "dmi": 21.976688741721855,
+    "avg7": 22.03021580178638,
+    "dev": -0.24297111088754653,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-29",
+    "group": "Группа 1 (демо)",
+    "heads": 184,
+    "fed": 9620,
+    "dm": 46.6,
+    "ref": 310,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.2224532224532227,
+    "feddm": 24.363695652173913,
+    "asfed": 50.59782608695652,
+    "dmi": 23.57858695652174,
+    "avg7": 23.919686906034684,
+    "dev": -1.4260217989178092,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-29",
+    "group": "Группа 2 (демо)",
+    "heads": 148,
+    "fed": 7040,
+    "dm": 47.8,
+    "ref": 205,
+    "refdm": 48.7
+   },
+   "expected": {
+    "refpct": 2.911931818181818,
+    "feddm": 22.737297297297296,
+    "asfed": 46.182432432432435,
+    "dmi": 22.062736486486486,
+    "avg7": 22.073016327311905,
+    "dev": -0.04657198034461185,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-30",
+    "group": "Группа 1 (демо)",
+    "heads": 185,
+    "fed": 9790,
+    "dm": 46.8,
+    "ref": 125,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.2768130745658837,
+    "feddm": 24.766054054054056,
+    "asfed": 52.24324324324324,
+    "dmi": 24.44983783783784,
+    "avg7": 24.075909879007657,
+    "dev": 1.553120778028072,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-09-30",
+    "group": "Группа 2 (демо)",
+    "heads": 145,
+    "fed": 6700,
+    "dm": 48.2,
+    "ref": 180,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.6865671641791042,
+    "feddm": 22.271724137931034,
+    "asfed": 44.96551724137931,
+    "dmi": 21.673379310344828,
+    "avg7": 21.811294965203842,
+    "dev": -0.632313006077978,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-01",
+    "group": "Группа 1 (демо)",
+    "heads": 184,
+    "fed": 9530,
+    "dm": 47,
+    "ref": 345,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.620146904512067,
+    "feddm": 24.342934782608697,
+    "asfed": 49.91847826086956,
+    "dmi": 23.461684782608696,
+    "avg7": 23.927630893500417,
+    "dev": -1.9473140193678296,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-01",
+    "group": "Группа 2 (демо)",
+    "heads": 146,
+    "fed": 6840,
+    "dm": 47.2,
+    "ref": 275,
+    "refdm": 48.5
+   },
+   "expected": {
+    "refpct": 4.02046783625731,
+    "feddm": 22.112876712328767,
+    "asfed": 44.965753424657535,
+    "dmi": 21.199349315068492,
+    "avg7": 21.68415949068823,
+    "dev": -2.235780343840066,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-02",
+    "group": "Группа 1 (демо)",
+    "heads": 180,
+    "fed": 9410,
+    "dm": 46.3,
+    "ref": 145,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.5409139213602552,
+    "feddm": 24.20461111111111,
+    "asfed": 51.47222222222222,
+    "dmi": 23.831638888888886,
+    "avg7": 23.955182121358703,
+    "dev": -0.5157265423570534,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-02",
+    "group": "Группа 2 (демо)",
+    "heads": 145,
+    "fed": 6810,
+    "dm": 47.6,
+    "ref": 125,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.8355359765051396,
+    "feddm": 22.35558620689655,
+    "asfed": 46.10344827586207,
+    "dmi": 21.945241379310346,
+    "avg7": 21.776988609462176,
+    "dev": 0.7726172468817127,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-03",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9390,
+    "dm": 46.4,
+    "ref": 315,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.3546325878594248,
+    "feddm": 24.340558659217876,
+    "asfed": 50.69832402234637,
+    "dmi": 23.524022346368717,
+    "avg7": 23.77585251242016,
+    "dev": -1.059184590415374,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-03",
+    "group": "Группа 2 (демо)",
+    "heads": 146,
+    "fed": 6930,
+    "dm": 48.2,
+    "ref": 180,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.5974025974025974,
+    "feddm": 22.878493150684932,
+    "asfed": 46.23287671232877,
+    "dmi": 22.284246575342465,
+    "avg7": 21.85694030137908,
+    "dev": 1.955014142287892,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-04",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9140,
+    "dm": 46.8,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 23.896759776536314,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-04",
+    "group": "Группа 2 (демо)",
+    "heads": 150,
+    "fed": 7170,
+    "dm": 47.8,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 22.8484,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-05",
+    "group": "Группа 1 (демо)",
+    "heads": 182,
+    "fed": 9650,
+    "dm": 46.5,
+    "ref": 240,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.4870466321243523,
+    "feddm": 24.65521978021978,
+    "asfed": 51.7032967032967,
+    "dmi": 24.042032967032966,
+    "avg7": 23.814633963209804,
+    "dev": 0.954870875506475,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-05",
+    "group": "Группа 2 (демо)",
+    "heads": 145,
+    "fed": 6880,
+    "dm": 47.9,
+    "ref": 195,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.8343023255813953,
+    "feddm": 22.727724137931034,
+    "asfed": 46.10344827586207,
+    "dmi": 22.08355172413793,
+    "avg7": 21.87475079844842,
+    "dev": 0.9545293915042885,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-06",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9150,
+    "dm": 46.8,
+    "ref": 190,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.0765027322404372,
+    "feddm": 23.92290502793296,
+    "asfed": 50.055865921787706,
+    "dmi": 23.426145251396647,
+    "avg7": 23.789227012355624,
+    "dev": -1.5262444667512698,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-06",
+    "group": "Группа 2 (демо)",
+    "heads": 145,
+    "fed": 7140,
+    "dm": 47.9,
+    "ref": 295,
+    "refdm": 48.8
+   },
+   "expected": {
+    "refpct": 4.131652661064425,
+    "feddm": 23.586620689655174,
+    "asfed": 47.206896551724135,
+    "dmi": 22.593793103448274,
+    "avg7": 21.963260234608722,
+    "dev": 2.8708527882667756,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-07",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9400,
+    "dm": 46.4,
+    "ref": 325,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.4574468085106385,
+    "feddm": 24.366480446927376,
+    "asfed": 50.69832402234637,
+    "dmi": 23.524022346368717,
+    "avg7": 23.634924430444105,
+    "dev": -0.4692296960870923,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-07",
+    "group": "Группа 2 (демо)",
+    "heads": 151,
+    "fed": 7410,
+    "dm": 47.6,
+    "ref": 145,
+    "refdm": 49.5
+   },
+   "expected": {
+    "refpct": 1.9568151147098516,
+    "feddm": 23.35867549668874,
+    "asfed": 48.11258278145695,
+    "dmi": 22.88334437086093,
+    "avg7": 22.164921078028073,
+    "dev": 3.241262580199411,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-08",
+    "group": "Группа 1 (демо)",
+    "heads": 183,
+    "fed": 9350,
+    "dm": 46.5,
+    "ref": 190,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.0320855614973263,
+    "feddm": 23.758196721311474,
+    "asfed": 50.05464480874317,
+    "dmi": 23.27540983606557,
+    "avg7": 23.60387860602025,
+    "dev": -1.3915881175176947,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-08",
+    "group": "Группа 2 (демо)",
+    "heads": 146,
+    "fed": 6880,
+    "dm": 48.1,
+    "ref": 275,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.997093023255814,
+    "feddm": 22.666301369863014,
+    "asfed": 45.23972602739726,
+    "dmi": 21.760308219178082,
+    "avg7": 22.258414228713004,
+    "dev": -2.2378324188628507,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-09",
+    "group": "Группа 1 (демо)",
+    "heads": 185,
+    "fed": 9600,
+    "dm": 47,
+    "ref": 180,
+    "refdm": 47.7
+   },
+   "expected": {
+    "refpct": 1.875,
+    "feddm": 24.38918918918919,
+    "asfed": 50.91891891891892,
+    "dmi": 23.925081081081082,
+    "avg7": 23.61945230471895,
+    "dev": 1.2939706324226252,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-09",
+    "group": "Группа 2 (демо)",
+    "heads": 145,
+    "fed": 6790,
+    "dm": 48.4,
+    "ref": 270,
+    "refdm": 49.1
+   },
+   "expected": {
+    "refpct": 3.9764359351988214,
+    "feddm": 22.664551724137933,
+    "asfed": 44.96551724137931,
+    "dmi": 21.750275862068964,
+    "avg7": 22.225919975839442,
+    "dev": -2.140042411236631,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-10",
+    "group": "Группа 1 (демо)",
+    "heads": 183,
+    "fed": 9410,
+    "dm": 45.6,
+    "ref": 385,
+    "refdm": 46.4
+   },
+   "expected": {
+    "refpct": 4.0913921360255046,
+    "feddm": 23.447868852459017,
+    "asfed": 49.31693989071038,
+    "dmi": 22.471693989071035,
+    "avg7": 23.44406424516934,
+    "dev": -4.1476181174459175,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-10",
+    "group": "Группа 2 (демо)",
+    "heads": 147,
+    "fed": 6860,
+    "dm": 47.6,
+    "ref": 125,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.8221574344023324,
+    "feddm": 22.213333333333335,
+    "asfed": 45.816326530612244,
+    "dmi": 21.80857142857143,
+    "avg7": 22.146640784710936,
+    "dev": -1.5265039941086411,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-11",
+    "group": "Группа 1 (демо)",
+    "heads": 184,
+    "fed": 9640,
+    "dm": 46.8,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 24.51913043478261,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-11",
+    "group": "Группа 2 (демо)",
+    "heads": 145,
+    "fed": 6930,
+    "dm": 48,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 22.940689655172413,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-12",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9280,
+    "dm": 46,
+    "ref": 165,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.7780172413793105,
+    "feddm": 23.84804469273743,
+    "asfed": 50.92178770949721,
+    "dmi": 23.424022346368712,
+    "avg7": 23.341062475058624,
+    "dev": 0.3554245716052451,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-12",
+    "group": "Группа 2 (демо)",
+    "heads": 148,
+    "fed": 7240,
+    "dm": 48.5,
+    "ref": 180,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.4861878453038675,
+    "feddm": 23.725675675675678,
+    "asfed": 47.7027027027027,
+    "dmi": 23.13581081081081,
+    "avg7": 22.322017299156414,
+    "dev": 3.6456987768983984,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-13",
+    "group": "Группа 1 (демо)",
+    "heads": 185,
+    "fed": 10000,
+    "dm": 45.8,
+    "ref": 210,
+    "refdm": 46.6
+   },
+   "expected": {
+    "refpct": 2.1,
+    "feddm": 24.756756756756758,
+    "asfed": 52.91891891891892,
+    "dmi": 24.227783783783785,
+    "avg7": 23.474668897123152,
+    "dev": 3.2082023817295635,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-13",
+    "group": "Группа 2 (демо)",
+    "heads": 146,
+    "fed": 7050,
+    "dm": 47.5,
+    "ref": 220,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.120567375886525,
+    "feddm": 22.936643835616437,
+    "asfed": 46.78082191780822,
+    "dmi": 22.220890410958905,
+    "avg7": 22.259866850408187,
+    "dev": -0.17509736114422747,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-14",
+    "group": "Группа 1 (демо)",
+    "heads": 181,
+    "fed": 9750,
+    "dm": 46.4,
+    "ref": 120,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.2307692307692308,
+    "feddm": 24.994475138121548,
+    "asfed": 53.20441988950276,
+    "dmi": 24.68685082872928,
+    "avg7": 23.668473644183248,
+    "dev": 4.302673674085056,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-14",
+    "group": "Группа 2 (демо)",
+    "heads": 147,
+    "fed": 6940,
+    "dm": 48.1,
+    "ref": 220,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.170028818443804,
+    "feddm": 22.70843537414966,
+    "asfed": 45.714285714285715,
+    "dmi": 21.98857142857143,
+    "avg7": 22.11073802669327,
+    "dev": -0.5525215755998514,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-15",
+    "group": "Группа 1 (демо)",
+    "heads": 183,
+    "fed": 9440,
+    "dm": 46.2,
+    "ref": 180,
+    "refdm": 47.4
+   },
+   "expected": {
+    "refpct": 1.9067796610169492,
+    "feddm": 23.83213114754098,
+    "asfed": 50.60109289617486,
+    "dmi": 23.365901639344262,
+    "avg7": 23.68355561139636,
+    "dev": -1.3412427477707212,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-15",
+    "group": "Группа 2 (демо)",
+    "heads": 146,
+    "fed": 6930,
+    "dm": 48,
+    "ref": 160,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.3088023088023086,
+    "feddm": 22.78356164383562,
+    "asfed": 46.36986301369863,
+    "dmi": 22.257534246575343,
+    "avg7": 22.19360903125948,
+    "dev": 0.28803434009234685,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-16",
+    "group": "Группа 1 (демо)",
+    "heads": 183,
+    "fed": 9490,
+    "dm": 46.6,
+    "ref": 365,
+    "refdm": 47.4
+   },
+   "expected": {
+    "refpct": 3.8461538461538463,
+    "feddm": 24.165792349726775,
+    "asfed": 49.86338797814208,
+    "dmi": 23.220382513661203,
+    "avg7": 23.566105850159712,
+    "dev": -1.4670363389552743,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-16",
+    "group": "Группа 2 (демо)",
+    "heads": 147,
+    "fed": 6860,
+    "dm": 48.3,
+    "ref": 185,
+    "refdm": 49.6
+   },
+   "expected": {
+    "refpct": 2.696793002915452,
+    "feddm": 22.54,
+    "asfed": 45.40816326530612,
+    "dmi": 21.91578231292517,
+    "avg7": 22.221193439735515,
+    "dev": -1.3744136994200074,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-17",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9590,
+    "dm": 46.9,
+    "ref": 155,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.616266944734098,
+    "feddm": 25.12687150837989,
+    "asfed": 52.70949720670391,
+    "dmi": 24.720754189944135,
+    "avg7": 23.940949216971898,
+    "dev": 3.2572015666756826,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-17",
+    "group": "Группа 2 (демо)",
+    "heads": 148,
+    "fed": 7150,
+    "dm": 48,
+    "ref": 135,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.8881118881118881,
+    "feddm": 23.18918918918919,
+    "asfed": 47.398648648648646,
+    "dmi": 22.75135135135135,
+    "avg7": 22.378323426865503,
+    "dev": 1.6669163161616485,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-18",
+    "group": "Группа 1 (демо)",
+    "heads": 183,
+    "fed": 9580,
+    "dm": 46.3,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 24.237923497267758,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-18",
+    "group": "Группа 2 (демо)",
+    "heads": 150,
+    "fed": 7170,
+    "dm": 47.5,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 22.705,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-19",
+    "group": "Группа 1 (демо)",
+    "heads": 185,
+    "fed": 9370,
+    "dm": 47.5,
+    "ref": 155,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.6542155816435433,
+    "feddm": 24.058108108108108,
+    "asfed": 49.810810810810814,
+    "dmi": 23.660135135135135,
+    "avg7": 23.98030134843297,
+    "dev": -1.3351217261444281,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-19",
+    "group": "Группа 2 (демо)",
+    "heads": 150,
+    "fed": 7300,
+    "dm": 48.6,
+    "ref": 245,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.356164383561644,
+    "feddm": 23.652,
+    "asfed": 47.03333333333333,
+    "dmi": 22.8582,
+    "avg7": 22.332054958397034,
+    "dev": 2.3560081800942045,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-20",
+    "group": "Группа 1 (демо)",
+    "heads": 182,
+    "fed": 9430,
+    "dm": 45.8,
+    "ref": 155,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.6436903499469777,
+    "feddm": 23.730439560439557,
+    "asfed": 50.96153846153846,
+    "dmi": 23.340384615384615,
+    "avg7": 23.832401487033106,
+    "dev": -2.0644871727097724,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-20",
+    "group": "Группа 2 (демо)",
+    "heads": 149,
+    "fed": 6830,
+    "dm": 47.7,
+    "ref": 85,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.2445095168374818,
+    "feddm": 21.8651677852349,
+    "asfed": 45.26845637583892,
+    "dmi": 21.593053691275166,
+    "avg7": 22.227415505116408,
+    "dev": -2.8539611980314183,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-21",
+    "group": "Группа 1 (демо)",
+    "heads": 185,
+    "fed": 9840,
+    "dm": 46.1,
+    "ref": 325,
+    "refdm": 46.6
+   },
+   "expected": {
+    "refpct": 3.3028455284552845,
+    "feddm": 24.520216216216216,
+    "asfed": 51.432432432432435,
+    "dmi": 23.70156756756757,
+    "avg7": 23.66818761017282,
+    "dev": 0.14103300998173918,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-21",
+    "group": "Группа 2 (демо)",
+    "heads": 146,
+    "fed": 6690,
+    "dm": 47.2,
+    "ref": 155,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.3168908819133036,
+    "feddm": 21.627945205479453,
+    "asfed": 44.76027397260274,
+    "dmi": 21.126849315068494,
+    "avg7": 22.083795152865918,
+    "dev": -4.333249023428099,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-22",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9130,
+    "dm": 46.1,
+    "ref": 295,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.2311062431544357,
+    "feddm": 23.513575418994414,
+    "asfed": 49.357541899441344,
+    "dmi": 22.75382681564246,
+    "avg7": 23.566175139555853,
+    "dev": -3.4470944864950392,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-22",
+    "group": "Группа 2 (демо)",
+    "heads": 145,
+    "fed": 6830,
+    "dm": 48,
+    "ref": 275,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 4.026354319180088,
+    "feddm": 22.609655172413795,
+    "asfed": 45.206896551724135,
+    "dmi": 21.699310344827587,
+    "avg7": 21.99075783590796,
+    "dev": -1.325318087057814,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-23",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9270,
+    "dm": 46.4,
+    "ref": 315,
+    "refdm": 47
+   },
+   "expected": {
+    "refpct": 3.3980582524271843,
+    "feddm": 24.02949720670391,
+    "asfed": 50.02793296089386,
+    "dmi": 23.202402234636867,
+    "avg7": 23.563178426385125,
+    "dev": -1.531101556928649,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-23",
+    "group": "Группа 2 (демо)",
+    "heads": 147,
+    "fed": 7010,
+    "dm": 48.7,
+    "ref": 135,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.925820256776034,
+    "feddm": 23.22360544217687,
+    "asfed": 46.7687074829932,
+    "dmi": 22.776360544217688,
+    "avg7": 22.13418754112338,
+    "dev": 2.901272079226791,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-24",
+    "group": "Группа 1 (демо)",
+    "heads": 182,
+    "fed": 9290,
+    "dm": 46.5,
+    "ref": 245,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.63724434876211,
+    "feddm": 23.735439560439563,
+    "asfed": 49.6978021978022,
+    "dmi": 23.109478021978024,
+    "avg7": 23.294632398390778,
+    "dev": -0.7948370819774953,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-24",
+    "group": "Группа 2 (демо)",
+    "heads": 151,
+    "fed": 7380,
+    "dm": 48.2,
+    "ref": 130,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.7615176151761516,
+    "feddm": 23.557350993377483,
+    "asfed": 48.01324503311258,
+    "dmi": 23.142384105960264,
+    "avg7": 22.199359666891535,
+    "dev": 4.247980361682102,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-25",
+    "group": "Группа 1 (демо)",
+    "heads": 181,
+    "fed": 9400,
+    "dm": 47.2,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 24.512707182320444,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-25",
+    "group": "Группа 2 (демо)",
+    "heads": 147,
+    "fed": 6930,
+    "dm": 47.9,
+    "ref": null,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": null,
+    "feddm": 22.58142857142857,
+    "asfed": null,
+    "dmi": null,
+    "avg7": null,
+    "dev": null,
+    "verdict": null,
+    "check": "Нет остатков — потребление не считается"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-26",
+    "group": "Группа 1 (демо)",
+    "heads": 182,
+    "fed": 9600,
+    "dm": 46.6,
+    "ref": 310,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.229166666666667,
+    "feddm": 24.58021978021978,
+    "asfed": 51.043956043956044,
+    "dmi": 23.786483516483518,
+    "avg7": 23.315690461948844,
+    "dev": 2.019211291653611,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-26",
+    "group": "Группа 2 (демо)",
+    "heads": 150,
+    "fed": 6890,
+    "dm": 48,
+    "ref": 140,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.0319303338171264,
+    "feddm": 22.048,
+    "asfed": 45,
+    "dmi": 21.6,
+    "avg7": 21.98965966689153,
+    "dev": -1.7720131770762038,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-27",
+    "group": "Группа 1 (демо)",
+    "heads": 185,
+    "fed": 9910,
+    "dm": 47.1,
+    "ref": 180,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.8163471241170535,
+    "feddm": 25.23032432432432,
+    "asfed": 52.5945945945946,
+    "dmi": 24.772054054054053,
+    "avg7": 23.554302035060413,
+    "dev": 5.169977090304023,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-27",
+    "group": "Группа 2 (демо)",
+    "heads": 148,
+    "fed": 7190,
+    "dm": 48,
+    "ref": 265,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.68567454798331,
+    "feddm": 23.318918918918918,
+    "asfed": 46.79054054054054,
+    "dmi": 22.45945945945946,
+    "avg7": 22.134060628255583,
+    "dev": 1.4701271342344002,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-28",
+    "group": "Группа 1 (демо)",
+    "heads": 182,
+    "fed": 9640,
+    "dm": 46.5,
+    "ref": 380,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.941908713692946,
+    "feddm": 24.629670329670333,
+    "asfed": 50.879120879120876,
+    "dmi": 23.658791208791207,
+    "avg7": 23.547172641931024,
+    "dev": 0.4740211003567474,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-28",
+    "group": "Группа 2 (демо)",
+    "heads": 145,
+    "fed": 6820,
+    "dm": 47.9,
+    "ref": 190,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.785923753665689,
+    "feddm": 22.529517241379313,
+    "asfed": 45.724137931034484,
+    "dmi": 21.901862068965517,
+    "avg7": 22.26322942057175,
+    "dev": -1.623157830248656,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-29",
+    "group": "Группа 1 (демо)",
+    "heads": 180,
+    "fed": 9160,
+    "dm": 46.2,
+    "ref": 185,
+    "refdm": 47.2
+   },
+   "expected": {
+    "refpct": 2.019650655021834,
+    "feddm": 23.510666666666665,
+    "asfed": 49.861111111111114,
+    "dmi": 23.025555555555556,
+    "avg7": 23.59246076524987,
+    "dev": -2.4029083499815695,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-29",
+    "group": "Группа 2 (демо)",
+    "heads": 148,
+    "fed": 7170,
+    "dm": 47.7,
+    "ref": 90,
+    "refdm": 48.9
+   },
+   "expected": {
+    "refpct": 1.2552301255230125,
+    "feddm": 23.108716216216216,
+    "asfed": 47.83783783783784,
+    "dmi": 22.81135135135135,
+    "avg7": 22.44856958832571,
+    "dev": 1.6160573688147384,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-30",
+    "group": "Группа 1 (демо)",
+    "heads": 182,
+    "fed": 9220,
+    "dm": 46.9,
+    "ref": 225,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 2.4403470715835143,
+    "feddm": 23.759230769230772,
+    "asfed": 49.42307692307692,
+    "dmi": 23.179423076923076,
+    "avg7": 23.588630905630904,
+    "dev": -1.7347671865523329,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-30",
+    "group": "Группа 2 (демо)",
+    "heads": 145,
+    "fed": 6890,
+    "dm": 48,
+    "ref": 240,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 3.483309143686502,
+    "feddm": 22.808275862068964,
+    "asfed": 45.86206896551724,
+    "dmi": 22.013793103448275,
+    "avg7": 22.321475014864145,
+    "dev": -1.3784120951280343,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-31",
+    "group": "Группа 1 (демо)",
+    "heads": 179,
+    "fed": 9420,
+    "dm": 46.4,
+    "ref": 115,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 1.2208067940552019,
+    "feddm": 24.41832402234637,
+    "asfed": 51.98324022346369,
+    "dmi": 24.120223463687154,
+    "avg7": 23.75708847924909,
+    "dev": 1.5285331986503614,
+    "verdict": "В норме",
+    "check": "ОК"
+   }
+  },
+  {
+   "row": {
+    "date": "2026-10-31",
+    "group": "Группа 2 (демо)",
+    "heads": 147,
+    "fed": 6880,
+    "dm": 48.3,
+    "ref": 290,
+    "refdm": null
+   },
+   "expected": {
+    "refpct": 4.215116279069767,
+    "feddm": 22.605714285714285,
+    "asfed": 44.82993197278912,
+    "dmi": 21.65285714285714,
+    "avg7": 22.073220521013624,
+    "dev": -1.904404378854907,
+    "verdict": "Много остатков",
+    "check": "ОК"
+   }
+  }
+ ]
+}

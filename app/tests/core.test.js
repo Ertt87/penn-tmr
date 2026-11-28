@@ -1,0 +1,219 @@
+// Сверка расчётного ядра с Excel.  Запуск:  node --test tests/
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const T = require('../static/core.js');
+
+const st = T.defaults();
+const near = (a, b, msg, eps = 1e-9) => {
+  if (b === null || b === undefined) { assert.ok(a === null || a === undefined, `${msg}: ожидалось пусто, получено ${a}`); return; }
+  assert.ok(Math.abs(a - b) < eps, `${msg}: ${a} вместо ${b}`);
+};
+
+test('проба из старой таблицы Penn State', () => {
+  const c = T.sampleCalc([26, 212, 67, 178]);
+  near(c.total, 483, 'сумма');
+  [5.383022774327122, 43.89233954451346, 13.871635610766045, 36.85300207039337].forEach((v, i) => near(c.p[i], v, 'сито ' + i));
+  near(T.dgm(c.p, st.p.d), 5.939221660888481, 'средний размер');
+  near(T.sgm(c.p, st.p.d), 2.462764180800437, 'Sgm');
+});
+
+test('таблица 1 Oelberg & Stone (2014): CV по 10 пробам', () => {
+  const rows = [[4.5, 56.2, 39.2], [5.6, 55.8, 38.6], [5.6, 55.5, 38.9], [6.8, 55.2, 38.0], [3.4, 57.1, 39.5],
+    [3.8, 56.6, 39.6], [5.0, 55.5, 39.5], [4.2, 55.4, 40.4], [2.6, 55.9, 41.5], [3.9, 54.5, 41.5]];
+  const s = { kind: 'TMR', samples: rows.map((r, i) => ({ type: 'fresh', point: i + 1, w: [r[0] * 5, r[1] * 5, 75, r[2] * 5 - 75] })) };
+  const c = T.sessionCalc(s, st);
+  assert.strictEqual(c.n, 10);
+  near(c.cv8, 1.32, 'CV 8 мм', 0.02);       // в статье 1,32
+  near(c.cvBot, 2.90, 'CV низ', 0.04);      // в статье 2,90
+  assert.strictEqual(c.unif, 'Допустимо');
+});
+
+test('некорректные пробы не считаются', () => {
+  assert.strictEqual(T.sampleCalc([1, 2, 3]), null);
+  assert.strictEqual(T.sampleCalc([0, 0, 0, 0]), null);
+  assert.strictEqual(T.sampleCalc([10, null, 5, 5]), null);
+  const c = T.sessionCalc({ kind: 'TMR', samples: [{ type: 'fresh', w: [10, null, 5, 5] }] }, st);
+  assert.strictEqual(c.n, 0);
+});
+
+test('нормы Miner: пустая граница поддона не проверяется', () => {
+  const s2 = T.defaults(); s2.activeNorm = 'TMR — Miner Institute';
+  const c = T.sessionCalc({ kind: 'TMR', samples: [{ type: 'fresh', point: 1, w: [26, 212, 67, 178] }] }, s2);
+  assert.strictEqual(c.struct, '19 мм ↑ 8 мм ↓');
+});
+
+test('индекс сортировки', () => {
+  const s = { kind: 'TMR', samples: [
+    { type: 'fresh', point: 1, w: [25, 220, 65, 190] },
+    { type: 'ref', hours: 24, refpct: 3, w: [60, 190, 55, 150] }] };
+  const c = T.sessionCalc(s, st);
+  const po = c.mean[0], pr = c.refRows[0].p[0];
+  near(c.refRows[0].index[0], 100 * (po - 0.03 * pr) / (0.97 * po), 'индекс 19 мм');
+  assert.ok(c.sort.startsWith('Сортировка: 19 мм +'));
+});
+
+const fx = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixture.json'), 'utf8'));
+
+test(`замесы демо-книги совпадают с Excel (${fx.sessions.length} шт.)`, () => {
+  for (const { session, expected: e } of fx.sessions) {
+    const c = T.sessionCalc(session, st), tag = `${session.date} ${session.group}`;
+    assert.strictEqual(c.n, e.n, tag + ' n');
+    e.mean.forEach((v, i) => near(c.mean[i], v, `${tag} среднее ${i}`));
+    near(c.pef, e.pef, tag + ' pef'); near(c.pendf, e.pendf, tag + ' peNDF'); near(c.dgm, e.dgm, tag + ' dgm');
+    near(c.cv19, e.cv19, tag + ' CV19', 1e-8); near(c.cv8, e.cv8, tag + ' CV8', 1e-8); near(c.cvBot, e.cvBot, tag + ' CVниз', 1e-8);
+    assert.strictEqual(c.struct, e.struct, tag + ' структура');
+    assert.strictEqual(c.unif, e.unif, tag + ' однородность');
+    assert.strictEqual(c.nref, e.nref, tag + ' остатков');
+    if (e.nref) {
+      e.refMean.forEach((v, i) => near(c.refMean[i], v, `${tag} остатки ${i}`));
+      e.delta.forEach((v, i) => near(c.delta[i], v, `${tag} разница ${i}`));
+      assert.strictEqual(c.sort.split(':')[0], e.sort.split(':')[0], tag + ' сортировка');
+    }
+  }
+});
+
+test(`потребление демо-книги совпадает с Excel (${fx.intake.length} строк)`, () => {
+  const all = T.intakeAll(fx.intake.map(x => x.row), st);
+  all.forEach((c, i) => {
+    const e = fx.intake[i].expected, tag = `${c.row.date} ${c.row.group}`;
+    near(c.feddm, e.feddm, tag + ' роздано СВ');
+    near(c.refpct, e.refpct, tag + ' остаток %'); near(c.asfed, e.asfed, tag + ' съедено'); near(c.dmi, e.dmi, tag + ' СВ на голову');
+    near(c.avg7, e.avg7, tag + ' среднее 7 дн.'); near(c.dev, e.dev, tag + ' отклонение');
+    assert.strictEqual(c.verdict || null, e.verdict, tag + ' оценка остатков');
+    assert.strictEqual(c.check, e.check, tag + ' проверка');
+  });
+});
+
+// ------------------------------------------------------------ промывка навоза и выводы по группе
+test('промывка навоза: доли, оценка, проверка ввода', () => {
+  const c = T.manureCalc({ date: '2026-11-20', group: 'Г1', w: [30, 50, 120], starch: 4.2, marks: { grainWhole: true, mucin: true } }, st);
+  near(c.total, 200, 'сумма'); [15, 25, 60].forEach((v, i) => near(c.p[i], v, 'сито ' + i));
+  assert.deepStrictEqual(c.fl, [1, 1, 0]);
+  assert.strictEqual(c.verdict, 'верхнее ↑ среднее ↑');
+  assert.strictEqual(c.starchHigh, true);
+  assert.deepStrictEqual(c.marks, ['целое зерно', 'слизь']);
+  const ok = T.manureCalc({ date: '2026-11-20', group: 'Г1', w: [12, 30, 158] }, st);
+  assert.strictEqual(ok.verdict, 'В норме'); assert.strictEqual(ok.starchHigh, false);
+  assert.strictEqual(T.manureCalc({ date: '2026-11-20', group: 'Г1', w: [10, 20, 100] }, st).fl[2], 0);
+  assert.strictEqual(T.manureCalc({ date: '2026-11-20', group: 'Г1', w: [50, 50, 70] }, st).verdict, 'верхнее ↑ среднее ↑ нижнее ↓');
+  assert.strictEqual(T.manureCalc({ group: 'Г1', w: [1, 2, 3] }, st).check, 'Нет даты');
+  assert.strictEqual(T.manureCalc({ date: '2026-11-20', group: 'Г1', w: [1, null, 3] }, st).valid, false);
+  assert.strictEqual(T.manureCalc({ date: '2026-11-20', group: 'Г1', w: [0, 0, 0] }, st).valid, false);
+});
+
+// помощники для сценариев
+const feed = (date, opt = {}) => {
+  const { top = 5, mid = 44, low = 14, n = 10, spread = 0, ndf = 30, refs = null } = opt;
+  const samples = [];
+  for (let i = 0; i < n; i++) { const m = mid + (i % 2 ? spread : -spread); samples.push({ type: 'fresh', point: i + 1, w: [top * 5, m * 5, low * 5, (100 - top - m - low) * 5] }); }
+  if (refs) samples.push({ type: 'ref', hours: 24, refpct: 3, w: refs });
+  return { date, group: 'Г1', kind: 'TMR', ndf, samples };
+};
+const titles = r => r.items.map(x => x.title);
+
+test('выводы: промывок нет / не с чем сопоставить', () => {
+  let r = T.groupInsights('Г1', { sessions: [feed('2026-11-19')], intakes: [], manures: [] }, st);
+  assert.deepStrictEqual(titles(r), ['Промывок навоза по группе ещё нет']);
+  r = T.groupInsights('Г1', { sessions: [feed('2026-11-10')], intakes: [], manures: [{ date: '2026-11-20', group: 'Г1', w: [10, 30, 160] }] }, st);
+  assert.deepStrictEqual(titles(r), ['Промывку не с чем сопоставить']);
+  assert.strictEqual(r.feedForManure, null);
+});
+
+test('выводы: всё согласовано', () => {
+  const r = T.groupInsights('Г1', { sessions: [feed('2026-11-19')], intakes: [], manures: [{ date: '2026-11-20', group: 'Г1', w: [10, 30, 160] }] }, st);
+  assert.deepStrictEqual(titles(r), ['Корм и навоз согласованы']);
+  assert.strictEqual(r.items[0].level, 'good');
+  assert.strictEqual(r.feedForManure.s.date, '2026-11-19');
+  const r2 = T.groupInsights('Г1', {
+    sessions: [feed('2026-11-19')],
+    intakes: [{ date: '2026-11-19', group: 'Г1', heads: 100, fed: 5000, dm: 46, ref: 100 }],
+    manures: [{ date: '2026-11-20', group: 'Г1', w: [10, 30, 160] }]
+  }, st);
+  assert.deepStrictEqual(titles(r2), ['Корм, потребление и навоз согласованы']);
+});
+
+test('выводы: приоритет вчерашнего просева, нижнее сито и противоречия с кормом', () => {
+  const prevFeed = feed('2026-11-19', { top: 5 });
+  const sameFeed = feed('2026-11-20', { top: 10 });
+  const rPrev = T.groupInsights('Г1', {
+    sessions: [prevFeed, sameFeed],
+    intakes: [],
+    manures: [{ date: '2026-11-20', group: 'Г1', w: [10, 30, 160] }]
+  }, st);
+  assert.strictEqual(rPrev.feedForManure.s.date, '2026-11-19');
+
+  const stCustom = T.defaults();
+  stCustom.m.topMax = 20;
+  stCustom.m.midMax = 30;
+  stCustom.m.botMin = 60;
+  const rBot = T.groupInsights('Г1', {
+    sessions: [feed('2026-11-19')],
+    intakes: [],
+    manures: [{ date: '2026-11-20', group: 'Г1', w: [15, 30, 55] }]
+  }, stCustom);
+  assert.ok(titles(rBot).includes('Мало остатка на нижнем сите'), titles(rBot));
+  assert.ok(!titles(rBot).some(t => /согласованы/.test(t)));
+
+  const rStruct = T.groupInsights('Г1', {
+    sessions: [feed('2026-11-19', { top: 12 })],
+    intakes: [],
+    manures: [{ date: '2026-11-20', group: 'Г1', w: [10, 30, 160] }]
+  }, st);
+  assert.deepStrictEqual(titles(rStruct), ['Структура корма вне нормы']);
+
+  const rSort = T.groupInsights('Г1', {
+    sessions: [feed('2026-11-19', { refs: [70, 190, 55, 150] })],
+    intakes: [],
+    manures: [{ date: '2026-11-20', group: 'Г1', w: [10, 30, 160] }]
+  }, st);
+  assert.deepStrictEqual(titles(rSort), ['Коровы сортируют корм']);
+});
+
+test('валидация потребления и промывки навоза', () => {
+  assert.strictEqual(T.intakeCalc({ date: '2026-11-20', group: 'Г1', heads: 100, fed: 5000, dm: 0, ref: 100 }, st).valid, false);
+  assert.strictEqual(T.intakeCalc({ date: '2026-11-20', group: 'Г1', heads: 100, fed: 5000, dm: 120, ref: 100 }, st).valid, false);
+  assert.strictEqual(T.intakeCalc({ date: '2026-11-20', group: 'Г1', heads: 100, fed: 5000, dm: 46, ref: -5 }, st).valid, false);
+  assert.strictEqual(T.intakeCalc({ date: '2026-11-20', group: 'Г1', heads: 100, fed: 5000, dm: 46, ref: 100, refdm: 105 }, st).valid, false);
+  assert.strictEqual(T.manureCalc({ date: '2026-11-20', group: 'Г1', w: [10, 30, 160], starch: -1 }, st).valid, false);
+  assert.strictEqual(T.manureCalc({ date: '2026-11-20', group: 'Г1', w: [10, 30, 160], cows: 0 }, st).valid, false);
+});
+
+test('выводы: сортировка + крупный остаток', () => {
+  const r = T.groupInsights('Г1', { sessions: [feed('2026-11-19', { refs: [70, 190, 55, 150] })], intakes: [], manures: [{ date: '2026-11-20', group: 'Г1', w: [40, 40, 120] }] }, st);
+  assert.strictEqual(titles(r)[0], 'Длинное остаётся на столе и выходит в навозе');
+  assert.ok(/в остатках 19 мм \+/.test(r.items[0].basis) && /20 %/.test(r.items[0].basis), r.items[0].basis);
+});
+
+test('выводы: мелкий корм + крупный остаток', () => {
+  const r = T.groupInsights('Г1', { sessions: [feed('2026-11-19', { top: 2, mid: 34, low: 14 })], intakes: [], manures: [{ date: '2026-11-20', group: 'Г1', w: [40, 40, 120] }] }, st);
+  assert.strictEqual(titles(r)[0], 'Корму не хватает структуры');
+});
+
+test('выводы: структура в норме, а остаток крупный', () => {
+  const r = T.groupInsights('Г1', { sessions: [feed('2026-11-19', { ndf: 32 })], intakes: [], manures: [{ date: '2026-11-20', group: 'Г1', w: [40, 30, 130] }] }, st);
+  assert.strictEqual(titles(r)[0], 'Причина не в резке');
+});
+
+test('выводы: неоднородный замес, зерно и крахмал, слизь, падение потребления', () => {
+  const intakes = [];
+  for (let d = 12; d <= 19; d++) intakes.push({ date: '2026-11-' + d, group: 'Г1', heads: 100, fed: 5200, dm: 46, ref: 100 });
+  intakes.push({ date: '2026-11-20', group: 'Г1', heads: 100, fed: 4600, dm: 46, ref: 100 });
+  const r = T.groupInsights('Г1', { sessions: [feed('2026-11-19', { spread: 4 })], intakes,
+    manures: [{ date: '2026-11-20', group: 'Г1', w: [15, 35, 150], starch: 5, marks: { grainCracked: true, mucin: true } }] }, st);
+  assert.deepStrictEqual(titles(r), ['Сначала смешивание', 'Крахмал уходит в навоз', 'Слизь в навозе', 'Потребление упало']);
+  assert.strictEqual(r.items[1].level, 'bad');
+  assert.ok(r.intakeForManure.dev < -5);
+});
+
+test('выводы: было → стало и чужие группы не мешают', () => {
+  const r = T.groupInsights('Г1', {
+    sessions: [feed('2026-11-09', { top: 2, mid: 34 }), feed('2026-11-19'), Object.assign(feed('2026-11-19', { top: 12 }), { group: 'Г2' })],
+    intakes: [], manures: [{ date: '2026-11-10', group: 'Г1', w: [40, 40, 120] }, { date: '2026-11-20', group: 'Г1', w: [12, 30, 158] }, { date: '2026-11-20', group: 'Г2', w: [80, 60, 60] }] }, st);
+  assert.strictEqual(r.compare.prev.date, '2026-11-10'); assert.strictEqual(r.compare.last.date, '2026-11-20');
+  near(r.compare.prev.p[0], 20, 'было верхнее'); near(r.compare.last.p[0], 6, 'стало верхнее');
+  assert.ok(r.compare.prev.feed.pef < r.compare.last.feed.pef);
+  assert.deepStrictEqual(titles(r), ['Корм и навоз согласованы']);
+  assert.strictEqual(r.chain.manure.row.date, '2026-11-20');
+});

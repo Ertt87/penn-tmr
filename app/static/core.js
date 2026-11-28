@@ -246,8 +246,8 @@
       fmt(c.mean[2], 1) + ' % · поддон ' + fmt(c.mean[3], 1) + ' %');
     L.push('Оценка: ' + c.struct + (c.kind === 'TMR' ? ' (нормы: ' + st.activeNorm + ')' : ''));
     if (c.kind === 'TMR') {
-      if (c.n >= 2 && c.cv8 !== null) L.push('Однородность: ' + c.unif + ' — CV 8 мм ' + fmt(c.cv8, 2) + ' %, CV 4 мм + поддон ' +
-        fmt(c.cvBot, 2) + ' % (цель ≤ ' + fmt(P.cvTarget, 1) + ' %)');
+      if (c.n >= 2 && c.cv8 !== null) L.push('Однородность: ' + c.unif + ' — CV 8 мм ' + fix(c.cv8, 2) + ' %, CV 4 мм + поддон ' +
+        fix(c.cvBot, 2) + ' % (цель ≤ ' + fmt(P.cvTarget, 1) + ' %)');
       else L.push('Однородность: мало проб (n=' + c.n + '), нужно ' + P.nRec);
     }
     if (c.sort) L.push(c.sort + ' (порог ' + fmt(P.sortThr, 1) + ' п.п.)');

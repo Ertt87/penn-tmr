@@ -342,10 +342,13 @@
     if (T.isNum(c.drift) && Math.abs(c.drift) >= 3 && c.n >= st.p.nMin) {
       h.drift = 'Доля мелкой фракции ' + (c.drift > 0 ? 'растёт' : 'падает') + ' от начала раздачи к концу на ' + T.fmt(Math.abs(c.drift), 1) + '\u00A0п.п. — так бывает при перекосе миксера или загрузке не по центру.';
     }
-    var f = c.fl || [];
-    if (f[0] > 0) h.struct = 'Длинных частиц больше нормы — их легче отсортировать. Проверьте измельчение сена и соломы.';
-    else if (f[1] < 0 || f[3] > 0) h.struct = 'Корм мельче нормы — меньше структурной клетчатки. Проверьте длину резки и не слишком ли долго идёт смешивание.';
-    else if (f[0] < 0) h.struct = 'Длинных частиц меньше нормы — возможен недостаток структурной клетчатки.';
+    var f = c.fl || [], structParts = [];
+    if (f[0] > 0) structParts.push('Длинных частиц больше нормы — их легче отсортировать. Проверьте измельчение сена и соломы.');
+    if (f[1] < 0 || f[3] > 0) structParts.push('Корм мельче нормы — меньше структурной клетчатки. Проверьте длину резки и не слишком ли долго идёт смешивание.');
+    else if (f[0] < 0) structParts.push('Длинных частиц меньше нормы — возможен недостаток структурной клетчатки.');
+    if (f[2] > 0) structParts.push('На сите 4 мм больше нормы — проверьте, нет ли избытка дроблёного зерна, гранул или коротко нарезанного силоса (зерно на сите 4 мм завышает оценку > 4 мм).');
+    else if (f[2] < 0) structParts.push('На сите 4 мм меньше нормы — проверьте распределение средних фракций корма.');
+    if (structParts.length) h.struct = structParts.join(' ');
     if (c.sort && c.delta) {
       h.sort = c.delta[0] > st.p.sortThr
         ? 'В остатках больше длинных частиц, чем в свежем корме: коровы их оставляют. Помогают более мелкая резка грубых кормов, добавление воды или патоки, более частое подталкивание.'
@@ -1065,6 +1068,32 @@
       '<div class="card"><h2>Данные</h2><div class="actions"><button class="btn btn-primary" type="button" id="xlsx">Скачать книгу Excel</button><button class="btn" type="button" id="backup">Резервная копия (файл)</button><label class="btn">Восстановить из копии<input type="file" id="restore" accept="application/json,.json" hidden></label></div>' +
       '<p class="small muted" style="margin:10px 0 0">Книга Excel собирается из всей истории и открывается как «Журнал просевов TMR» со всеми листами; сборка занимает до полуминуты. Копия базы на компьютере фермы делается сама раз в сутки.</p>' +
       '<details class="more" id="trash-box"><summary>Корзина (удалённые записи)</summary><div id="trash-body" class="small muted" style="margin-top:8px">Раскройте, чтобы посмотреть удалённые записи.</div></details></div>' +
+      '<div class="card"><h2>Доступ с телефона</h2>' +
+      (function () {
+        var info = S.state.info || {}, addrs = info.addrs || [], port = info.port;
+        var out = '';
+        if (addrs.length) {
+          out += '<p style="margin:0 0 8px">Откройте на телефоне в той же сети Wi-Fi:</p><ul style="margin:0 0 10px;padding-left:20px">';
+          addrs.forEach(function (a) {
+            out += '<li style="margin:6px 0"><a href="' + esc(a.url) + '" target="_blank" rel="noopener">' + esc(a.url) + '</a>' +
+              (a.name ? ' <span class="muted small">(' + esc(a.name) + ')</span>' : '') +
+              ' <button class="btn btn-sm" type="button" data-copy-url="' + esc(a.url) + '" style="margin-left:6px">Скопировать</button></li>';
+          });
+          out += '</ul>';
+        } else if (port) {
+          out += '<p class="muted" style="margin:0 0 10px">Локальный IP не определён — используйте адрес этого компьютера и порт <b>' + esc(String(port)) + '</b> (<code>http://&lt;IP-компьютера&gt;:' + esc(String(port)) + '</code>).</p>';
+        } else {
+          out += '<p class="muted" style="margin:0 0 10px">Нет данных о сети (сервер не запущен или страница открыта без связи).</p>';
+        }
+        if (info.vpn) {
+          out += '<p style="margin:0 0 10px"><span class="tag warn">Включён VPN</span> Он может не пускать телефон — если страница с телефона не открывается, отключите VPN или разрешите локальную сеть.</p>';
+        }
+        out += '<div class="actions"><button class="btn" type="button" id="refresh-net">Обновить адреса</button></div>';
+        out += '<p class="small muted" style="margin:10px 0 0">' +
+          (port ? 'Если телефон не подключается, откройте входящий порт ' + esc(String(port)) + ' в брандмауэре Windows (см. ПРОЧТИ.md). ' : '') +
+          'На ПК приложение работает в фоновом режиме — иконка «Просевы TMR» возле часов (правый клик → Выход).</p>';
+        return out;
+      })() + '</div>' +
       '<div class="card"><h2>Чат фермы в Telegram</h2><p style="margin:0">' + (S.state.info.telegram ? '<span class="tag good">Бот настроен</span> — в отчёте есть кнопка «Отправить в чат фермы».' :
         '<span class="tag warn">Бот не настроен</span></p><ol class="steps" style="margin-top:10px"><li>В Telegram напишите @BotFather, создайте бота и получите его ключ.</li><li>Добавьте бота в чат фермы.</li><li>На компьютере с базой откройте файл <b>config.json</b> (образец — config.example.json), впишите ключ и номер чата.</li><li>Перезапустите приложение.</li></ol><p class="small muted" style="margin:0">Без бота работает кнопка «Поделиться в Telegram»: вы сами выбираете чат.') + '</p></div>' +
       '<p class="small muted">Версия приложения ' + esc(S.state.info.version || '—') + ' · записей в памяти устройства: ' + Object.keys(S.state.recs).length + '</p>';
@@ -1205,6 +1234,39 @@
     $('#trash-box').addEventListener('toggle', function () {
       if ($('#trash-box').open && !trashLoaded) { trashLoaded = true; loadTrash(); }
     });
+    $$('[data-copy-url]', vEl).forEach(function (btn) {
+      btn.onclick = function () {
+        var url = btn.dataset.copyUrl;
+        var fallback = function () {
+          var ta = document.createElement('textarea');
+          ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.select();
+          try { document.execCommand('copy'); S.toast('Адрес скопирован'); } catch (e) { S.toast('Не удалось скопировать'); }
+          document.body.removeChild(ta);
+        };
+        if (navigator.clipboard && root.isSecureContext) {
+          navigator.clipboard.writeText(url).then(function () { S.toast('Адрес скопирован'); }, fallback);
+        } else {
+          fallback();
+        }
+      };
+    });
+    if ($('#refresh-net')) {
+      $('#refresh-net').onclick = function () {
+        var btn = $('#refresh-net');
+        btn.disabled = true;
+        btn.textContent = 'Обновляю…';
+        S.api('/api/info?refresh=1').then(function (info) {
+          S.state.info = info;
+          S.toast('Адреса обновлены');
+          viewSettings();
+        }).catch(function (e) {
+          btn.disabled = false;
+          btn.textContent = 'Обновить адреса';
+          S.toast(e.message);
+        });
+      };
+    }
   }
 
   // ------------------------------------------------------------ справка

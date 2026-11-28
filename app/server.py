@@ -14,6 +14,7 @@
 Настройки — в config.json рядом (образец: config.example.json).
 """
 import base64
+import ctypes
 import datetime
 import json
 import mimetypes
@@ -24,18 +25,26 @@ import sqlite3
 import sys
 import tempfile
 import threading
+import traceback
 import urllib.parse
 import urllib.request
 import uuid
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '1.2'
-ROOT = os.path.dirname(os.path.abspath(__file__))
-STATIC = os.path.join(ROOT, 'static')
+VERSION = '1.3'
+FROZEN = bool(getattr(sys, 'frozen', False))
+ROOT = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
+BUNDLE = os.path.normpath(getattr(sys, '_MEIPASS', ROOT)) if FROZEN else ROOT
+STATIC = os.path.normpath(os.path.join(BUNDLE, 'static'))
 DATA = os.environ.get('TMR_DATA_DIR') or os.path.join(ROOT, 'data')
 DB_PATH = os.path.join(DATA, 'tmr.sqlite')
 MAX_BODY = 8 * 1024 * 1024
 LOCK = threading.Lock()
+CONFIG_ERROR = None
+NO_CONSOLE = False
+LOG_PATH = None
+NET_INFO = {'port': None, 'addrs': [], 'vpn': False}
 
 
 class HttpError(Exception):
@@ -43,19 +52,27 @@ class HttpError(Exception):
         super().__init__(message)
         self.status = status
 
-for extra in (os.path.join(ROOT, 'vendor'), ROOT, os.path.dirname(ROOT)):
+for extra in (os.path.join(BUNDLE, 'vendor'), BUNDLE, ROOT, os.path.dirname(ROOT)):
     if extra not in sys.path:
         sys.path.append(extra)
 
 
 def load_config():
+    global CONFIG_ERROR
+    CONFIG_ERROR = None
     cfg = {'port': 8090, 'telegram': {}}
     path = os.path.join(ROOT, 'config.json')
     if os.path.exists(path):
-        with open(path, encoding='utf-8') as f:
-            user = json.load(f)
-        cfg.update({k: v for k, v in user.items() if k != 'telegram'})
-        cfg['telegram'].update(user.get('telegram') or {})
+        try:
+            with open(path, encoding='utf-8-sig') as f:
+                user = json.load(f)
+            if not isinstance(user, dict):
+                raise ValueError('корень config.json должен быть объектом {...}')
+            cfg.update({k: v for k, v in user.items() if k != 'telegram'})
+            if isinstance(user.get('telegram'), dict):
+                cfg['telegram'].update(user['telegram'])
+        except (OSError, ValueError) as e:
+            CONFIG_ERROR = str(e)
     return cfg
 
 
@@ -327,7 +344,12 @@ def import_book(path, force=False):
     import build_journal as bj
     if all_records('session') and not force:
         sys.exit('В базе уже есть замесы. Чтобы всё равно загрузить книгу, добавьте --force.')
-    src = bj.read_source(path)
+    try:
+        src = bj.read_source(path)
+    except ModuleNotFoundError as e:
+        if 'openpyxl' in str(e):
+            sys.exit('Для импорта из Excel нужен модуль openpyxl.')
+        raise
     now = datetime.datetime.now().isoformat(timespec='seconds')
     sessions, order = {}, []
     for r in sorted(src['journal']):
@@ -402,7 +424,13 @@ def import_book(path, force=False):
 # ---------------------------------------------------------------- Telegram
 def telegram_ready():
     t = CONFIG.get('telegram') or {}
-    return bool(t.get('token') and t.get('chat_id'))
+    token = str(t.get('token') or '').strip()
+    chat_id = str(t.get('chat_id') or '').strip()
+    if not token or not chat_id:
+        return False
+    if token.startswith('СЮДА_') or chat_id.startswith('СЮДА_'):
+        return False
+    return True
 
 
 def telegram_send(text, png):
@@ -442,6 +470,12 @@ class Server(ThreadingHTTPServer):
     # В Windows разрешение повторного использования адреса позволило бы запустить второй сервер
     # на уже занятом порту — тогда запросы уходили бы то в одну базу, то в другую.
     allow_reuse_address = False
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        super().handle_error(request, client_address)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -488,9 +522,23 @@ class Handler(BaseHTTPRequestHandler):
                     raise HttpError('Некорректный параметр since', 400)
                 return self.send_json(sync_since(since))
             if url.path == '/api/info':
+                qs = urllib.parse.parse_qs(url.query)
+                if qs.get('refresh', ['0'])[0] == '1':
+                    addrs, vpn = phone_addresses()
+                    NET_INFO['addrs'] = addrs
+                    NET_INFO['vpn'] = vpn
                 with db() as con:
                     did = db_id(con)
-                return self.send_json({'version': VERSION, 'telegram': telegram_ready(), 'dbId': did})
+                port = NET_INFO['port']
+                addrs = [{'ip': a, 'name': n, 'url': 'http://%s:%d' % (a, port)} for a, n in NET_INFO['addrs']] if port else []
+                return self.send_json({
+                    'version': VERSION,
+                    'telegram': telegram_ready(),
+                    'dbId': did,
+                    'port': port,
+                    'addrs': addrs,
+                    'vpn': bool(NET_INFO['vpn']),
+                })
             if url.path == '/api/history':
                 rid = urllib.parse.parse_qs(url.query).get('id', [''])[0].strip()
                 if not rid:
@@ -508,6 +556,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 return self.wfile.write(body)
             return self.static(url.path)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
         except HttpError as e:
             self.send_json({'error': str(e)}, e.status)
         except Exception as e:                                  # ошибка доходит до человека, а не теряется в консоли
@@ -544,19 +594,34 @@ class Handler(BaseHTTPRequestHandler):
                 res = telegram_send(str(body.get('text') or ''), png)
                 return self.send_json({'ok': bool(res.get('ok'))})
             self.send_json({'error': 'Нет такого адреса'}, 404)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            return
         except HttpError as e:
             self.send_json({'error': str(e)}, e.status)
         except Exception as e:
             self.send_json({'error': str(e)}, 500)
+
+    STATIC_MIME = {
+        '.html': 'text/html; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+        '.js': 'application/javascript; charset=utf-8',
+        '.json': 'application/json; charset=utf-8',
+        '.svg': 'image/svg+xml; charset=utf-8',
+        '.png': 'image/png',
+        '.ico': 'image/x-icon',
+    }
 
     def static(self, path):
         rel = 'index.html' if path in ('', '/') else path.lstrip('/')
         full = os.path.normpath(os.path.join(STATIC, rel))
         if not full.startswith(STATIC + os.sep) or not os.path.isfile(full):
             return self.send_json({'error': 'Нет такой страницы'}, 404)
-        ctype = mimetypes.guess_type(full)[0] or 'application/octet-stream'
-        if ctype.startswith('text/') or ctype in ('application/javascript', 'application/json'):
-            ctype += '; charset=utf-8'
+        ext = os.path.splitext(full)[1].lower()
+        ctype = self.STATIC_MIME.get(ext)
+        if not ctype:
+            ctype = mimetypes.guess_type(full)[0] or 'application/octet-stream'
+            if ctype.startswith('text/') or ctype in ('application/javascript', 'application/json'):
+                ctype += '; charset=utf-8'
         with open(full, 'rb') as f:
             body = f.read()
         self.send_response(200)
@@ -598,8 +663,13 @@ def phone_addresses():
                    "$phys | Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | "
                    "ForEach-Object { 'A|' + $_.IPAddress + '|' + $_.InterfaceAlias }; "
                    "Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -match "
-                   "'WireGuard|Wintun|TAP-|Amnezia|OpenVPN|sing-tun' } | ForEach-Object { 'V|' + $_.Name }")
-            res = subprocess.run(['powershell', '-NoProfile', '-Command', cmd], capture_output=True, timeout=20)
+                   "'WireGuard|Wintun|TAP-|Amnezia|OpenVPN|sing-tun|tun2socks|Clash|Hiddify|Nekoray|Tailscale|ZeroTier|NordLynx|ProtonVPN|Outline' } | ForEach-Object { 'V|' + $_.Name }")
+            res = subprocess.run(
+                ['powershell', '-NoProfile', '-Command', cmd],
+                capture_output=True,
+                timeout=8,
+                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+            )
             lines = res.stdout.decode('utf-8', 'replace').splitlines()
             addrs = [tuple(l.split('|')[1:3]) for l in lines if l.startswith('A|') and not l.split('|')[1].startswith('169.254.')]
             if addrs:
@@ -607,6 +677,129 @@ def phone_addresses():
         except Exception:
             pass                                          # не получилось спросить систему — покажем всё, что знаем
     return [(a, '') for a in lan_addresses()], False
+
+
+def configure_console():
+    global NO_CONSOLE
+    NO_CONSOLE = (sys.stdout is None or sys.stderr is None)
+    if NO_CONSOLE:
+        devnull = open(os.devnull, 'w', encoding='utf-8')
+        if sys.stdout is None:
+            sys.stdout = devnull
+        if sys.stderr is None:
+            sys.stderr = devnull
+        return
+    for stream in (sys.stdout, sys.stderr):
+        if stream and hasattr(stream, 'reconfigure'):
+            try:
+                stream.reconfigure(encoding='utf-8', errors='replace')
+            except Exception:
+                pass
+    if os.name == 'nt':
+        try:
+            k32 = ctypes.windll.kernel32
+            k32.SetConsoleTitleW('Просевы TMR v' + VERSION)
+            handle = k32.GetStdHandle(-10)
+            mode = ctypes.c_uint()
+            if handle and k32.GetConsoleMode(handle, ctypes.byref(mode)):
+                new_mode = (mode.value & ~0x0040) | 0x0080
+                k32.SetConsoleMode(handle, new_mode)
+        except Exception:
+            pass
+
+
+def setup_file_logging():
+    global LOG_PATH
+    if not NO_CONSOLE:
+        return None
+    for d in (DATA, ROOT, tempfile.gettempdir()):
+        try:
+            os.makedirs(d, exist_ok=True)
+            path = os.path.join(d, 'server.log')
+            if os.path.exists(path) and os.path.getsize(path) > 2 * 1024 * 1024:
+                old = path + '.old'
+                try:
+                    os.replace(path, old)
+                except OSError:
+                    pass
+            f = open(path, 'a', encoding='utf-8', errors='replace', buffering=1)
+            sys.stdout = f
+            sys.stderr = f
+            LOG_PATH = path
+            print('\n=== Запуск %s (v%s) ===' % (datetime.datetime.now().isoformat(timespec='seconds'), VERSION), flush=True)
+            return path
+        except OSError:
+            continue
+    return None
+
+
+def already_running(port):
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open('http://127.0.0.1:%d/api/info' % port, timeout=0.6) as resp:
+            srv = resp.headers.get('Server') or ''
+            if not srv.startswith('TMRSieve/'):
+                return False
+            info = json.loads(resp.read().decode('utf-8'))
+            return 'version' in info and 'dbId' in info
+    except Exception:
+        return False
+
+
+def check_data_dir():
+    try:
+        os.makedirs(DATA, exist_ok=True)
+        probe = os.path.join(DATA, '.write_test_%d' % os.getpid())
+        with open(probe, 'w', encoding='utf-8') as f:
+            f.write('ok')
+        os.remove(probe)
+    except OSError as e:
+        raise RuntimeError(
+            'Нет прав на запись в папку базы %s (%s). '
+            'Перенесите программу в обычную папку (например, на рабочий стол или в Документы), '
+            'а не в Program Files.' % (DATA, e)
+        )
+    low = DATA.lower()
+    if any(k in low for k in ('onedrive', 'yandexdisk', 'google drive', 'dropbox')):
+        print('  ВНИМАНИЕ: папка базы находится в облачном диске (%s).' % DATA, flush=True)
+        print('  Синхронизация может временно блокировать файл базы.', flush=True)
+
+
+def write_error_log(exc):
+    text = '[%s]\n%s\n' % (datetime.datetime.now().isoformat(timespec='seconds'), traceback.format_exc())
+    for d in (DATA, ROOT, tempfile.gettempdir()):
+        try:
+            os.makedirs(d, exist_ok=True)
+            log_path = os.path.join(d, 'last_error.log')
+            with open(log_path, 'w', encoding='utf-8') as f:
+                f.write(text)
+            return log_path
+        except OSError:
+            continue
+    return None
+
+
+def pause_if_frozen():
+    if FROZEN and not NO_CONSOLE and not os.environ.get('TMR_NO_PAUSE') and sys.stdin and sys.stdin.isatty():
+        try:
+            input('\nНажмите Enter, чтобы закрыть окно…')
+        except EOFError:
+            pass
+
+
+def notify_error(message, log_path=None):
+    print(message, file=sys.stderr, flush=True)
+    if NO_CONSOLE and os.name == 'nt' and not os.environ.get('TMR_NO_PAUSE'):
+        try:
+            import tray
+            full = str(message)
+            if log_path:
+                full += '\n\nПодробности сохранены в:\n' + log_path
+            tray.show_error_box('Просевы TMR — ошибка запуска', full)
+            return
+        except Exception:
+            pass
+    pause_if_frozen()
 
 
 def arg_value(args, flag):
@@ -620,51 +813,124 @@ def arg_value(args, flag):
 
 def main():
     global DATA, DB_PATH
-    args = sys.argv[1:]
-    data_arg = arg_value(args, '--data')
-    if data_arg is not None:                               # другая папка базы (для проверок)
-        DATA = os.path.abspath(data_arg)
-        DB_PATH = os.path.join(DATA, 'tmr.sqlite')
-    init_db()
-    imp_arg = arg_value(args, '--import')
-    if imp_arg is not None:
-        return import_book(imp_arg, '--force' in args)
-    backup_db()
-    port_arg = arg_value(args, '--port')
-    if port_arg is not None:
-        try:
-            want = int(port_arg)
-        except ValueError:
-            sys.exit('После --port нужно указать целое число.')
-    else:
-        want = int(CONFIG.get('port') or 8090)
-    httpd = None
-    # Windows иногда резервирует диапазоны портов (Hyper-V, Docker) — тогда берём следующий из списка
-    for port in [want, 8090, 8080, 18090, 28090]:
-        try:
-            httpd = Server(('0.0.0.0', port), Handler)
-            break
-        except OSError:
-            print('Порт %d занят или запрещён системой, пробую другой…' % port, flush=True)
-    if httpd is None:
-        sys.exit('Не удалось открыть ни один порт. Укажите свободный в config.json ("port").')
-    print('«Просевы TMR» v%s запущены. База: %s' % (VERSION, DB_PATH), flush=True)
-    print('На этом компьютере:      http://localhost:%d' % port, flush=True)
-    addrs, vpn = phone_addresses()
-    for a, name in addrs:
-        print('С телефона:              http://%s:%d%s' % (a, port, '   (%s)' % name if name else ''), flush=True)
-    if len(addrs) > 1:
-        print('  Адресов несколько: берите тот, чья сеть совпадает с сетью телефона.', flush=True)
-    if vpn:
-        print('  ВНИМАНИЕ: на компьютере включён VPN. Он может не пускать телефон — если страница', flush=True)
-        print('  с телефона не открывается, отключите VPN или разрешите в нём локальную сеть.', flush=True)
-    print('  Если телефон не подключается: откройте порт %d в брандмауэре (см. ПРОЧТИ.md).' % port, flush=True)
-    print('Бот Telegram: %s' % ('настроен' if telegram_ready() else 'не настроен (config.json)'), flush=True)
-    print('Окно не закрывать: пока оно открыто, приложение работает.', flush=True)
+    configure_console()
     try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        args = sys.argv[1:]
+        no_browser = ('--no-browser' in args) or bool(os.environ.get('TMR_NO_BROWSER'))
+        no_tray = ('--no-tray' in args) or bool(os.environ.get('TMR_NO_TRAY'))
+        data_arg = arg_value(args, '--data')
+        if data_arg is not None:                               # другая папка базы (для проверок)
+            DATA = os.path.abspath(data_arg)
+            DB_PATH = os.path.join(DATA, 'tmr.sqlite')
+        imp_arg = arg_value(args, '--import')
+        if imp_arg is not None:
+            check_data_dir()
+            setup_file_logging()
+            init_db()
+            return import_book(imp_arg, '--force' in args)
+        port_arg = arg_value(args, '--port')
+        if port_arg is not None:
+            try:
+                want = int(port_arg)
+            except ValueError:
+                sys.exit('После --port нужно указать целое число.')
+        else:
+            try:
+                want = int(CONFIG.get('port') or 8090)
+            except (TypeError, ValueError):
+                want = 8090
+        if want > 0 and already_running(want):
+            url = 'http://localhost:%d' % want
+            print('«Просевы TMR» уже запущены: %s' % url, flush=True)
+            if not no_browser:
+                webbrowser.open(url)
+            if not NO_CONSOLE:
+                pause_if_frozen()
+            return
+        check_data_dir()
+        setup_file_logging()
+        if CONFIG_ERROR:
+            print('ВНИМАНИЕ: не удалось прочитать config.json (%s) — используются настройки по умолчанию.' % CONFIG_ERROR, flush=True)
+        init_db()
+        backup_db()
+        candidates = []
+        for p in [want, 8090, 8080, 18090, 28090, *range(8091, 8100), 0]:
+            if p not in candidates:
+                candidates.append(p)
+        httpd = None
+        # Windows иногда резервирует диапазоны портов (Hyper-V, Docker) — тогда берём следующий из списка
+        for p in candidates:
+            try:
+                httpd = Server(('0.0.0.0', p), Handler)
+                break
+            except OSError:
+                if p != 0:
+                    print('Порт %d занят или запрещён системой, пробую другой…' % p, flush=True)
+        if httpd is None:
+            sys.exit('Не удалось открыть ни один порт. Укажите свободный в config.json ("port").')
+        port = httpd.server_address[1]
+        addrs, vpn = phone_addresses()
+        NET_INFO['port'] = port
+        NET_INFO['addrs'] = addrs
+        NET_INFO['vpn'] = vpn
+        local_url = 'http://localhost:%d' % port
+        print('«Просевы TMR» v%s запущены. База: %s' % (VERSION, DB_PATH), flush=True)
+        print('На этом компьютере:      %s' % local_url, flush=True)
+        for a, name in addrs:
+            print('С телефона:              http://%s:%d%s' % (a, port, '   (%s)' % name if name else ''), flush=True)
+        if len(addrs) > 1:
+            print('  Адресов несколько: берите тот, чья сеть совпадает с сетью телефона.', flush=True)
+        if vpn:
+            print('  ВНИМАНИЕ: на компьютере включён VPN. Он может не пускать телефон — если страница', flush=True)
+            print('  с телефона не открывается, отключите VPN или разрешите в нём локальную сеть.', flush=True)
+        print('  Если телефон не подключается: откройте порт %d в брандмауэре (см. ПРОЧТИ.md).' % port, flush=True)
+        print('Бот Telegram: %s' % ('настроен' if telegram_ready() else 'не настроен (config.json)'), flush=True)
+        if not NO_CONSOLE:
+            print('Окно не закрывать: пока оно открыто, приложение работает.', flush=True)
+        if not no_browser:
+            t = threading.Timer(0.3, webbrowser.open, args=(local_url,))
+            t.daemon = True
+            t.start()
+        use_tray = (os.name == 'nt') and (('--tray' in args) or (FROZEN and not no_tray))
+        if use_tray:
+            try:
+                import tray
+                srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+                srv_thread.start()
+                tray_app = tray.TrayApp(
+                    version=VERSION,
+                    port=port,
+                    local_url=local_url,
+                    addrs=addrs,
+                    vpn=vpn,
+                    data_dir=DATA,
+                    log_path=LOG_PATH,
+                    on_quit=lambda: threading.Thread(target=httpd.shutdown, daemon=True).start(),
+                    refresh_addrs=phone_addresses,
+                )
+                try:
+                    tray_app.run()
+                finally:
+                    httpd.shutdown()
+                    httpd.server_close()
+                return
+            except Exception as e:
+                print('Не удалось создать иконку в трее (%s) — продолжаю без трея.' % e, file=sys.stderr, flush=True)
+        try:
+            httpd.serve_forever()
+        except KeyboardInterrupt:
+            pass
+    except SystemExit as e:
+        if isinstance(e.code, str) and e.code:
+            notify_error(e.code)
+            sys.exit(1)
+        raise
+    except Exception as e:
+        log_path = write_error_log(e)
+        if log_path:
+            print('Подробности сохранены в: %s' % log_path, file=sys.stderr, flush=True)
+        notify_error('Ошибка запуска: %s' % e, log_path=log_path)
+        sys.exit(1)
 
 
 if __name__ == '__main__':

@@ -36,7 +36,7 @@ except urllib.error.HTTPError as e:
 s0 = json.loads(get('/api/sync?since=0'))
 assert s0['rev'] == 0 and s0['records'] == [] and len(s0['dbId']) >= 16, s0
 info = json.loads(get('/api/info'))
-assert info['version'] == '1.2' and info['dbId'] == s0['dbId'], info
+assert info['version'] == '1.3' and info['dbId'] == s0['dbId'], info
 try:
     get('/api/sync?since=abc'); raise SystemExit('некорректный since должен давать 400')
 except urllib.error.HTTPError as e:

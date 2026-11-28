@@ -8,7 +8,7 @@
     set: function (k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* память устройства переполнена — данные всё равно уйдут на сервер */ } }
   };
 
-  var NEED_SERVER = '1.2';
+  var NEED_SERVER = '1.3';
   var state = {
     recs: LS.get('tmr.recs', {}),
     outbox: LS.get('tmr.outbox', []),

@@ -44,7 +44,7 @@ DYN_N = 30      # замесов на листе «Динамика»
 SH_I, SH_J, SH_R, SH_Z, SH_D, SH_S, SH_N = (
     'Инструкция', 'Журнал', 'Отчёт', 'Замесы', 'Динамика', 'Сводка', 'Настройки')
 
-T_TMR, T_REF, T_CS, T_HL = 'Свежий TMR', 'Остатки', 'Кукурузный силос', 'Сенаж'
+T_TMR, T_REF, T_CS, T_HL, T_ST = 'Свежий TMR', 'Остатки', 'Кукурузный силос', 'Сенаж', 'Дроблёная солома'
 
 # ---- столбцы журнала -------------------------------------------------------
 JC = ['date', 'group', 'load', 'type', 'point', 'g19', 'g8', 'g4', 'gpan',
@@ -120,9 +120,22 @@ MI = {n: i for i, n in enumerate(MC)}
 M_INPUT = ['date', 'group', 'top', 'mid', 'bot', 'starch', 'marks', 'cows', 'comment']
 M_NORMS = [10, 20, 50, 3]           # верхнее до, среднее до, нижнее от, крахмал до
 
+# ---- лист «СВ кормов»: замеры сухого вещества основных кормов (Penn State Extension) ----
+SH_DM = 'СВ кормов'
+N_DM = 2000
+DM0 = 4
+DM1 = DM0 + N_DM - 1
+DMC = ['date', 'feed', 'crop', 'storage', 'method', 'tare', 'wet', 'dry', 'direct_dm',
+       'ration_dm', 'batch_kg', 'applied', 'tags', 'comment',
+       'dm', 'moisture', 'delta', 'factor', 'new_kg', 'op_status', 'psu_norm', 'norm_status', 'check']
+DMI = {n: i for i, n in enumerate(DMC)}
+DM_INPUT = ['date', 'feed', 'crop', 'storage', 'method', 'tare', 'wet', 'dry', 'direct_dm',
+            'ration_dm', 'batch_kg', 'applied', 'tags', 'comment']
+DM_ADJ_THR = 2.0                    # рабочий порог корректировки навески в миксере, ±п.п.
+
 
 # ---- адреса на листе «Настройки» ------------------------------------------
-NORM = S('$B$15:$I$17')      # действующие нормы: строки = код типа 1..3, 8 границ
+NORM = S('$B$15:$I$18')      # действующие нормы: строки = код типа 1..4, 8 границ
 NORMSET = S('$B$11')
 CV_T, CV_L = S('$B$21'), S('$B$22')
 N_MIN, N_REC = S('$B$23'), S('$B$24')
@@ -292,6 +305,20 @@ def demo_manure():
             dict(date=D(2026, 10, 27), group='Группа 1 (демо)', top=14, mid=34, bot=152, starch=2.1, cows=12)]
 
 
+def demo_dm():
+    """Демо: замеры сухого вещества силоса и сенажа."""
+    D = datetime.date
+    return [
+        dict(date=D(2026, 10, 12), feed='Траншея 1 (кук. силос)', crop='Кукурузный силос', storage='Траншея / курган',
+             method='Сушка', wet=100, dry=34.2, ration_dm=34.0, batch_kg=3200, comment='Демо: Костер, норма Penn State 30–35 %'),
+        dict(date=D(2026, 10, 19), feed='Траншея 1 (кук. силос)', crop='Кукурузный силос', storage='Траншея / курган',
+             method='Сушка', wet=100, dry=31.4, ration_dm=34.0, batch_kg=3200, tags='после дождя / снега',
+             comment='Демо: сдвиг > 2 п.п., нужна корректировка в миксере'),
+        dict(date=D(2026, 10, 15), feed='Траншея 2 (сенаж люцерна)', crop='Сенаж (люцерна / бобовые)', storage='Траншея / курган',
+             method='Сушка', tare=140, wet=240, dry=174.5, ration_dm=35.0, batch_kg=1800, comment='Демо: с учётом тары сита'),
+    ]
+
+
 def read_source(path):
     """Прочитать введённые данные из уже работающей книги (любой версии), чтобы перенести их в новую."""
     import openpyxl
@@ -328,6 +355,16 @@ def read_source(path):
         norms = [ws['C2'].value, ws['E2'].value, ws['G2'].value, ws['I2'].value]
         if all(isinstance(x, (int, float)) for x in norms):
             src['manure_norms'] = norms
+    src['dm'] = {}
+    if SH_DM in wb.sheetnames:
+        ws = wb[SH_DM]
+        for r in range(DM0, min(ws.max_row, DM1) + 1):
+            d = {n: val(ws.cell(r, DMI[n] + 1).value) for n in DM_INPUT}
+            d = {k: v for k, v in d.items() if v is not None and v != ''}
+            if d:
+                src['dm'][r] = d
+        if isinstance(ws['C2'].value, (int, float)):
+            src['dm_adj_thr'] = ws['C2'].value
     ws = wb[SH_N]
     col = lambda c, n: [ws.cell(LIST0 + i, c).value for i in range(n) if ws.cell(LIST0 + i, c).value not in (None, '')]
     src['groups'], src['mixers'], src['opers'] = col(1, N_GROUPS), col(3, N_MIXERS), col(5, N_OPERS)
@@ -347,8 +384,8 @@ def build(path, demo=False, src=None):
     wb.formats[0].set_font_size(10)
     wb.set_properties({
         'title': 'Журнал просевов TMR' + (' (демо)' if demo else ''),
-        'subject': 'Пенсильванское сито 19 / 8 / 4 мм: структура, однородность, сортировка',
-        'comments': 'Версия 1.3.1 от 28.11.2026. Сгенерировано build_journal.py',
+        'subject': 'Пенсильванское сито 19 / 8 / 4 мм: структура, однородность, сортировка, СВ кормов',
+        'comments': 'Версия 1.4 от 28.11.2026. Сгенерировано build_journal.py',
     })
     wb.set_calc_mode('auto')
 
@@ -383,6 +420,7 @@ def build(path, demo=False, src=None):
     sJ = wb.add_worksheet(SH_J)
     sP = wb.add_worksheet(SH_P)
     sM = wb.add_worksheet(SH_M)
+    sDM = wb.add_worksheet(SH_DM)
     sR = wb.add_worksheet(SH_R)
     sZ = wb.add_worksheet(SH_Z)
     sD = wb.add_worksheet(SH_D)
@@ -394,8 +432,10 @@ def build(path, demo=False, src=None):
         journal = src['journal']                    # {номер строки Excel: введённые значения}
         intake = src.get('intake', {})
         manure = src.get('manure', {})
+        dm_rows = src.get('dm', {})
     else:
         manure = {M0 + i: d for i, d in enumerate(demo_manure())} if demo else {}
+        dm_rows = {DM0 + i: d for i, d in enumerate(demo_dm())} if demo else {}
         journal = {J0 + i: d for i, d in enumerate(list(LEGACY) + (demo_rows() if demo else []))}
         intake = {I0 + i: d for i, d in enumerate(demo_intake())} if demo else {}
     groups = list(src.get('groups', []))
@@ -436,6 +476,9 @@ def build(path, demo=False, src=None):
         (T_CS, (3, 8, 45, 65, 20, 30, None, 10),
          src_psu + '. Если силос — единственный объёмистый корм, на сите 19 мм нужно не менее 8 %', False),
         (T_HL, (10, 20, 45, 75, 30, 40, None, 10), src_psu, False),
+        (T_ST, (5, 25, 30, 50, 20, 35, None, 20),
+         'Univ. of Guelph (Coon et al., J. Dairy Sci. 2018, 101:6375; Havekes et al., J. Dairy Sci. 2020, 103:254) '
+         '& Cornell PRO-DAIRY (Overton): цель ~2,5–5 см (до 20 % на сите 19 мм, основная масса на 8 и 4 мм)', False),
     ]
     for i, (name, vals, src_txt, editable) in enumerate(norm_rows):
         r = 4 + i
@@ -462,8 +505,8 @@ def build(path, demo=False, src=None):
     for c, h in enumerate(['Тип пробы'] + heads[1:9]):
         ws.write(13, c, h, F(**HDR))
     ws.set_row(13, 30)
-    for i, name in enumerate(['TMR', T_CS, T_HL]):
-        r = 14 + i          # 0-based: строки 15..17
+    for i, name in enumerate(['TMR', T_CS, T_HL, T_ST]):
+        r = 14 + i          # 0-based: строки 15..18
         ws.write(r, 0, name, lbl)
         for c in range(8):
             col = L(1 + c)
@@ -653,7 +696,7 @@ def build(path, demo=False, src=None):
             f'IF(AND({TC}=1,OR({jx("total", r)}<{W_MIN},{jx("total", r)}>{W_MAX})),'
             f'"Навеска вне "&{W_MIN}&"–"&{W_MAX}&" г","ОК"))))))))))', ct)
         f['tcode'] = (f'=IF({Dt}="{T_TMR}",1,IF({Dt}="{T_CS}",2,IF({Dt}="{T_HL}",3,'
-                      f'IF({Dt}="{T_REF}",0,""))))', plain)
+                      f'IF({Dt}="{T_ST}",4,IF({Dt}="{T_REF}",0,"")))))', plain)
         f['valid'] = (f'=IF(AND(COUNT({g})=4,MIN({g})>=0,SUM({g})>0,{A}<>"",{B}<>"",ISNUMBER({TC})),1,0)', plain)
         f['key'] = (f'=IF({V}=1,{A}&"|"&{B}&"|"&IF({C}="",1,{C})&"|"&IF({TC}=0,1,{TC}),"")', plain)
         kc = L(JI['key'])
@@ -691,7 +734,7 @@ def build(path, demo=False, src=None):
         'validate': 'integer', 'criteria': 'between', 'minimum': 1, 'maximum': 20,
         'error_title': '№ замеса', 'error_message': 'Целое число от 1 до 20. Если замес за день один — оставьте пустым.'})
     ws.data_validation(*rng('type'), {
-        'validate': 'list', 'source': [T_TMR, T_REF, T_CS, T_HL], 'error_title': 'Тип пробы',
+        'validate': 'list', 'source': [T_TMR, T_REF, T_CS, T_HL, T_ST], 'error_title': 'Тип пробы',
         'error_message': 'Выберите тип пробы из списка.'})
     ws.data_validation(*rng('point'), {
         'validate': 'integer', 'criteria': 'between', 'minimum': 1, 'maximum': 50,
@@ -946,6 +989,122 @@ def build(path, demo=False, src=None):
     ws.protect('', dict(PROT, autofilter=True))
 
     # ======================================================================
+    # СВ КОРМОВ (нормы: Penn State Extension)
+    # ======================================================================
+    ws = sDM
+    dmw = dict(date=11, feed=24, crop=24, storage=18, method=14, tare=9, wet=10, dry=10, direct_dm=11,
+               ration_dm=11, batch_kg=12, applied=11, tags=26, comment=34,
+               dm=10, moisture=11, delta=11, factor=10, new_kg=12, op_status=22,
+               psu_norm=14, norm_status=22, check=32)
+    for n, w in dmw.items():
+        ws.set_column(DMI[n], DMI[n], w)
+    ws.write(0, 0, 'СУХОЕ ВЕЩЕСТВО КОРМОВ', title)
+    ws.write(0, 3, 'Учёт СВ силоса, сенажа и TMR: сушка (тара / сырая / сухая) или готовый % (БИК / лаб). '
+                   'Нормы заготовки — Penn State Extension (From Harvest to Feed, табл. 4).', hint)
+    dm_thr = src.get('dm_adj_thr') if isinstance(src.get('dm_adj_thr'), (int, float)) else DM_ADJ_THR
+    ws.write(1, 0, 'Порог:', lbl)
+    ws.write(1, 1, 'корректировка в миксере, ±п.п.', F(align='right', **CALC))
+    ws.write_number(1, 2, dm_thr, F(bold=True, align='center', num_format='0.0', **INP))
+    ws.write(1, 4, 'Penn State Extension: траншея — силос/сенаж 30–35 %, зерносенаж 30–40 %; рукав — 30–40 %; '
+                   'рулоны — 40–50 %; готовый TMR — 45–55 %. Порог ±2 п.п. — рабочий, можно менять в C2.', hint)
+    DM_THR = '$C$2'
+    dmh = dict(
+        date='Дата', feed='Корм / траншея', crop='Вид корма', storage='Хранение', method='Способ',
+        tare='Тара, г', wet='Сырая, г', dry='Сухая, г', direct_dm='Готовый СВ, %',
+        ration_dm='СВ в рационе, %', batch_kg='Загрузка, кг', applied='Внесено в рацион',
+        tags='Отметки', comment='Комментарий',
+        dm='СВ факт, %', moisture='Влажность, %', delta='Откл., п.п.', factor='Коэф. массы',
+        new_kg='Новая загрузка, кг', op_status='Решение по миксеру',
+        psu_norm='Норма Penn State', norm_status='По норме Penn State', check='Проверка'
+    )
+    for n in DMC:
+        ws.write(2, DMI[n], dmh[n], F(**HDR))
+    ws.set_row(2, 42)
+    ws.freeze_panes(3, 2)
+    dmin = dict(
+        date=F(num_format='dd.mm.yyyy', align='center', **INP), feed=F(**INP), crop=F(**INP),
+        storage=F(**INP), method=F(align='center', **INP),
+        tare=F(align='center', **INP), wet=F(align='center', **INP), dry=F(align='center', **INP),
+        direct_dm=F(num_format='0.0', align='center', **INP), ration_dm=F(num_format='0.0', align='center', **INP),
+        batch_kg=F(num_format='0', align='center', **INP), applied=F(align='center', **INP),
+        tags=F(**INP), comment=F(**INP)
+    )
+    dm_dev = F(num_format='+0.0;-0.0;0.0', align='center', **CALC)
+    dm_fac = F(num_format='0.000', align='center', **CALC)
+    for i in range(N_DM):
+        r = DM0 + i
+        r0 = r - 1
+        d = dm_rows.get(r, {})
+        for n in DM_INPUT:
+            v = d.get(n)
+            if v is None or v == '':
+                ws.write_blank(r0, DMI[n], None, dmin[n])
+            elif n == 'date':
+                ws.write_datetime(r0, DMI[n], v, dmin[n])
+            else:
+                ws.write(r0, DMI[n], v, dmin[n])
+        A, B, C, D_ = f'$A{r}', f'$B{r}', f'$C{r}', f'$D{r}'
+        Tf, Wf, Df, Dir = f'$F{r}', f'$G{r}', f'$H{r}', f'$I{r}'
+        Rat, Bkg, App = f'$J{r}', f'$K{r}', f'$L{r}'
+        DMc, Del, Fac = f'$O{r}', f'$Q{r}', f'$R{r}'
+        t0 = f'IF(ISNUMBER({Tf}),{Tf},0)'
+        w_ok = f'AND(ISNUMBER({Wf}),ISNUMBER({Df}),{t0}>=0,{Wf}>{t0},{Df}>{t0},{Df}<={Wf})'
+        dir_ok = f'AND(ISNUMBER({Dir}),{Dir}>0,{Dir}<=100)'
+        # СВ факт, % (приоритет: прямой % если указан, иначе расчёт по массам сушки)
+        ws.write_formula(r0, DMI['dm'], f'=IF(OR({A}="",{B}=""),"",IF({dir_ok},{Dir},IF({w_ok},({Df}-{t0})/({Wf}-{t0})*100,"")))',
+                         F(bold=True, num_format='0.0', align='center', **CALC))
+        ws.write_formula(r0, DMI['moisture'], f'=IF(ISNUMBER({DMc}),100-{DMc},"")', c1)
+        ws.write_formula(r0, DMI['delta'], f'=IF(AND(ISNUMBER({DMc}),ISNUMBER({Rat}),{Rat}>0),{DMc}-{Rat},"")', dm_dev)
+        ws.write_formula(r0, DMI['factor'], f'=IF(AND(ISNUMBER({DMc}),ISNUMBER({Rat}),{Rat}>0,{DMc}>0),{Rat}/{DMc},"")', dm_fac)
+        ws.write_formula(r0, DMI['new_kg'], f'=IF(AND(ISNUMBER({Fac}),ISNUMBER({Bkg}),{Bkg}>0),{Bkg}*{Fac},"")', c0)
+        ws.write_formula(r0, DMI['op_status'], (
+            f'=IF(NOT(ISNUMBER({DMc})),"",IF(NOT(ISNUMBER({Del})),"СВ рациона не задано",'
+            f'IF(ABS({Del})<={DM_THR},"В допуске",IF({App}="Да","Скорректировано","Нужна корректировка"))))'), ct)
+        # Справочная норма Penn State Extension (табл. 4 From Harvest to Feed + TMR 45-55 %)
+        lo_expr = (f'IF({C}="Готовый TMR",45,IF(AND(OR({C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"),'
+                   f'{D_}="Рулоны в плёнке"),40,IF(OR({C}="Кукурузный силос",{C}="Сенаж (люцерна / бобовые)",'
+                   f'{C}="Сенаж (злаки / травы)",{C}="Зерносенаж (однолетние)"),30,"")))')
+        hi_expr = (f'IF({C}="Готовый TMR",55,IF(AND(OR({C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"),'
+                   f'{D_}="Рулоны в плёнке"),50,IF(OR({C}="Зерносенаж (однолетние)",'
+                   f'AND({D_}="Рукав",OR({C}="Кукурузный силос",{C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"))),40,'
+                   f'IF(OR({C}="Кукурузный силос",{C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"),35,""))))')
+        ws.write_formula(r0, DMI['psu_norm'], f'=IF(NOT(ISNUMBER({DMc})),"",IF({lo_expr}="","—",{lo_expr}&"–"&{hi_expr}&" %"))', cg)
+        ws.write_formula(r0, DMI['norm_status'], (
+            f'=IF(NOT(ISNUMBER({DMc})),"",IF({lo_expr}="","—",'
+            f'IF({DMc}<{lo_expr},"Ниже нормы (влажный)",IF({DMc}>{hi_expr},"Выше нормы (сухой)","В норме"))))'), ct)
+        ws.write_formula(r0, DMI['check'], (
+            f'=IF(AND({A}="",{B}="",COUNT({Tf}:{Dir})=0),"",'
+            f'IF({A}="","Нет даты",IF({B}="","Нет названия корма",'
+            f'IF(AND(ISNUMBER({Tf}),{Tf}<0),"Тара не может быть отрицательной",'
+            f'IF(AND(ISNUMBER({Dir}),OR({Dir}<=0,{Dir}>100)),"СВ должно быть от 0 до 100 %",'
+            f'IF(AND(NOT(ISNUMBER({Dir})),OR(NOT(ISNUMBER({Wf})),NOT(ISNUMBER({Df})))),"Введите сырую и сухую массу или готовый %",'
+            f'IF(AND(NOT(ISNUMBER({Dir})),OR({Wf}<={t0},{Df}<={t0},{Df}>{Wf})),"Проверьте массы (сухая ≤ сырой, обе > тары)",'
+            f'"ОК")))))))'), ct)
+    dmrng = lambda n: (DM0 - 1, DMI[n], DM1 - 1, DMI[n])
+    ws.data_validation(*dmrng('date'), {
+        'validate': 'date', 'criteria': 'between', 'minimum': datetime.date(2015, 1, 1),
+        'maximum': datetime.date(2100, 1, 1), 'error_title': 'Дата', 'error_message': 'Введите дату замера.'})
+    ws.data_validation(*dmrng('crop'), {
+        'validate': 'list', 'source': ['Кукурузный силос', 'Сенаж (люцерна / бобовые)', 'Сенаж (злаки / травы)',
+                                       'Зерносенаж (однолетние)', 'Готовый TMR', 'Другой корм'],
+        'error_title': 'Вид корма', 'error_message': 'Выберите вид корма из списка.'})
+    ws.data_validation(*dmrng('storage'), {
+        'validate': 'list', 'source': ['Траншея / курган', 'Рукав', 'Рулоны в плёнке'],
+        'error_title': 'Хранение', 'error_message': 'Выберите тип хранения.'})
+    ws.data_validation(*dmrng('applied'), {'validate': 'list', 'source': ['Да', 'Нет']})
+    opc = f"${L(DMI['op_status'])}{DM0}"
+    ws.conditional_format(*dmrng('op_status'), {'type': 'formula', 'criteria': f'=OR({opc}="В допуске",{opc}="Скорректировано")', 'format': good})
+    ws.conditional_format(*dmrng('op_status'), {'type': 'formula', 'criteria': f'={opc}="Нужна корректировка"', 'format': bad})
+    nsc = f"${L(DMI['norm_status'])}{DM0}"
+    ws.conditional_format(*dmrng('norm_status'), {'type': 'formula', 'criteria': f'={nsc}="В норме"', 'format': good})
+    ws.conditional_format(*dmrng('norm_status'), {'type': 'formula', 'criteria': f'=AND({nsc}<>"",{nsc}<>"—",{nsc}<>"В норме")', 'format': warn})
+    cc = f"${L(DMI['check'])}{DM0}"
+    ws.conditional_format(*dmrng('check'), {'type': 'formula', 'criteria': f'={cc}="ОК"', 'format': good})
+    ws.conditional_format(*dmrng('check'), {'type': 'formula', 'criteria': f'=AND({cc}<>"",{cc}<>"ОК")', 'format': bad})
+    ws.autofilter(2, 0, DM1 - 1, DMI['check'])
+    ws.protect('', dict(PROT, autofilter=True))
+
+    # ======================================================================
     # ЗАМЕСЫ
     # ======================================================================
     ws = sZ
@@ -1023,7 +1182,7 @@ def build(path, demo=False, src=None):
         f['load'] = (f'=IF({K}="","",IF({first("load")}="",1,{first("load")}))', c0)
         f['n'] = (f'=IF({K}="","",COUNTIFS({JR("sidx")},{K},{JR("main")},1))', c0)
         f['tcode'] = (f'=IF({K}="","",IF({Nn}>0,ROUND(SUMIFS({JR("tcode")},{JR("sidx")},{K},{JR("main")},1)/{Nn},0),1))', plain)
-        f['type'] = (f'=IF({K}="","",CHOOSE({TC},"TMR","{T_CS}","{T_HL}"))', ct)
+        f['type'] = (f'=IF({K}="","",CHOOSE({TC},"TMR","{T_CS}","{T_HL}","{T_ST}"))', ct)
         f['mixer'] = (f'=IF({K}="","",IF({first("mixer")}="","",{first("mixer")}))', ct)
         f['oper'] = (f'=IF({K}="","",IF({first("oper")}="","",{first("oper")}))', ct)
         f['dm'] = (avg_any('dm'), c1)
@@ -1647,8 +1806,8 @@ def build(path, demo=False, src=None):
     gr = F(text_wrap=True, valign='top', bg_color='#F2F2F2', border=1, border_color='#BFBFBF')
     lines = [
         (h1, 'Журнал просевов TMR — Пенсильванское сито 19 / 8 / 4 мм' + (' (ДЕМО-ДАННЫЕ)' if demo else '')),
-        (hint, 'Версия 1.3.1 от 28.11.2026. Заменяет файл «Пенсельванское сито.xlsx»: те же расчёты Penn State, '
-               'плюс журнал, однородность смешивания, сортировка и динамика.'),
+        (hint, 'Версия 1.4 от 28.11.2026. Заменяет файл «Пенсельванское сито.xlsx»: те же расчёты Penn State, '
+               'плюс журнал, однородность смешивания, сортировка, потребление, промывка навоза и контроль СВ кормов.'),
         (None, ''),
         (h2, 'ЦВЕТА'),
         (yl, 'Жёлтые ячейки — заполняете вы.'),
@@ -1659,6 +1818,7 @@ def build(path, demo=False, src=None):
         (tx, 'Журнал — ввод просевов: одна строка = одна проба.'),
         (tx, 'Потребление — ввод суточного потребления: одна строка = одна группа за сутки. Считает сухое вещество на голову и остатки.'),
         (tx, 'Навоз — промывка навоза через три сита: одна строка = одна сборная проба группы. Считает доли остатка и сравнивает с нормами в шапке листа.'),
+        (tx, 'СВ кормов — контроль сухого вещества кукурузного силоса, сенажа и TMR (сушка или готовый %): отклонение от рациона, поправка навески в миксере и нормы Penn State Extension.'),
         (tx, 'Отчёт — результат по одному замесу: нормы, однородность, сортировка, графики. По умолчанию показан последний внесённый замес.'),
         (tx, 'Замесы — история: одна строка на замес, можно фильтровать по группе, миксеру, оценке.'),
         (tx, f'Динамика — графики по группе: последние {DYN_N} замесов и {DYN_N} суток потребления.'),
@@ -1721,11 +1881,14 @@ def build(path, demo=False, src=None):
         (None, ''),
         (h2, 'ИСТОЧНИКИ'),
         (tx, 'Penn State Extension. Penn State Particle Separator (обновлено 06.10.2025). https://extension.psu.edu/penn-state-particle-separator'),
+        (tx, 'Penn State Extension. From Harvest to Feed: Understanding Silage Management (табл. 4 — рекомендуемая влажность / СВ силоса и сенажа по типу хранилища).'),
         (tx, 'Penn State Extension. TMR Management – Ensuring Formulated Rations Make it to the Bunk (обновлено 03.12.2024). '
              'https://extension.psu.edu/tmr-management-ensuring-formulated-rations-make-it-to-the-bunk'),
         (tx, 'Oelberg T., Stone W. Monitoring Total Mixed Rations and Feed Delivery Systems. Vet Clin Food Anim. 2014; 30: 721–744.'),
         (tx, 'Oelberg T. What Can Be Learned From TMR Audits? WCDS Advances in Dairy Technology. 2016; 28: 273–286.'),
         (tx, 'Grant R. Ruminations on ration particle size. Hoard\'s Dairyman, 18.04.2022. https://hoards.com/article-31849-ruminations-on-ration-particle-size.html'),
+        (tx, 'Coon R.E., Duffield T.F., DeVries T.J. Effect of straw particle size on sorting behavior, ruminal fermentation, and milk production. J. Dairy Sci. 2018; 101: 6375–6387 (солома).'),
+        (tx, 'Havekes C.D., Duffield T.F., Carpenter A.J., DeVries T.J. Effects of wheat straw chop length in high-straw dry cow diets. J. Dairy Sci. 2020; 103: 254–271 (солома).'),
         (tx, 'Leonardi C., Armentano L. Effect of quantity, quality, and length of alfalfa hay on selective consumption by dairy cows. J. Dairy Sci. 2003; 86: 557–564 (индекс сортировки).'),
     ]
     for i, (fmt, text) in enumerate(lines):

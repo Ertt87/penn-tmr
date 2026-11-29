@@ -21,7 +21,7 @@
     }
   };
 
-  var NEED_SERVER = '1.3.1';
+  var NEED_SERVER = '1.4';
   var state = {
     recs: LS.get('tmr.recs', {}),
     outbox: LS.get('tmr.outbox', []),
@@ -34,7 +34,9 @@
     syncAgain: false,
     info: {},
     draft: null,
-    lastGroup: LS.get('tmr.lastGroup', '')
+    lastGroup: LS.get('tmr.lastGroup', ''),
+    lastFeed: LS.get('tmr.lastFeed', ''),
+    lastTare: LS.get('tmr.lastTare', null)
   };
 
   function persist() {
@@ -270,6 +272,18 @@
     out.normSets = Object.assign({}, d.normSets, s.normSets || {});
     out.forage = Object.assign({}, d.forage, s.forage || {});
     out.m = Object.assign({}, d.m, s.m || {});
+    out.dm = Object.assign({}, d.dm, s.dm || {});
+    out.feeds = Array.isArray(s.feeds) ? s.feeds.filter(function (f) { return f && f.name; }).map(function (f) {
+      return {
+        name: String(f.name),
+        crop: String(f.crop || 'Кукурузный силос'),
+        storage: String(f.storage || 'bunker'),
+        rationDm: T.isNum(f.rationDm) ? f.rationDm : null,
+        minDm: T.isNum(f.minDm) ? f.minDm : null,
+        maxDm: T.isNum(f.maxDm) ? f.maxDm : null,
+        group: f.group ? String(f.group) : ''
+      };
+    }) : [];
     ['groups', 'mixers', 'opers', 'users'].forEach(function (k) { out[k] = (s[k] || []).map(String); });
     return out;
   }
@@ -292,6 +306,124 @@
     return list('manure').sort(function (a, b) {
       return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.group || '').localeCompare(b.data.group || '');
     });
+  }
+  function dms() {
+    return list('dm').sort(function (a, b) {
+      return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.feed || '').localeCompare(b.data.feed || '') ||
+        String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    });
+  }
+  function findFeed(name) {
+    if (!name) return null;
+    var fs = settings().feeds;
+    for (var i = 0; i < fs.length; i++) if (fs[i].name === name) return fs[i];
+    return null;
+  }
+  function upsertFeed(feedObj) {
+    if (!feedObj || !feedObj.name) return;
+    var st = settings(), name = String(feedObj.name).trim();
+    if (!name) return;
+    var idx = -1;
+    for (var i = 0; i < st.feeds.length; i++) if (st.feeds[i].name === name) { idx = i; break; }
+    var clean = {
+      name: name,
+      crop: String(feedObj.crop || 'Кукурузный силос'),
+      storage: feedObj.crop === 'Готовый TMR' ? '' : String(feedObj.storage || 'bunker'),
+      rationDm: T.isNum(feedObj.rationDm) ? feedObj.rationDm : null,
+      minDm: T.isNum(feedObj.minDm) ? feedObj.minDm : null,
+      maxDm: T.isNum(feedObj.maxDm) ? feedObj.maxDm : null,
+      group: feedObj.group ? String(feedObj.group) : ''
+    };
+    if (idx >= 0) st.feeds[idx] = Object.assign({}, st.feeds[idx], clean);
+    else st.feeds.push(clean);
+    saveSettings(st);
+  }
+  function updateFeedRationDm(feedName, newDm, crop, storage, group) {
+    if (!feedName || !T.isNum(newDm)) return;
+    var st = settings(), rounded = Math.round(newDm * 10) / 10;
+    var existing = null;
+    for (var i = 0; i < st.feeds.length; i++) if (st.feeds[i].name === feedName) { existing = st.feeds[i]; break; }
+    if (existing) {
+      existing.rationDm = rounded;
+      if (crop) existing.crop = crop;
+      if (crop === 'Готовый TMR' || existing.crop === 'Готовый TMR') existing.storage = '';
+      else if (storage) existing.storage = storage;
+      if (group !== undefined) existing.group = group || '';
+    } else {
+      st.feeds.push({
+        name: String(feedName),
+        crop: String(crop || 'Кукурузный силос'),
+        storage: String(storage || 'bunker'),
+        rationDm: rounded,
+        minDm: null,
+        maxDm: null,
+        group: group ? String(group) : ''
+      });
+    }
+    saveSettings(st);
+  }
+  function tmrDmGroup(d) {
+    if (!d) return '';
+    if (d.group) return d.group;
+    var cfg = findFeed(d.feed);
+    if (cfg && cfg.group) return cfg.group;
+    var f = String(d.feed || '');
+    var m = f.match(/^TMR\s*[·—-]\s*(.+)$/);
+    return m ? m[1].trim() : '';
+  }
+
+  // Последний известный СВ готового TMR для группы: сначала из «СВ кормов», иначе из поля «СВ» просева TMR.
+  // Предпочитает замеры не позже указанной даты; если таких нет — самый свежий замер.
+  function latestTmrDm(group, date) {
+    if (!group) return null;
+    var st = settings(), targetD = date ? T.dayNum(date) : NaN;
+    var best = null;
+    function consider(dmVal, candDate, source, prio, updated) {
+      if (!T.isNum(dmVal) || dmVal < 15 || dmVal > 90) return;
+      var day = T.dayNum(candDate);
+      if (!T.isNum(day)) return;
+      var onOrBefore = T.isNum(targetD) ? (day <= targetD ? 1 : 0) : 1;
+      var uStr = String(updated || '');
+      if (!best || onOrBefore > best.onOrBefore ||
+          (onOrBefore === best.onOrBefore &&
+            (day > best.day ||
+             (day === best.day && (prio > best.prio || (prio === best.prio && uStr.localeCompare(best.updated) > 0)))))) {
+        best = { dm: Math.round(dmVal * 10) / 10, date: candDate, source: source,
+                 day: day, onOrBefore: onOrBefore, prio: prio, updated: uStr };
+      }
+    }
+    dms().forEach(function (r) {
+      var d = r.data || {};
+      if (d.crop !== 'Готовый TMR' || tmrDmGroup(d) !== group) return;
+      var c = T.dmCalc(d, st, findFeed(d.feed));
+      if (c.valid) consider(c.dm, d.date, 'СВ кормов', 2, r.updatedAt || '');
+    });
+    sessions().forEach(function (r) {
+      var d = r.data || {};
+      if (d.kind === 'TMR' && d.group === group && T.isNum(d.dm)) {
+        consider(d.dm, d.date, 'Просев', 1, r.updatedAt || d.createdAt || '');
+      }
+    });
+    return best ? { dm: best.dm, date: best.date, source: best.source } : null;
+  }
+
+  function dmForTmr(date, group) {
+    if (!date || !group) return null;
+    var st = settings(), targetD = T.dayNum(date);
+    if (!T.isNum(targetD)) return null;
+    var best = null, bestDiff = 999;
+    dms().forEach(function (r) {
+      var d = r.data || {};
+      if (d.crop !== 'Готовый TMR' || tmrDmGroup(d) !== group) return;
+      var c = T.dmCalc(d, st, findFeed(d.feed));
+      if (!c.valid) return;
+      var diff = targetD - T.dayNum(d.date);
+      if (diff >= 0 && diff <= 2 && diff < bestDiff) {
+        bestDiff = diff;
+        best = Math.round(c.dm * 10) / 10;
+      }
+    });
+    return best;
   }
   function allData() {
     return {
@@ -357,6 +489,12 @@
     sessions: sessions,
     intakes: intakes,
     manures: manures,
+    dms: dms,
+    findFeed: findFeed,
+    upsertFeed: upsertFeed,
+    updateFeedRationDm: updateFeedRationDm,
+    dmForTmr: dmForTmr,
+    latestTmrDm: latestTmrDm,
     allData: allData,
     getRec: getRec,
     intakeFor: intakeFor,

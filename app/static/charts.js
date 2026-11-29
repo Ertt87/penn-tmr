@@ -28,7 +28,8 @@
   // Общий каркас: оси, сетка, подписи категорий, легенда.
   function frame(o, allVals, draw) {
     var narrow = !o.w && root.innerWidth && root.innerWidth < 900;      // на телефоне рисуем мельче, чтобы подписи читались
-    var W = o.w || (narrow ? 380 : 640), L = 44, R = 14, Tp = o.title ? 34 : 12;
+    var compact = !o.w && !narrow && o.compact;                         // две колонки на широком экране
+    var W = o.w || (narrow ? 380 : (compact ? 460 : 640)), L = 44, R = 14, Tp = o.title ? 34 : 12;
     var legendItems = (o.legend || []).map(function (it) { return { name: it.name, color: it.color, w: 28 + it.name.length * 6.8 }; });
     var legendRows = [[]], rowW = 0, maxW = W - L - R;
     legendItems.forEach(function (it) {
@@ -38,8 +39,8 @@
     });
     var extraLeg = Math.max(0, legendRows.length - 1) * 18;
     var B = (legendItems.length ? 54 : 38) + extraLeg;
-    var H = (o.h || (narrow ? 250 : 280)) + extraLeg;
-    if (narrow && !o.maxLabels) o.maxLabels = 7;
+    var H = (o.h || (narrow || compact ? 250 : 280)) + extraLeg;
+    if ((narrow || compact) && !o.maxLabels) o.maxLabels = narrow ? 7 : 8;
     var n = o.labels.length, pw = W - L - R, ph = H - Tp - B;
     var rg = range(allVals, o), lo = rg[0], hi = rg[1];
     var y = function (v) { return Tp + ph - (v - lo) / (hi - lo) * ph; };

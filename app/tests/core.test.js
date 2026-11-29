@@ -271,3 +271,114 @@ test('графики: разрыв линии на null и учёт bands в bar
   // При учёте bands (до 10) верхняя граница шкалы >= 10, а не ~1
   assert.ok(svgBars.includes('>10<') || svgBars.includes('>12<') || svgBars.includes('>15<') || svgBars.includes('>20<'), svgBars);
 });
+
+// ------------------------------------------------------------ сухое вещество основных кормов (Penn State Extension)
+test('СВ кормов: нормы Penn State Extension (табл. 4 + TMR)', () => {
+  assert.deepStrictEqual([T.dmNormFor('Кукурузный силос', 'bunker').lo, T.dmNormFor('Кукурузный силос', 'bunker').hi], [30, 35]);
+  assert.deepStrictEqual([T.dmNormFor('Кукурузный силос', 'bag').lo, T.dmNormFor('Кукурузный силос', 'bag').hi], [30, 40]);
+  assert.deepStrictEqual([T.dmNormFor('Сенаж (люцерна / бобовые)', 'bunker').lo, T.dmNormFor('Сенаж (люцерна / бобовые)', 'bunker').hi], [30, 35]);
+  assert.deepStrictEqual([T.dmNormFor('Сенаж (люцерна / бобовые)', 'bag').lo, T.dmNormFor('Сенаж (люцерна / бобовые)', 'bag').hi], [30, 40]);
+  assert.deepStrictEqual([T.dmNormFor('Сенаж (люцерна / бобовые)', 'balage').lo, T.dmNormFor('Сенаж (люцерна / бобовые)', 'balage').hi], [40, 50]);
+  assert.deepStrictEqual([T.dmNormFor('Зерносенаж (однолетние)', 'bunker').lo, T.dmNormFor('Зерносенаж (однолетние)', 'bunker').hi], [30, 40]);
+  assert.deepStrictEqual([T.dmNormFor('Готовый TMR', 'bunker').lo, T.dmNormFor('Готовый TMR', 'bunker').hi], [45, 55]);
+  // Свои границы перекрывают Penn State
+  const custom = T.dmNormFor('Кукурузный силос', 'bunker', { minDm: 32, maxDm: 38 });
+  assert.strictEqual(custom.lo, 32);
+  assert.strictEqual(custom.hi, 38);
+  assert.strictEqual(custom.custom, true);
+});
+
+test('СВ кормов: сушка (с тарой и без), повторности, поправка навески в миксере и валидация', () => {
+  // Без тары: 31.8 / 100 = 31.8 %, рацион 35 %, отклонение -3.2 п.п. -> нужна корректировка
+  const c1 = T.dmCalc({
+    date: '2026-11-28', feed: 'Траншея 1', crop: 'Кукурузный силос', storage: 'bunker',
+    method: 'dry', reps: [{ tare: 0, wet: 100, dry: 31.8 }], rationDm: 35, batchKg: 3200
+  }, st);
+  assert.strictEqual(c1.valid, true);
+  near(c1.dm, 31.8, 'СВ %');
+  near(c1.moisture, 68.2, 'влажность %');
+  near(c1.delta, -3.2, 'отклонение');
+  near(c1.factor, 35 / 31.8, 'коэффициент');
+  near(c1.newBatchKg, 3200 * 35 / 31.8, 'новая загрузка кг');
+  assert.strictEqual(c1.needsAdj, true);
+  assert.strictEqual(c1.opStatus, 'Нужна корректировка');
+  assert.strictEqual(c1.normStatus, 'В норме');
+
+  // С тарой и 2 повторностями (с большим разбросом > 2 п.п.)
+  const c2 = T.dmCalc({
+    date: '2026-11-28', feed: 'Яма 2', crop: 'Сенаж (люцерна / бобовые)', storage: 'bunker',
+    method: 'dry', reps: [{ tare: 140, wet: 240, dry: 176 }, { tare: 140, wet: 240, dry: 180 }],
+    rationDm: 37, applied: false
+  }, st);
+  assert.strictEqual(c2.valid, true);
+  near(c2.dm, 38, 'среднее по 2 повторностям (36 и 40)');
+  near(c2.spread, 4, 'разброс');
+  assert.strictEqual(c2.repWarn, true);
+  assert.strictEqual(c2.opStatus, 'В допуске');
+  assert.strictEqual(c2.normStatus, 'Выше нормы (сухой)');
+  assert.match(c2.riskHint, /Penn State/);
+
+  // Готовый % (БИК / лаб) для TMR ниже 45 %
+  const c3 = T.dmCalc({
+    date: '2026-11-28', feed: 'TMR Группа 1', crop: 'Готовый TMR', method: 'direct', dm: 43.2, rationDm: 46, applied: true
+  }, st);
+  assert.strictEqual(c3.valid, true);
+  assert.strictEqual(c3.opStatus, 'Скорректировано');
+  assert.strictEqual(c3.normStatus, 'Ниже нормы (влажный)');
+  assert.match(c3.riskHint, /45 %/);
+
+  // Невалидные вводы
+  assert.strictEqual(T.dmCalc({ date: '2026-11-28', feed: 'Т1', method: 'dry', reps: [{ tare: 100, wet: 150, dry: 160 }] }, st).valid, false);
+  assert.strictEqual(T.dmCalc({ date: '2026-11-28', feed: 'Т1', method: 'dry', reps: [{ tare: 100, wet: 90, dry: 90 }] }, st).valid, false);
+  assert.strictEqual(T.dmCalc({ date: '2026-11-28', feed: 'Т1', method: 'direct', dm: 105 }, st).valid, false);
+  assert.strictEqual(T.dmCalc({ date: '2026-11-28', feed: 'Т1', method: 'direct', dm: 0 }, st).valid, false);
+});
+
+test('СВ кормов: dmBoard (просрочка и корректировка) и сводка dmSummaryText', () => {
+  const st2 = T.defaults();
+  st2.feeds = [
+    { name: 'Траншея 1', crop: 'Кукурузный силос', storage: 'bunker', rationDm: 35 },
+    { name: 'Траншея 2', crop: 'Сенаж (злаки / травы)', storage: 'bag', rationDm: 36 }
+  ];
+  const recs = [
+    { id: 'd1', kind: 'dm', data: { date: '2026-11-28', feed: 'Траншея 1', crop: 'Кукурузный силос', storage: 'bunker', method: 'direct', dm: 31.5, rationDm: 35, batchKg: 3000 } },
+    { id: 'd2', kind: 'dm', data: { date: '2026-11-20', feed: 'Траншея 2', crop: 'Сенаж (злаки / травы)', storage: 'bag', method: 'direct', dm: 36.2, rationDm: 36 } }
+  ];
+  const board = T.dmBoard(recs, st2, '2026-11-28');
+  assert.strictEqual(board.length, 2);
+  assert.strictEqual(board[0].needsAdj, true);
+  assert.strictEqual(board[0].stale, false);
+  assert.strictEqual(board[1].needsAdj, false);
+  assert.strictEqual(board[1].stale, true);
+
+  const txt = T.dmSummaryText('2026-11-28', [{ data: recs[0].data, calc: T.dmCalc(recs[0].data, st2, st2.feeds[0]) }], st2);
+  assert.match(txt, /СВ кормов · 28\.11\.2026/);
+  assert.match(txt, /Траншея 1: 31,5 %/);
+  assert.match(txt, /нужна корректировка/);
+});
+
+test('Дроблёная солома: нормы Univ. of Guelph / Cornell PRO-DAIRY и оценка структуры', () => {
+  const st = T.defaults();
+  assert.ok(T.KINDS.includes('Дроблёная солома'));
+  assert.deepStrictEqual(st.forage['Дроблёная солома'], [5, 25, 30, 50, 20, 35, null, 20]);
+
+  const good = T.sessionCalc({
+    kind: 'Дроблёная солома',
+    samples: [{ type: 'fresh', point: 1, w: [30, 80, 56, 34] }] // 15 / 40 / 28 / 17 %
+  }, st);
+  assert.strictEqual(good.kind, 'Дроблёная солома');
+  assert.strictEqual(good.struct, 'В норме');
+  assert.deepStrictEqual(good.fl, [0, 0, 0, 0]);
+
+  const bad = T.sessionCalc({
+    kind: 'Дроблёная солома',
+    samples: [{ type: 'fresh', point: 1, w: [64, 44, 44, 48] }] // 32 / 22 / 22 / 24 %
+  }, st);
+  assert.strictEqual(bad.struct, '19 мм ↑ 8 мм ↓ поддон ↑');
+  assert.deepStrictEqual(bad.fl, [1, -1, 0, 1]);
+
+  // Проверка ошибки для готового TMR без группы
+  const noGrp = T.dmCalc({ date: '2026-11-28', crop: 'Готовый TMR', feed: '', method: 'direct', dm: 47 }, st);
+  assert.strictEqual(noGrp.valid, false);
+  assert.strictEqual(noGrp.check, 'Выберите группу коров для TMR');
+});

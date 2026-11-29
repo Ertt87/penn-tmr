@@ -30,8 +30,8 @@
 
   function cls(text) {
     if (!text || text === '—') return '';
-    if (/^(В норме|Однородно|Нет сортировки|ОК)/.test(text)) return 'good';
-    if (/^(Допустимо|Мало|Много|Нет остатков)/.test(text)) return 'warn';
+    if (/^(В норме|Однородно|Нет сортировки|ОК|В допуске|Скорректировано)/.test(text)) return 'good';
+    if (/^(Допустимо|Мало|Много|Нет остатков|Ниже нормы|Выше нормы|СВ рациона не задано)/.test(text)) return 'warn';
     return 'bad';
   }
   function tag(text) {

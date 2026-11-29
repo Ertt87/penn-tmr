@@ -38,7 +38,7 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '1.3.1'
+VERSION = '1.4'
 SCHEMA_VERSION = 1
 FROZEN = bool(getattr(sys, 'frozen', False))
 ROOT = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
@@ -57,7 +57,7 @@ CONFIG_ERROR = None
 NO_CONSOLE = False
 LOG_PATH = None
 NET_INFO = {'port': None, 'addrs': [], 'vpn': False}
-VALID_KINDS = ('session', 'intake', 'manure', 'settings')
+VALID_KINDS = ('session', 'intake', 'manure', 'dm', 'settings')
 ID_RE = re.compile(r'^[A-Za-z0-9._-]{1,80}$')
 DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 BACKUP_NAME_RE = re.compile(r'^tmr-\d{8}\.sqlite$')
@@ -439,12 +439,47 @@ def validate_record(r):
                     _check_num(x, 'масса навоза', lo=0, hi=100000)
             _check_num(data.get('starch'), 'starch', lo=0, hi=100)
             _check_num(data.get('cows'), 'cows', gt=0, hi=100000, integer=True)
+        elif kind == 'dm':
+            if data.get('date') not in (None, ''):
+                _check_iso_date(data['date'])
+            method = data.get('method')
+            if method not in (None, '', 'dry', 'direct'):
+                raise HttpError('Некорректный способ замера СВ', 422)
+            storage = data.get('storage')
+            if storage not in (None, '', 'bunker', 'bag', 'balage'):
+                raise HttpError('Некорректный тип хранения корма', 422)
+            _check_num(data.get('dm'), 'dm', gt=0, hi=100)
+            _check_num(data.get('rationDm'), 'rationDm', gt=0, hi=100)
+            _check_num(data.get('batchKg'), 'batchKg', gt=0, hi=1000000)
+            reps = data.get('reps')
+            if reps is not None:
+                if not isinstance(reps, list) or len(reps) > 10:
+                    raise HttpError('Некорректный список повторностей СВ', 422)
+                for rep in reps:
+                    if not isinstance(rep, dict):
+                        raise HttpError('Каждая повторность СВ должна быть объектом', 422)
+                    _check_num(rep.get('tare'), 'тара', lo=0, hi=100000)
+                    _check_num(rep.get('wet'), 'сырая масса', lo=0, hi=100000)
+                    _check_num(rep.get('dry'), 'сухая масса', lo=0, hi=100000)
+            tags = data.get('tags')
+            if tags is not None and not isinstance(tags, dict):
+                raise HttpError('Поле tags должно быть объектом', 422)
         elif kind == 'settings':
             for lk in ('groups', 'mixers', 'opers', 'users'):
                 lv = data.get(lk)
                 if lv is not None:
                     if not isinstance(lv, list) or len(lv) > 500 or any(not isinstance(it, str) for it in lv):
                         raise HttpError('Список «%s» должен состоять из строк' % lk, 422)
+            feeds = data.get('feeds')
+            if feeds is not None:
+                if not isinstance(feeds, list) or len(feeds) > 200:
+                    raise HttpError('Некорректный список основных кормов', 422)
+                for f in feeds:
+                    if not isinstance(f, dict) or not isinstance(f.get('name'), str):
+                        raise HttpError('Каждый корм в списке feeds должен быть объектом с полем name', 422)
+                    _check_num(f.get('rationDm'), 'rationDm', gt=0, hi=100)
+                    _check_num(f.get('minDm'), 'minDm', gt=0, hi=100)
+                    _check_num(f.get('maxDm'), 'maxDm', gt=0, hi=100)
     return {
         'id': rid,
         'kind': kind,
@@ -507,6 +542,10 @@ def all_records(kind):
 # отметки «что видно на ситах»: ключи как в static/core.js (MARKS)
 MARKS = [('grainWhole', 'целое зерно'), ('grainCracked', 'дроблёное зерно'), ('longFiber', 'длинное волокно'),
          ('mucin', 'слизь'), ('gas', 'пузырьки газа')]
+DM_TAGS = [('rain', 'после дождя / снега'), ('layer', 'новый слой / срез'),
+           ('heating', 'греется край'), ('newPit', 'новая яма / рукав')]
+DM_STORAGE_TO_RU = {'bunker': 'Траншея / курган', 'bag': 'Рукав', 'balage': 'Рулоны в плёнке'}
+DM_STORAGE_FROM_RU = {v.lower(): k for k, v in DM_STORAGE_TO_RU.items()}
 
 PARAM_ORDER = ['cvTarget', 'cvLimit', 'nMin', 'nRec', 'sortThr', 'pefMin', 'pefMax', 'peMin', 'peMax',
                'wMin', 'wMax', 'topMax', 'dmMin', 'd0', 'd1', 'd2', 'd3', 'refMin', 'refMax']
@@ -540,7 +579,10 @@ def export_source():
             if len(w) != 4 or any(not _is_num(x) or x < 0 for x in w) or sum(w) <= 0:
                 continue
             t_label = bj.T_REF if smp.get('type') == 'ref' else (bj.T_TMR if s_kind == 'TMR' else s_kind)
-            tcode = 1 if t_label in (bj.T_TMR, bj.T_REF) else (2 if t_label == bj.T_CS else (3 if t_label == bj.T_HL else None))
+            tcode = (1 if t_label in (bj.T_TMR, bj.T_REF)
+                     else (2 if t_label == bj.T_CS
+                           else (3 if t_label == bj.T_HL
+                                 else (4 if t_label == getattr(bj, 'T_ST', 'Дроблёная солома') else None))))
             if tcode is None:
                 continue
             d = {'date': sdate, 'group': s['group'],
@@ -591,11 +633,63 @@ def export_source():
         row += 1
     if row - bj.M0 > bj.N_MAN:
         raise HttpError('Промывок %d, а книга Excel вмещает %d.' % (row - bj.M0, bj.N_MAN), 422)
-    src = {'journal': journal, 'intake': intake, 'manure': manure}
+    dm_rows, row = {}, bj.DM0
+    for d in sorted((r['data'] for r in all_records('dm')), key=lambda d: (d.get('date') or '', d.get('feed') or '')):
+        if not d.get('date') or not d.get('feed'):
+            continue
+        method = 'direct' if d.get('method') == 'direct' else 'dry'
+        valid_reps = []
+        if method == 'dry':
+            for rep in d.get('reps') or []:
+                t = rep.get('tare') if _is_num(rep.get('tare')) else 0
+                w_val, dry_val = rep.get('wet'), rep.get('dry')
+                if _is_num(w_val) and _is_num(dry_val) and w_val > t and dry_val > t and dry_val <= w_val:
+                    valid_reps.append((t, w_val, dry_val, (dry_val - t) / (w_val - t) * 100.0))
+            if not valid_reps:
+                continue
+        else:
+            if not (_is_num(d.get('dm')) and 0 < d['dm'] <= 100):
+                continue
+        out = {
+            'date': as_date(d['date']),
+            'feed': d['feed'],
+            'crop': d.get('crop') or 'Кукурузный силос',
+            'storage': '' if d.get('crop') == 'Готовый TMR' else DM_STORAGE_TO_RU.get(d.get('storage') or 'bunker', 'Траншея / курган'),
+            'method': 'Готовый %' if method == 'direct' else ('Сушка (%d повт.)' % len(valid_reps) if len(valid_reps) > 1 else 'Сушка'),
+        }
+        if method == 'dry' and len(valid_reps) == 1:
+            t, w_val, dry_val, _ = valid_reps[0]
+            if t:
+                out['tare'] = t
+            out['wet'] = w_val
+            out['dry'] = dry_val
+        elif method == 'dry':
+            out['direct_dm'] = round(sum(x[3] for x in valid_reps) / len(valid_reps), 2)
+        else:
+            out['direct_dm'] = d['dm']
+        if _is_num(d.get('rationDm')):
+            out['ration_dm'] = d['rationDm']
+        if _is_num(d.get('batchKg')):
+            out['batch_kg'] = d['batchKg']
+        if d.get('applied'):
+            out['applied'] = 'Да'
+        t_labels = [label for key, label in DM_TAGS if (d.get('tags') or {}).get(key)]
+        if t_labels:
+            out['tags'] = ', '.join(t_labels)
+        if d.get('comment') not in (None, ''):
+            out['comment'] = d['comment']
+        dm_rows[row] = out
+        row += 1
+    if row - bj.DM0 > bj.N_DM:
+        raise HttpError('Замеров СВ %d, а книга Excel вмещает %d.' % (row - bj.DM0, bj.N_DM), 422)
+    src = {'journal': journal, 'intake': intake, 'manure': manure, 'dm': dm_rows}
     st = next((r['data'] for r in all_records('settings')), None)
     if st and st.get('m'):
         m = st['m']
         src['manure_norms'] = [m.get('topMax', 10), m.get('midMax', 20), m.get('botMin', 50), m.get('starchMax', 3)]
+    if st and st.get('dm'):
+        dm_cfg = st['dm']
+        src['dm_adj_thr'] = dm_cfg.get('adjThr', 2)
     if st:
         p = dict(st.get('p') or {})
         for i, v in enumerate(p.get('d') or []):
@@ -652,9 +746,10 @@ def import_book(path, force=False):
     existing_sessions = all_records('session')
     existing_intakes = all_records('intake')
     existing_manures = all_records('manure')
+    existing_dms = all_records('dm')
     if existing_sessions and not force:
         sys.exit('В базе уже есть замесы. Чтобы всё равно загрузить книгу, добавьте --force.')
-    if existing_sessions or existing_intakes or existing_manures:
+    if existing_sessions or existing_intakes or existing_manures or existing_dms:
         backup_db(prefix='tmr-preimport', force=True)
     try:
         src = bj.read_source(path)
@@ -670,6 +765,7 @@ def import_book(path, force=False):
         sess_by_key.setdefault(k, r)
     int_by_key = {(r['data'].get('date') or '', r['data'].get('group') or ''): r for r in existing_intakes}
     man_by_key = {(r['data'].get('date') or '', r['data'].get('group') or ''): r for r in existing_manures}
+    dm_by_key = {(r['data'].get('date') or '', r['data'].get('feed') or ''): r for r in existing_dms}
 
     sessions, order = {}, []
     for r in sorted(src['journal']):
@@ -730,6 +826,59 @@ def import_book(path, force=False):
         rid = man_by_key[mk]['id'] if mk in man_by_key else _import_id('manure', *mk)
         recs.append({'id': rid, 'kind': 'manure', 'data': rec, 'updatedAt': now, 'author': 'импорт из Excel'})
         n_manure += 1
+    n_dm = 0
+    seen_dm = set()
+    for r in sorted(src.get('dm', {})):
+        d = src['dm'][r]
+        if not d.get('date') or not d.get('feed'):
+            continue
+        iso_date = d['date'].isoformat()
+        dk = (iso_date, str(d['feed']))
+        if dk in seen_dm:
+            continue
+        seen_dm.add(dk)
+        crop = str(d.get('crop') or 'Кукурузный силос')
+        feed_str = str(d['feed']).strip()
+        if crop == 'Готовый TMR':
+            st_code = ''
+            grp = ''
+            for pref in ('TMR · ', 'TMR — ', 'TMR - '):
+                if feed_str.startswith(pref):
+                    grp = feed_str[len(pref):].strip()
+                    break
+        else:
+            st_code = DM_STORAGE_FROM_RU.get(str(d.get('storage') or '').strip().lower(), 'bunker')
+            grp = ''
+        rec = {'date': iso_date, 'feed': feed_str, 'crop': crop, 'storage': st_code}
+        if grp:
+            rec['group'] = grp
+        has_weights = _is_num(d.get('wet')) and _is_num(d.get('dry'))
+        if has_weights:
+            t_val = d['tare'] if _is_num(d.get('tare')) else 0
+            rec['method'] = 'dry'
+            rec['reps'] = [{'tare': t_val, 'wet': d['wet'], 'dry': d['dry']}]
+            if d['wet'] > t_val and d['dry'] > t_val and d['dry'] <= d['wet']:
+                rec['dm'] = round((d['dry'] - t_val) / (d['wet'] - t_val) * 100.0, 2)
+        elif _is_num(d.get('direct_dm')):
+            rec['method'] = 'direct'
+            rec['dm'] = d['direct_dm']
+        else:
+            continue
+        if _is_num(d.get('ration_dm')):
+            rec['rationDm'] = d['ration_dm']
+        if _is_num(d.get('batch_kg')):
+            rec['batchKg'] = d['batch_kg']
+        if str(d.get('applied') or '').strip().lower() in ('да', 'yes', 'true', '1'):
+            rec['applied'] = True
+        text = str(d.get('tags') or '').lower()
+        tags_map = {key: True for key, label in DM_TAGS if label in text}
+        if tags_map:
+            rec['tags'] = tags_map
+        if d.get('comment') not in (None, ''):
+            rec['comment'] = str(d['comment'])
+        rid = dm_by_key[dk]['id'] if dk in dm_by_key else _import_id('dm', *dk)
+        recs.append({'id': rid, 'kind': 'dm', 'data': rec, 'updatedAt': now, 'author': 'импорт из Excel'})
+        n_dm += 1
     if not next((r for r in all_records('settings')), None):
         st = {'groups': src.get('groups') or [], 'mixers': [str(x) for x in src.get('mixers') or []],
               'opers': [str(x) for x in src.get('opers') or []]}
@@ -755,9 +904,12 @@ def import_book(path, force=False):
         mn = src.get('manure_norms')
         if isinstance(mn, (list, tuple)) and len(mn) == 4 and all(isinstance(x, (int, float)) for x in mn):
             st['m'] = {'topMax': mn[0], 'midMax': mn[1], 'botMin': mn[2], 'starchMax': mn[3]}
+        if _is_num(src.get('dm_adj_thr')):
+            st['dm'] = {'adjThr': src['dm_adj_thr']}
         recs.append({'id': 'settings', 'kind': 'settings', 'data': st, 'updatedAt': now, 'author': 'импорт из Excel'})
     push(recs)
-    print('Загружено: замесов %d, строк потребления %d, промывок %d' % (len(order), sum(1 for r in recs if r['kind'] == 'intake'), n_manure))
+    print('Загружено: замесов %d, строк потребления %d, промывок %d, замеров СВ %d' % (
+        len(order), sum(1 for r in recs if r['kind'] == 'intake'), n_manure, n_dm))
 
 
 # ---------------------------------------------------------------- Telegram
@@ -949,13 +1101,7 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == '/api/info':
                 qs = urllib.parse.parse_qs(url.query)
                 if qs.get('refresh', ['0'])[0] == '1':
-                    with NET_LOCK:
-                        now_ts = time.monotonic()
-                        if now_ts - NET_REFRESH_TS >= 2.0:
-                            addrs, vpn = phone_addresses()
-                            NET_INFO['addrs'] = addrs
-                            NET_INFO['vpn'] = vpn
-                            NET_REFRESH_TS = now_ts
+                    get_cached_phone_addresses(max_age=2.0)
                 with db_tx(write=False) as con:
                     did = db_id(con)
                     ep = db_epoch(con)
@@ -1081,7 +1227,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-cache')
+        self.send_header('Cache-Control', 'no-store' if rel == 'sw.js' else 'no-cache')
         self.send_security_headers(ext == '.html')
         self.end_headers()
         self.wfile.write(body)
@@ -1104,6 +1250,122 @@ def lan_addresses():
     return sorted(a for a in out if not a.startswith('127.'))
 
 
+_VPN_DESC_RE = re.compile(
+    r'wireguard|wintun|tap-|amnezia|openvpn|sing-tun|tun2socks|clash|hiddify|'
+    r'nekoray|tailscale|zerotier|nordlynx|protonvpn|outline',
+    re.I,
+)
+_VIRTUAL_DESC_RE = re.compile(
+    r'hyper-v|vethernet|wsl|vmware|virtualbox|npcap|loopback|bluetooth',
+    re.I,
+)
+
+
+def _win32_phone_addresses():
+    """Быстрый опрос IPv4-адресов через Win32 API GetAdaptersAddresses без запуска PowerShell."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _SockAddr(ctypes.Structure):
+        _fields_ = [
+            ('lpSockaddr', ctypes.c_void_p),
+            ('iSockaddrLength', ctypes.c_int),
+        ]
+
+    class _UnicastAddr(ctypes.Structure):
+        pass
+
+    _UnicastAddr._fields_ = [
+        ('Length', wintypes.ULONG),
+        ('Flags', wintypes.DWORD),
+        ('Next', ctypes.POINTER(_UnicastAddr)),
+        ('Address', _SockAddr),
+    ]
+
+    class _SockAddrIn(ctypes.Structure):
+        _fields_ = [
+            ('sin_family', ctypes.c_ushort),
+            ('sin_port', ctypes.c_ushort),
+            ('sin_addr', ctypes.c_ubyte * 4),
+            ('sin_zero', ctypes.c_char * 8),
+        ]
+
+    class _AdapterAddrs(ctypes.Structure):
+        pass
+
+    _AdapterAddrs._fields_ = [
+        ('Length', wintypes.ULONG),
+        ('IfIndex', wintypes.DWORD),
+        ('Next', ctypes.POINTER(_AdapterAddrs)),
+        ('AdapterName', ctypes.c_char_p),
+        ('FirstUnicastAddress', ctypes.POINTER(_UnicastAddr)),
+        ('FirstAnycastAddress', ctypes.c_void_p),
+        ('FirstMulticastAddress', ctypes.c_void_p),
+        ('FirstDnsServerAddress', ctypes.c_void_p),
+        ('DnsSuffix', ctypes.c_wchar_p),
+        ('Description', ctypes.c_wchar_p),
+        ('FriendlyName', ctypes.c_wchar_p),
+        ('PhysicalAddress', ctypes.c_ubyte * 8),
+        ('PhysicalAddressLength', wintypes.DWORD),
+        ('Flags', wintypes.DWORD),
+        ('Mtu', wintypes.DWORD),
+        ('IfType', wintypes.DWORD),
+        ('OperStatus', ctypes.c_int),
+    ]
+
+    iphlpapi = ctypes.WinDLL('iphlpapi')
+    get_adapters = iphlpapi.GetAdaptersAddresses
+    get_adapters.argtypes = [
+        wintypes.ULONG, wintypes.DWORD, ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.POINTER(wintypes.ULONG),
+    ]
+    get_adapters.restype = wintypes.ULONG
+
+    # AF_INET = 2; GAA_FLAG_SKIP_ANYCAST | MULTICAST | DNS_SERVER = 0x000E
+    flags = 0x000E
+    size = wintypes.ULONG(16384)
+    for _ in range(3):
+        buf = ctypes.create_string_buffer(size.value)
+        rc = get_adapters(2, flags, None, buf, ctypes.byref(size))
+        if rc == 0:
+            break
+        if rc != 111:  # ERROR_BUFFER_OVERFLOW
+            return None
+    else:
+        return None
+
+    addrs = []
+    vpn = False
+    ptr = ctypes.cast(buf, ctypes.POINTER(_AdapterAddrs))
+    while ptr:
+        a = ptr.contents
+        if a.OperStatus == 1 and a.IfType != 24:  # IfOperStatusUp, не loopback
+            desc = a.Description or ''
+            name = a.FriendlyName or ''
+            is_vpn = bool(_VPN_DESC_RE.search(desc) or _VPN_DESC_RE.search(name))
+            # Собираем валидные IPv4 unicast-адреса адаптера
+            ips = []
+            u = a.FirstUnicastAddress
+            while u:
+                sa_ptr = u.contents.Address.lpSockaddr
+                if sa_ptr:
+                    sa = ctypes.cast(sa_ptr, ctypes.POINTER(_SockAddrIn)).contents
+                    if sa.sin_family == 2:
+                        ip = '.'.join(str(b) for b in sa.sin_addr)
+                        if not ip.startswith('127.') and not ip.startswith('169.254.'):
+                            ips.append(ip)
+                u = u.contents.Next
+
+            if is_vpn or (a.IfType in (23, 131) and ips and not re.search(r'teredo|isatap|wan miniport', desc, re.I)):
+                vpn = True
+            elif a.IfType in (6, 71) and a.PhysicalAddressLength > 0:
+                if not _VIRTUAL_DESC_RE.search(desc) and not _VIRTUAL_DESC_RE.search(name):
+                    for ip in ips:
+                        addrs.append((ip, name))
+        ptr = a.Next
+    return addrs, vpn
+
+
 def phone_addresses():
     """Адреса, по которым компьютер виден телефону: только настоящие сетевые карты (Wi-Fi, кабель).
 
@@ -1112,26 +1374,28 @@ def phone_addresses():
     """
     if os.name == 'nt':
         try:
-            import subprocess
-            cmd = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
-                   "$phys = Get-NetAdapter -Physical | Where-Object Status -eq 'Up'; "
-                   "$phys | Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | "
-                   "ForEach-Object { 'A|' + $_.IPAddress + '|' + $_.InterfaceAlias }; "
-                   "Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -match "
-                   "'WireGuard|Wintun|TAP-|Amnezia|OpenVPN|sing-tun|tun2socks|Clash|Hiddify|Nekoray|Tailscale|ZeroTier|NordLynx|ProtonVPN|Outline' } | ForEach-Object { 'V|' + $_.Name }")
-            res = subprocess.run(
-                ['powershell', '-NoProfile', '-Command', cmd],
-                capture_output=True,
-                timeout=8,
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
-            )
-            lines = res.stdout.decode('utf-8', 'replace').splitlines()
-            addrs = [tuple(l.split('|')[1:3]) for l in lines if l.startswith('A|') and not l.split('|')[1].startswith('169.254.')]
-            if addrs:
-                return addrs, any(l.startswith('V|') for l in lines)
+            res = _win32_phone_addresses()
+            if res is not None:
+                addrs, vpn = res
+                if addrs:
+                    return addrs, vpn
+                return [(a, '') for a in lan_addresses()], vpn
         except Exception:
             pass                                          # не получилось спросить систему — покажем всё, что знаем
     return [(a, '') for a in lan_addresses()], False
+
+
+def get_cached_phone_addresses(max_age=3.0):
+    """Быстрый кэшированный опрос сетевых адресов для трея и /api/info."""
+    global NET_REFRESH_TS
+    with NET_LOCK:
+        now_ts = time.monotonic()
+        if now_ts - NET_REFRESH_TS >= max_age or not NET_INFO['addrs']:
+            addrs, vpn = phone_addresses()
+            NET_INFO['addrs'] = addrs
+            NET_INFO['vpn'] = vpn
+            NET_REFRESH_TS = now_ts
+        return list(NET_INFO['addrs']), bool(NET_INFO['vpn'])
 
 
 def configure_console():
@@ -1466,7 +1730,7 @@ def main():
                         data_dir=DATA,
                         log_path=LOG_PATH,
                         on_quit=lambda: threading.Thread(target=httpd.shutdown, daemon=True).start(),
-                        refresh_addrs=phone_addresses,
+                        refresh_addrs=get_cached_phone_addresses,
                     )
                     try:
                         tray_app.run()

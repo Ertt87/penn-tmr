@@ -16,7 +16,7 @@
   </a>
   <div class="top-right">
     <button class="top-user" id="top-user" type="button" title="Сменить имя пользователя" hidden></button>
-    <a class="top-help only-phone" href="#/help" aria-label="Как отбирать пробы и сеять" title="Как сеять">?</a>
+    <a class="top-help only-phone" id="top-help" href="#/help" aria-label="Методика: как отбирать пробы и сеять" title="Методика">?</a>
     <button class="sync" id="sync" type="button" title="Состояние сохранения"><span class="sync-dot"></span><span id="sync-text">…</span></button>
   </div>
 </header>
@@ -24,14 +24,18 @@
 <nav class="nav" id="nav" aria-label="Разделы">
   <a href="#/" data-nav="home"><svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg><span>Главная</span></a>
   <a href="#/add" data-nav="add" class="nav-new only-phone"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke-width="2.6"/></svg><span>Внести</span></a>
-  <a href="#/new" data-nav="edit" class="nav-new only-wide"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke-width="2.6"/></svg><span>Просев корма</span></a>
+  <span class="nav-sec only-wide" aria-hidden="true">Замеры и учёт</span>
+  <a href="#/new" data-nav="edit" class="only-wide"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1"/><circle cx="15.5" cy="9.5" r="1"/><circle cx="8.5" cy="14.5" r="1"/><circle cx="15.5" cy="14.5" r="1"/></svg><span>Просев корма</span></a>
+  <a href="#/dm" data-nav="dm" class="only-wide"><svg viewBox="0 0 24 24"><path d="M12 3.5C12 3.5 6 10.2 6 14.5a6 6 0 0 0 12 0C18 10.2 12 3.5 12 3.5z"/><path d="M9.5 15.2a2.6 2.6 0 0 0 2.5 2"/></svg><span>СВ кормов</span></a>
   <a href="#/intake" data-nav="intake" class="only-wide"><svg viewBox="0 0 24 24"><path d="M5 8h14l-1.5 11h-11zM9 8a3 3 0 0 1 6 0"/></svg><span>Потребление</span></a>
-  <a href="#/manure" data-nav="manure" class="only-wide"><svg viewBox="0 0 24 24"><path d="M4 7h16M6 12h12M8 17h8"/><circle cx="6" cy="7" r=".6"/><circle cx="18" cy="12" r=".6"/></svg><span>Навоз</span></a>
+  <a href="#/manure" data-nav="manure" class="only-wide"><svg viewBox="0 0 24 24"><path d="M4 7h16M6 12h12M8 17h8"/><circle cx="6" cy="7" r=".6"/><circle cx="18" cy="12" r=".6"/></svg><span>Промывка навоза</span></a>
+  <span class="nav-sec only-wide" aria-hidden="true">Аналитика</span>
   <a href="#/group" data-nav="group"><svg viewBox="0 0 24 24"><path d="M4 19V5M4 19h16M8 15l4-5 3 3 5-7"/></svg><span>Группы</span></a>
-  <a href="#/history" data-nav="history"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>История</span></a>
+  <a href="#/history" data-nav="history"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Журнал</span></a>
   <a href="#/summary" data-nav="summary" class="only-wide"><svg viewBox="0 0 24 24"><path d="M4 5h16v14H4zM4 10h16M10 10v9"/></svg><span>Сводка</span></a>
+  <span class="nav-sec only-wide" aria-hidden="true">Система</span>
   <a href="#/settings" data-nav="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg><span>Настройки</span></a>
-  <a href="#/help" data-nav="help" class="only-wide"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 1-1 1.7M12 17h.01"/></svg><span>Как сеять</span></a>
+  <a href="#/help" data-nav="help" class="only-wide"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.4-1 1-1 1.7M12 17h.01"/></svg><span>Методика</span></a>
 </nav>
 
 <main id="view" tabindex="-1"></main>

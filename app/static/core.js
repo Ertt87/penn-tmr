@@ -9,7 +9,7 @@
   'use strict';
 
   var SIEVES = ['19 мм', '8 мм', '4 мм', 'Поддон'];
-  var KINDS = ['TMR', 'Кукурузный силос', 'Сенаж'];
+  var KINDS = ['TMR', 'Кукурузный силос', 'Сенаж', 'Дроблёная солома'];
 
   // Значения по умолчанию и их источники — те же, что на листе «Настройки» книги.
   function defaults() {
@@ -22,7 +22,8 @@
       activeNorm: 'TMR — Penn State',
       forage: {
         'Кукурузный силос': [3, 8, 45, 65, 20, 30, null, 10],
-        'Сенаж': [10, 20, 45, 75, 30, 40, null, 10]
+        'Сенаж': [10, 20, 45, 75, 30, 40, null, 10],
+        'Дроблёная солома': [5, 25, 30, 50, 20, 35, null, 20]
       },
       p: {
         cvTarget: 2.5, cvLimit: 5, nMin: 5, nRec: 10, sortThr: 5,
@@ -33,6 +34,9 @@
       },
       // промывка навоза: нормы долей остатка на трёх ситах и подписи сит
       m: { topMax: 10, midMax: 20, botMin: 50, starchMax: 3, lagDays: 3, sieves: ['4,76 мм', '2,38 мм', '1,59 мм'] },
+      // контроль сухого вещества основных кормов (нормы: Penn State Extension)
+      dm: { adjThr: 2, repDiffMax: 2, remindDays: 3 },
+      feeds: [],
       groups: [], mixers: [], opers: [], users: []
     };
   }
@@ -433,8 +437,246 @@
     return { chain: chain, items: items, compare: compare, feedForManure: F, intakeForManure: I };
   }
 
+  // ------------------------------------------------------------ сухое вещество основных кормов (Penn State Extension)
+  var DM_CROPS = [
+    'Кукурузный силос',
+    'Сенаж (люцерна / бобовые)',
+    'Сенаж (злаки / травы)',
+    'Зерносенаж (однолетние)',
+    'Готовый TMR',
+    'Другой корм'
+  ];
+  var DM_STORAGES = [
+    ['bunker', 'Траншея / курган'],
+    ['bag', 'Рукав'],
+    ['balage', 'Рулоны в плёнке']
+  ];
+  var DM_STORAGE_LABEL = { bunker: 'Траншея / курган', bag: 'Рукав', balage: 'Рулоны в плёнке' };
+  var DM_TAGS = [
+    ['rain', 'после дождя / снега'],
+    ['layer', 'новый слой / срез'],
+    ['heating', 'греется край'],
+    ['newPit', 'новая яма / рукав']
+  ];
+  // Нормы СВ (%) строго по Penn State Extension:
+  // «From Harvest to Feed: Understanding Silage Management», табл. 4 (пересчёт из рекомендуемой влажности: 100 - влажн.),
+  // а для готового TMR — Penn State Extension (45–55 % СВ).
+  var DM_NORMS_PSU = {
+    'Кукурузный силос':          { bunker: [30, 35], bag: [30, 40], balage: [30, 40] },
+    'Сенаж (люцерна / бобовые)': { bunker: [30, 35], bag: [30, 40], balage: [40, 50] },
+    'Сенаж (злаки / травы)':     { bunker: [30, 35], bag: [30, 40], balage: [40, 50] },
+    'Зерносенаж (однолетние)':   { bunker: [30, 40], bag: [30, 40], balage: [30, 40] },
+    'Готовый TMR':               { bunker: [45, 55], bag: [45, 55], balage: [45, 55] },
+    'Другой корм':               { bunker: [null, null], bag: [null, null], balage: [null, null] }
+  };
+
+  function dmStoragesForCrop(crop) {
+    if (crop === 'Готовый TMR') return [];
+    if (crop === 'Кукурузный силос' || crop === 'Зерносенаж (однолетние)') return DM_STORAGES.slice(0, 2);
+    return DM_STORAGES;
+  }
+
+  function dmNormFor(crop, storage, feedCfg) {
+    if (feedCfg && (isNum(feedCfg.minDm) || isNum(feedCfg.maxDm))) {
+      return {
+        lo: isNum(feedCfg.minDm) ? feedCfg.minDm : null,
+        hi: isNum(feedCfg.maxDm) ? feedCfg.maxDm : null,
+        custom: true,
+        source: 'свои границы хозяйства'
+      };
+    }
+    var byCrop = DM_NORMS_PSU[crop] || DM_NORMS_PSU['Другой корм'];
+    var stKey = storage && byCrop[storage] ? storage : 'bunker';
+    var pair = byCrop[stKey] || [null, null];
+    var src = crop === 'Готовый TMR'
+      ? 'Penn State Extension (TMR)'
+      : (pair[0] !== null ? 'Penn State Extension (From Harvest to Feed, табл. 4)' : '');
+    return { lo: pair[0], hi: pair[1], custom: false, source: src };
+  }
+
+  function dmRepCalc(rep) {
+    if (!rep) return null;
+    var tare = isNum(rep.tare) ? rep.tare : 0;
+    if (tare < 0) return { valid: false, error: 'Масса тары не может быть отрицательной' };
+    if (!isNum(rep.wet) || !isNum(rep.dry)) return null;
+    var netWet = rep.wet - tare;
+    var netDry = rep.dry - tare;
+    if (netWet <= 0) return { valid: false, error: 'Сырая масса должна быть больше тары' };
+    if (netDry <= 0) return { valid: false, error: 'Сухая масса должна быть больше тары' };
+    if (netDry > netWet) return { valid: false, error: 'Сухая масса не может превышать сырую' };
+    return { valid: true, tare: tare, netWet: netWet, netDry: netDry, dm: netDry / netWet * 100 };
+  }
+
+  function dmCalc(row, st, feedCfg) {
+    var D = (st && st.dm) || { adjThr: 2, repDiffMax: 2, remindDays: 3 };
+    var method = row.method === 'direct' ? 'direct' : 'dry';
+    var crop = row.crop || (feedCfg && feedCfg.crop) || 'Кукурузный силос';
+    var storage = row.storage || (feedCfg && feedCfg.storage) || 'bunker';
+    var r = { valid: false, check: '', method: method, crop: crop, storage: storage, reps: [] };
+
+    if (!row.date) { r.check = 'Нет даты'; return r; }
+    if (!row.feed || !String(row.feed).trim()) {
+      r.check = row.crop === 'Готовый TMR' ? 'Выберите группу коров для TMR' : 'Укажите корм / траншею';
+      return r;
+    }
+
+    var dmVal = null;
+    if (method === 'direct') {
+      if (!isNum(row.dm)) { r.check = 'Укажите сухое вещество, %'; return r; }
+      if (row.dm <= 0 || row.dm > 100) { r.check = 'СВ должно быть от 0 до 100 %'; return r; }
+      dmVal = row.dm;
+    } else {
+      var rawReps = Array.isArray(row.reps) ? row.reps : [];
+      var vals = [], err = '';
+      for (var i = 0; i < rawReps.length; i++) {
+        var rc = dmRepCalc(rawReps[i]);
+        if (!rc) continue;
+        if (!rc.valid) { if (!err) err = rc.error; continue; }
+        r.reps.push(rc);
+        vals.push(rc.dm);
+      }
+      if (err) { r.check = err; return r; }
+      if (!vals.length) { r.check = 'Введите сырую и сухую массу пробы'; return r; }
+      dmVal = mean(vals);
+      if (vals.length >= 2) {
+        r.spread = Math.max.apply(null, vals) - Math.min.apply(null, vals);
+        r.repWarn = r.spread > D.repDiffMax;
+      } else {
+        r.spread = null;
+        r.repWarn = false;
+      }
+    }
+
+    r.valid = true;
+    r.dm = dmVal;
+    r.moisture = 100 - dmVal;
+    r.check = 'ОК';
+
+    var rationDm = isNum(row.rationDm) && row.rationDm > 0 ? row.rationDm
+      : (feedCfg && isNum(feedCfg.rationDm) && feedCfg.rationDm > 0 ? feedCfg.rationDm : null);
+    r.rationDm = rationDm;
+    if (rationDm !== null) {
+      r.delta = dmVal - rationDm;
+      r.factor = rationDm / dmVal;
+      r.pctChange = (r.factor - 1) * 100;
+      r.needsAdj = Math.abs(r.delta) > D.adjThr;
+      r.opStatus = r.needsAdj ? (row.applied ? 'Скорректировано' : 'Нужна корректировка') : 'В допуске';
+      if (isNum(row.batchKg) && row.batchKg > 0) {
+        r.newBatchKg = row.batchKg * r.factor;
+        r.diffBatchKg = r.newBatchKg - row.batchKg;
+      } else {
+        r.newBatchKg = null;
+        r.diffBatchKg = null;
+      }
+    } else {
+      r.delta = null;
+      r.factor = null;
+      r.pctChange = null;
+      r.needsAdj = false;
+      r.opStatus = 'СВ рациона не задано';
+      r.newBatchKg = null;
+      r.diffBatchKg = null;
+    }
+
+    var norm = dmNormFor(crop, storage, feedCfg);
+    r.norm = norm;
+    r.normFl = (isNum(norm.lo) && dmVal < norm.lo) ? -1 : ((isNum(norm.hi) && dmVal > norm.hi) ? 1 : 0);
+    if (!isNum(norm.lo) && !isNum(norm.hi)) r.normStatus = '—';
+    else if (r.normFl === 0) r.normStatus = 'В норме';
+    else if (r.normFl < 0) r.normStatus = 'Ниже нормы (влажный)';
+    else r.normStatus = 'Выше нормы (сухой)';
+
+    r.riskHint = '';
+    if (r.normFl !== 0) {
+      if (crop === 'Готовый TMR') {
+        r.riskHint = r.normFl < 0
+          ? 'СВ готового TMR ниже 45 % — влажная смесь, выше риск вторичной ферментации и неточного разделения на ситах (Penn State Extension).'
+          : 'СВ готового TMR выше 55 % — сухая смесь, коровы сильнее сортируют длинную клетчатку (Penn State Extension).';
+      } else {
+        r.riskHint = r.normFl < 0
+          ? 'Ниже ориентира Penn State — повышенная влажность: выше риск вытекания сока, потерь питательных веществ и клостридиального (маслянокислого) брожения.'
+          : 'Выше ориентира Penn State — слишком сухой корм для этого вида хранения: хуже трамбовка, выше риск согревания на срезе, плесени и потерь СВ.';
+      }
+    }
+
+    var tg = row.tags || {};
+    r.tags = DM_TAGS.filter(function (t) { return tg[t[0]]; }).map(function (t) { return t[1]; });
+    return r;
+  }
+
+  function dmBoard(dmRecords, st, todayIso) {
+    var D = (st && st.dm) || { adjThr: 2, repDiffMax: 2, remindDays: 3 };
+    var feedsCfg = (st && st.feeds) || [];
+    var cfgMap = {};
+    feedsCfg.forEach(function (f) { if (f && f.name) cfgMap[f.name] = f; });
+    var byFeed = {};
+    (dmRecords || []).forEach(function (rec) {
+      var d = rec.data || rec;
+      if (!d || !d.feed) return;
+      var c = dmCalc(d, st, cfgMap[d.feed]);
+      if (!c.valid) return;
+      if (!byFeed[d.feed]) byFeed[d.feed] = [];
+      byFeed[d.feed].push({ rec: rec, data: d, calc: c });
+    });
+    var names = [];
+    feedsCfg.forEach(function (f) { if (f && f.name && names.indexOf(f.name) < 0) names.push(f.name); });
+    Object.keys(byFeed).forEach(function (n) { if (names.indexOf(n) < 0) names.push(n); });
+    var todayD = todayIso ? dayNum(todayIso) : NaN;
+    return names.map(function (name) {
+      var list = (byFeed[name] || []).slice().sort(function (a, b) {
+        return (b.data.date || '').localeCompare(a.data.date || '') || String(b.rec.updatedAt || '').localeCompare(String(a.rec.updatedAt || ''));
+      });
+      var last = list[0] || null;
+      var prev = list[1] || null;
+      var cfg = cfgMap[name] || null;
+      var daysAgo = (last && isNum(todayD) && isNum(dayNum(last.data.date))) ? todayD - dayNum(last.data.date) : null;
+      var stale = daysAgo !== null ? daysAgo > D.remindDays : Boolean(cfg);
+      var needsAdj = Boolean(last && last.calc.needsAdj && !last.data.applied);
+      return {
+        name: name,
+        cfg: cfg,
+        crop: (cfg && cfg.crop) || (last && last.calc.crop) || 'Кукурузный силос',
+        storage: (cfg && cfg.storage) || (last && last.calc.storage) || 'bunker',
+        rationDm: cfg && isNum(cfg.rationDm) ? cfg.rationDm : (last ? last.calc.rationDm : null),
+        last: last,
+        prev: prev,
+        count: list.length,
+        daysAgo: daysAgo,
+        stale: stale,
+        needsAdj: needsAdj
+      };
+    });
+  }
+
+  function dmSummaryText(date, items, st) {
+    var D = (st && st.dm) || { adjThr: 2 };
+    var L = ['СВ кормов · ' + ruDate(date)];
+    items.forEach(function (it) {
+      var d = it.data, c = it.calc;
+      var line = '• ' + d.feed + ': ' + fmt(c.dm, 1) + ' %';
+      if (isNum(c.rationDm)) {
+        line += ' (в рационе ' + fmt(c.rationDm, 1) + ' %, ' + signed(c.delta, 1) + ' п.п. — ' + c.opStatus.toLowerCase();
+        if (c.needsAdj && isNum(c.pctChange)) {
+          line += ': ' + signed(c.pctChange, 1) + ' % к массе';
+          if (isNum(c.newBatchKg)) line += ', ' + fmt(d.batchKg, 0) + ' → ' + fmt(c.newBatchKg, 0) + ' кг';
+        }
+        line += ')';
+      }
+      if (c.normFl !== 0 && c.norm && (isNum(c.norm.lo) || isNum(c.norm.hi))) {
+        line += ' [Penn State: ' + fmt(c.norm.lo, 0) + '–' + fmt(c.norm.hi, 0) + ' %]';
+      }
+      if (c.tags.length) line += ' · ' + c.tags.join(', ');
+      L.push(line);
+    });
+    L.push('Порог корректировки: ±' + fmt(D.adjThr, 1) + ' п.п.');
+    return L.join('\n');
+  }
+
   return {
     MARKS: MARKS, manureCalc: manureCalc, groupInsights: groupInsights,
+    DM_CROPS: DM_CROPS, DM_STORAGES: DM_STORAGES, DM_STORAGE_LABEL: DM_STORAGE_LABEL, DM_TAGS: DM_TAGS,
+    DM_NORMS_PSU: DM_NORMS_PSU, dmStoragesForCrop: dmStoragesForCrop, dmNormFor: dmNormFor,
+    dmRepCalc: dmRepCalc, dmCalc: dmCalc, dmBoard: dmBoard, dmSummaryText: dmSummaryText,
     SIEVES: SIEVES, KINDS: KINDS, defaults: defaults, isNum: isNum, mean: mean, sd: sd, cv: cv,
     fmt: fmt, fix: fix, signed: signed, sampleCalc: sampleCalc, dgm: dgm, sgm: sgm, normsFor: normsFor,
     flags: flags, verdictText: verdictText, sessionCalc: sessionCalc, intakeCalc: intakeCalc,

@@ -103,6 +103,10 @@ class TestStaticAndSecurity(ServerTestBase):
         js_body, js_hdrs = self.get_bytes('/core.js')
         self.assertIn(b'sessionCalc', js_body)
         self.assertEqual(js_hdrs.get('X-Content-Type-Options'), 'nosniff')
+        sw_body, sw_hdrs = self.get_bytes('/sw.js')
+        self.assertIn(b'unregister', sw_body)
+        self.assertEqual(sw_hdrs.get('Cache-Control'), 'no-store')
+        self.assertIn('javascript', sw_hdrs.get('Content-Type') or '')
         self.assertHttpError(404, self.get_bytes, '/../server.py')
 
     def test_csrf_origin_host_and_content_type(self):
@@ -140,6 +144,11 @@ class TestStaticAndSecurity(ServerTestBase):
         # Отрицательная масса и СВ > 100
         self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 's3', 'kind': 'session', 'data': {'samples': [{'w': [-5, 10, 10, 10]}]}}]})
         self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'i1', 'kind': 'intake', 'data': {'date': '2026-11-24', 'group': 'Г1', 'heads': 100, 'fed': 5000, 'dm': 150}}]})
+        # Валидация kind=dm
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'dm1', 'kind': 'dm', 'data': {'date': '2026-11-28', 'feed': 'Т1', 'method': 'bad'}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'dm2', 'kind': 'dm', 'data': {'date': '2026-11-28', 'feed': 'Т1', 'storage': 'tower'}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'dm3', 'kind': 'dm', 'data': {'date': '2026-11-28', 'feed': 'Т1', 'dm': 120}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'dm4', 'kind': 'dm', 'data': {'date': '2026-11-28', 'feed': 'Т1', 'reps': [{'tare': -5, 'wet': 100, 'dry': 30}]}}]})
         # Смена kind у существующей записи запрещена
         self.post_json('/api/push', {'records': [{'id': 'k1', 'kind': 'session', 'data': {'date': '2026-11-24'}}]})
         self.assertHttpError(400, self.post_json, '/api/push', {'records': [{'id': 'k1', 'kind': 'intake', 'data': {'date': '2026-11-24'}}]})
@@ -354,6 +363,10 @@ class TestExcelTelegramAndImport(ServerTestBase):
                 'date': '2026-11-24', 'group': 'ВР гр 6', 'loadNo': 1, 'kind': 'TMR',
                 'mixer': 'Миксер 1', 'dm': 46.5, 'ndf': 30, 'comment': '=1+1', 'samples': samples_13,
             }},
+            {'id': 's_straw', 'kind': 'session', 'data': {
+                'date': '2026-11-27', 'group': 'Солома ячменная', 'loadNo': 1, 'kind': 'Дроблёная солома',
+                'samples': [{'type': 'fresh', 'point': 1, 'w': [30, 80, 56, 34]}],
+            }},
             {'id': 'i1', 'kind': 'intake', 'data': {
                 'date': '2026-11-24', 'group': 'ВР гр 6', 'heads': 180, 'fed': 9400, 'dm': 46.5, 'ref': 250, 'comment': '+10 кг сена',
             }},
@@ -362,14 +375,64 @@ class TestExcelTelegramAndImport(ServerTestBase):
                 'marks': {'grainWhole': True, 'mucin': True},
             }},
             {'id': 'm2', 'kind': 'manure', 'data': {'date': '2026-11-26', 'group': 'ВР гр 6', 'w': [10, None, 100]}},
+            {'id': 'dm1', 'kind': 'dm', 'data': {
+                'date': '2026-11-25', 'feed': 'Траншея 1 (кук. силос)', 'crop': 'Кукурузный силос', 'storage': 'bunker',
+                'method': 'dry', 'reps': [{'tare': 140, 'wet': 240, 'dry': 171.8}], 'dm': 31.8, 'rationDm': 35.0,
+                'batchKg': 3200, 'tags': {'rain': True}, 'comment': '=1+1',
+            }},
+            {'id': 'dm2', 'kind': 'dm', 'data': {
+                'date': '2026-11-26', 'feed': 'Рукав 2 (сенаж)', 'crop': 'Сенаж (люцерна / бобовые)', 'storage': 'bag',
+                'method': 'direct', 'dm': 38.5, 'rationDm': 37.0, 'applied': True,
+            }},
+            {'id': 'dm3', 'kind': 'dm', 'data': {
+                'date': '2026-11-27', 'feed': 'TMR · ВР гр 6', 'crop': 'Готовый TMR', 'storage': '', 'group': 'ВР гр 6',
+                'method': 'direct', 'dm': 47.2, 'rationDm': 48.0,
+            }},
             {'id': 'settings', 'kind': 'settings', 'data': {
                 'groups': ['ВР гр 6'], 'mixers': ['Миксер 1'], 'opers': [],
-                'activeNorm': 'TMR — Miner Institute', 'p': {'cvTarget': 3},
+                'activeNorm': 'TMR — Miner Institute', 'p': {'cvTarget': 3}, 'dm': {'adjThr': 1.5},
             }},
         ]})
 
         raw_xlsx, _ = self.get_bytes('/api/export.xlsx')
         wb = openpyxl.load_workbook(io.BytesIO(raw_xlsx))
+
+        # СВ кормов (Penn State Extension)
+        Dm = wb['СВ кормов']
+        self.assertEqual(Dm['C2'].value, 1.5)
+        self.assertEqual(Dm.cell(4, 2).value, 'Траншея 1 (кук. силос)')
+        self.assertEqual(Dm.cell(4, 3).value, 'Кукурузный силос')
+        self.assertEqual(Dm.cell(4, 4).value, 'Траншея / курган')
+        self.assertEqual([Dm.cell(4, 6).value, Dm.cell(4, 7).value, Dm.cell(4, 8).value], [140, 240, 171.8])
+        self.assertEqual(Dm.cell(4, 14).value, '=1+1')
+        self.assertEqual(Dm.cell(4, 14).data_type, 's')
+        self.assertEqual(Dm.cell(5, 9).value, 38.5)
+        self.assertEqual(Dm.cell(5, 12).value, 'Да')
+        self.assertIn('Рулоны в плёнке', str(Dm.cell(4, 21).value))
+
+        # Проверка roundtrip: экспорт -> импорт -> повторный импорт без дубликатов СВ кормов
+        rt_dir = tempfile.mkdtemp(prefix='tmr-rt-')
+        self.addCleanup(lambda: shutil.rmtree(rt_dir, ignore_errors=True))
+        rt_xlsx = os.path.join(rt_dir, 'out.xlsx')
+        with open(rt_xlsx, 'wb') as f:
+            f.write(raw_xlsx)
+        orig_data, orig_db = server.DATA, server.DB_PATH
+        try:
+            server.DATA, server.DB_PATH = rt_dir, os.path.join(rt_dir, 'tmr.sqlite')
+            server.init_db()
+            server.import_book(rt_xlsx)
+            dms1 = server.all_records('dm')
+            self.assertEqual(len(dms1), 3)
+            self.assertEqual(dms1[0]['data']['feed'], 'Траншея 1 (кук. силос)')
+            self.assertEqual(dms1[0]['data']['reps'], [{'tare': 140, 'wet': 240, 'dry': 171.8}])
+            self.assertEqual(dms1[1]['data']['applied'], True)
+            self.assertEqual(dms1[2]['data']['feed'], 'TMR · ВР гр 6')
+            self.assertEqual(dms1[2]['data']['storage'], '')
+            self.assertEqual(dms1[2]['data'].get('group'), 'ВР гр 6')
+            server.import_book(rt_xlsx, force=True)
+            self.assertEqual(len(server.all_records('dm')), 3)
+        finally:
+            server.DATA, server.DB_PATH = orig_data, orig_db
 
         # Навоз
         Mn = wb['Навоз']
@@ -384,7 +447,8 @@ class TestExcelTelegramAndImport(ServerTestBase):
         self.assertEqual(J.cell(4, 28).value, '=1+1')
         self.assertEqual(J.cell(4, 28).data_type, 's', 'пользовательский комментарий =1+1 должен оставаться строкой, не формулой')
         self.assertEqual(J.cell(17, 4).value, 'Остатки')
-        self.assertIsNone(J.cell(18, 1).value, 'неполная 14-я проба не должна попасть в книгу')
+        self.assertEqual(J.cell(18, 4).value, 'Дроблёная солома')
+        self.assertIsNone(J.cell(19, 1).value, 'неполная 14-я проба не должна попасть в книгу')
 
         # Потребление + формула валидации отрицательного DMI
         P = wb['Потребление']
@@ -495,6 +559,18 @@ class TestExcelTelegramAndImport(ServerTestBase):
         self.assertEqual(self.get_json('/api/sync?since=0')['rev'], rev_after_first)
         backups = os.listdir(os.path.join(self.tmp, 'backup'))
         self.assertTrue(any(f.startswith('tmr-preimport-') for f in backups), backups)
+
+    def test_phone_addresses_fast(self):
+        import time
+        t0 = time.monotonic()
+        addrs, vpn = server.phone_addresses()
+        dt = time.monotonic() - t0
+        self.assertLess(dt, 1.0, f'phone_addresses() работал слишком долго: {dt:.2f}s')
+        self.assertIsInstance(addrs, list)
+        self.assertIsInstance(vpn, bool)
+        c_addrs, c_vpn = server.get_cached_phone_addresses()
+        self.assertIsInstance(c_addrs, list)
+        self.assertIsInstance(c_vpn, bool)
 
 
 if __name__ == '__main__':

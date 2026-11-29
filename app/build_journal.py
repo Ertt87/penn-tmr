@@ -383,9 +383,9 @@ def build(path, demo=False, src=None):
     wb.formats[0].set_font_name('Arial')
     wb.formats[0].set_font_size(10)
     wb.set_properties({
-        'title': 'Журнал просевов TMR' + (' (демо)' if demo else ''),
+        'title': 'Анализ кормления' + (' (демо)' if demo else ''),
         'subject': 'Пенсильванское сито 19 / 8 / 4 мм: структура, однородность, сортировка, СВ кормов',
-        'comments': 'Версия 1.4 от 28.11.2026. Сгенерировано build_journal.py',
+        'comments': 'Версия 1.5 от 29.11.2026. Сгенерировано build_journal.py',
     })
     wb.set_calc_mode('auto')
 
@@ -1060,14 +1060,16 @@ def build(path, demo=False, src=None):
         ws.write_formula(r0, DMI['op_status'], (
             f'=IF(NOT(ISNUMBER({DMc})),"",IF(NOT(ISNUMBER({Del})),"СВ рациона не задано",'
             f'IF(ABS({Del})<={DM_THR},"В допуске",IF({App}="Да","Скорректировано","Нужна корректировка"))))'), ct)
-        # Справочная норма Penn State Extension (табл. 4 From Harvest to Feed + TMR 45-55 %)
-        lo_expr = (f'IF({C}="Готовый TMR",45,IF(AND(OR({C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"),'
+        # Справочная норма Penn State Extension (табл. 4 From Harvest to Feed + TMR 45-55 %, солома 84-90 %)
+        lo_expr = (f'IF({C}="Готовый TMR",45,IF({C}="Дроблёная солома",84,'
+                   f'IF(AND(OR({C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"),'
                    f'{D_}="Рулоны в плёнке"),40,IF(OR({C}="Кукурузный силос",{C}="Сенаж (люцерна / бобовые)",'
-                   f'{C}="Сенаж (злаки / травы)",{C}="Зерносенаж (однолетние)"),30,"")))')
-        hi_expr = (f'IF({C}="Готовый TMR",55,IF(AND(OR({C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"),'
+                   f'{C}="Сенаж (злаки / травы)",{C}="Зерносенаж (однолетние)"),30,""))))')
+        hi_expr = (f'IF({C}="Готовый TMR",55,IF({C}="Дроблёная солома",90,'
+                   f'IF(AND(OR({C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"),'
                    f'{D_}="Рулоны в плёнке"),50,IF(OR({C}="Зерносенаж (однолетние)",'
                    f'AND({D_}="Рукав",OR({C}="Кукурузный силос",{C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"))),40,'
-                   f'IF(OR({C}="Кукурузный силос",{C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"),35,""))))')
+                   f'IF(OR({C}="Кукурузный силос",{C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"),35,"")))))')
         ws.write_formula(r0, DMI['psu_norm'], f'=IF(NOT(ISNUMBER({DMc})),"",IF({lo_expr}="","—",{lo_expr}&"–"&{hi_expr}&" %"))', cg)
         ws.write_formula(r0, DMI['norm_status'], (
             f'=IF(NOT(ISNUMBER({DMc})),"",IF({lo_expr}="","—",'
@@ -1086,7 +1088,7 @@ def build(path, demo=False, src=None):
         'maximum': datetime.date(2100, 1, 1), 'error_title': 'Дата', 'error_message': 'Введите дату замера.'})
     ws.data_validation(*dmrng('crop'), {
         'validate': 'list', 'source': ['Кукурузный силос', 'Сенаж (люцерна / бобовые)', 'Сенаж (злаки / травы)',
-                                       'Зерносенаж (однолетние)', 'Готовый TMR', 'Другой корм'],
+                                       'Зерносенаж (однолетние)', 'Дроблёная солома', 'Готовый TMR', 'Другой корм'],
         'error_title': 'Вид корма', 'error_message': 'Выберите вид корма из списка.'})
     ws.data_validation(*dmrng('storage'), {
         'validate': 'list', 'source': ['Траншея / курган', 'Рукав', 'Рулоны в плёнке'],
@@ -1805,8 +1807,8 @@ def build(path, demo=False, src=None):
     yl = F(text_wrap=True, valign='top', bg_color='#FFF9DB', border=1, border_color='#BFBFBF')
     gr = F(text_wrap=True, valign='top', bg_color='#F2F2F2', border=1, border_color='#BFBFBF')
     lines = [
-        (h1, 'Журнал просевов TMR — Пенсильванское сито 19 / 8 / 4 мм' + (' (ДЕМО-ДАННЫЕ)' if demo else '')),
-        (hint, 'Версия 1.4 от 28.11.2026. Заменяет файл «Пенсельванское сито.xlsx»: те же расчёты Penn State, '
+        (h1, 'Анализ кормления — Пенсильванское сито 19 / 8 / 4 мм' + (' (ДЕМО-ДАННЫЕ)' if demo else '')),
+        (hint, 'Версия 1.5 от 29.11.2026. Заменяет файл «Пенсельванское сито.xlsx»: те же расчёты Penn State, '
                'плюс журнал, однородность смешивания, сортировка, потребление, промывка навоза и контроль СВ кормов.'),
         (None, ''),
         (h2, 'ЦВЕТА'),

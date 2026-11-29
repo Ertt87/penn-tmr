@@ -1,4 +1,4 @@
-/* Хранилище и синхронизация «Просевы TMR» с общей базой. */
+/* Хранилище и синхронизация «Анализ кормления» с общей базой. */
 (function (root) {
   'use strict';
   var T = root.TMR;
@@ -21,7 +21,7 @@
     }
   };
 
-  var NEED_SERVER = '1.4';
+  var NEED_SERVER = '1.5';
   var state = {
     recs: LS.get('tmr.recs', {}),
     outbox: LS.get('tmr.outbox', []),
@@ -325,10 +325,11 @@
     if (!name) return;
     var idx = -1;
     for (var i = 0; i < st.feeds.length; i++) if (st.feeds[i].name === name) { idx = i; break; }
+    var noStorage = feedObj.crop === 'Готовый TMR' || feedObj.crop === 'Дроблёная солома';
     var clean = {
       name: name,
       crop: String(feedObj.crop || 'Кукурузный силос'),
-      storage: feedObj.crop === 'Готовый TMR' ? '' : String(feedObj.storage || 'bunker'),
+      storage: noStorage ? '' : String(feedObj.storage || 'bunker'),
       rationDm: T.isNum(feedObj.rationDm) ? feedObj.rationDm : null,
       minDm: T.isNum(feedObj.minDm) ? feedObj.minDm : null,
       maxDm: T.isNum(feedObj.maxDm) ? feedObj.maxDm : null,
@@ -346,14 +347,15 @@
     if (existing) {
       existing.rationDm = rounded;
       if (crop) existing.crop = crop;
-      if (crop === 'Готовый TMR' || existing.crop === 'Готовый TMR') existing.storage = '';
+      if (existing.crop === 'Готовый TMR' || existing.crop === 'Дроблёная солома') existing.storage = '';
       else if (storage) existing.storage = storage;
       if (group !== undefined) existing.group = group || '';
     } else {
+      var noStorage = crop === 'Готовый TMR' || crop === 'Дроблёная солома';
       st.feeds.push({
         name: String(feedName),
         crop: String(crop || 'Кукурузный силос'),
-        storage: String(storage || 'bunker'),
+        storage: noStorage ? '' : String(storage || 'bunker'),
         rationDm: rounded,
         minDm: null,
         maxDm: null,
@@ -405,6 +407,64 @@
       }
     });
     return best ? { dm: best.dm, date: best.date, source: best.source } : null;
+  }
+
+  // Корма/ямы из реестра «СВ кормов», истории замеров СВ и прошлых просевов для выбранного вида просева.
+  function feedsForKind(kind) {
+    if (!kind || kind === 'TMR') return [];
+    var crops = T.cropsForKind(kind), st = settings(), out = [];
+    var pushName = function (n) { if (n && out.indexOf(n) < 0) out.push(n); };
+    st.feeds.forEach(function (f) { if (f && f.name && crops.indexOf(f.crop) >= 0) pushName(f.name); });
+    dms().forEach(function (r) { var d = r.data || {}; if (d.feed && crops.indexOf(d.crop) >= 0) pushName(d.feed); });
+    sessions().forEach(function (r) { var d = r.data || {}; if (d.kind === kind && d.group) pushName(d.group); });
+    st.feeds.forEach(function (f) { if (f && f.name && f.crop === 'Другой корм') pushName(f.name); });
+    return out;
+  }
+
+  // Последнее известное СВ ямы/партии корма (из «СВ кормов» или настроек ямы).
+  function latestFeedDm(feedName, date) {
+    if (!feedName) return null;
+    var st = settings(), cfg = findFeed(feedName), targetD = date ? T.dayNum(date) : NaN;
+    var best = null;
+    dms().forEach(function (r) {
+      var d = r.data || {};
+      if (d.feed !== feedName || d.crop === 'Готовый TMR') return;
+      var c = T.dmCalc(d, st, cfg);
+      if (!c.valid) return;
+      var day = T.dayNum(d.date);
+      if (!T.isNum(day)) return;
+      var onOrBefore = T.isNum(targetD) ? (day <= targetD ? 1 : 0) : 1;
+      var uStr = String(r.updatedAt || '');
+      if (!best || onOrBefore > best.onOrBefore ||
+          (onOrBefore === best.onOrBefore && (day > best.day || (day === best.day && uStr.localeCompare(best.updated) > 0)))) {
+        best = { dm: Math.round(c.dm * 10) / 10, date: d.date, rationDm: c.rationDm, crop: c.crop, storage: c.storage,
+                 day: day, onOrBefore: onOrBefore, updated: uStr };
+      }
+    });
+    if (best) {
+      return { dm: best.dm, date: best.date, rationDm: best.rationDm, crop: best.crop, storage: best.storage, hasMeas: true };
+    }
+    if (cfg && cfg.crop !== 'Готовый TMR') {
+      return { dm: null, date: '', rationDm: T.isNum(cfg.rationDm) ? cfg.rationDm : null, crop: cfg.crop, storage: cfg.storage || '', hasMeas: false };
+    }
+    return null;
+  }
+
+  // Последний просев конкретной ямы/партии (для отображения в карточке на экране «СВ кормов»).
+  function latestFeedSift(feedName, crop) {
+    if (!feedName) return null;
+    var st = settings(), wantKind = crop ? T.kindForCrop(crop) : null, fallback = null;
+    var listS = sessions();
+    for (var i = 0; i < listS.length; i++) {
+      var r = listS[i], d = r.data || {};
+      if (!d.kind || d.kind === 'TMR' || d.group !== feedName) continue;
+      var c = T.sessionCalc(d, st);
+      if (!c.n) continue;
+      var hit = { id: r.id, date: d.date, kind: d.kind, calc: c };
+      if (!wantKind || d.kind === wantKind) return hit;
+      if (!fallback) fallback = hit;
+    }
+    return fallback;
   }
 
   function dmForTmr(date, group) {
@@ -495,6 +555,9 @@
     updateFeedRationDm: updateFeedRationDm,
     dmForTmr: dmForTmr,
     latestTmrDm: latestTmrDm,
+    feedsForKind: feedsForKind,
+    latestFeedDm: latestFeedDm,
+    latestFeedSift: latestFeedSift,
     allData: allData,
     getRec: getRec,
     intakeFor: intakeFor,

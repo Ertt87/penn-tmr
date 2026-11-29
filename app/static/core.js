@@ -1,5 +1,5 @@
 /*
- * Расчётное ядро «Просевы TMR»: те же формулы, что в книге «Журнал просевов TMR 1.1.xlsx».
+ * Расчётное ядро «Анализ кормления»: те же формулы, что в книге Excel.
  * Без интерфейса и без сети — работает и в браузере, и в Node (тесты в tests/core.test.js).
  */
 (function (root, factory) {
@@ -111,12 +111,19 @@
     return b ? a / b : null;
   }
 
+  function sampleWeightRange(kind, st) {
+    var P = (st && st.p) || defaults().p;
+    if (kind === 'TMR') return { min: P.wMin, max: P.wMax, note: '~1,4 л — мерный стакан Penn State' };
+    if (kind === 'Дроблёная солома') return { min: 60, max: 150, note: '~1,4–2 л сухой рыхлой соломы, без уплотнения' };
+    return { min: 250, max: 500, note: '~1,4 л рыхлой массы без утрамбовки' };
+  }
+
   /*
    * Замес целиком. session = {kind, ndf, dm, samples:[{type:'fresh'|'ref', point, w:[4], hours, refpct}]}
    */
   function sessionCalc(session, st) {
     var kind = session.kind || 'TMR';
-    var norms = normsFor(kind, st), P = st.p;
+    var norms = normsFor(kind, st), P = st.p, wRange = sampleWeightRange(kind, st);
     var rows = [], refs = [];
     (session.samples || []).forEach(function (s, idx) {
       var c = sampleCalc(s.w);
@@ -126,11 +133,11 @@
       else {
         row.fl = flags(c.p, norms);
         row.verdict = verdictText(row.fl);
-        row.weightWarn = kind === 'TMR' && (c.total < P.wMin || c.total > P.wMax);
+        row.weightWarn = c.total < wRange.min || c.total > wRange.max;
         rows.push(row);
       }
     });
-    var r = { kind: kind, norms: norms, rows: rows, refRows: refs, n: rows.length, nref: refs.length };
+    var r = { kind: kind, norms: norms, wRange: wRange, rows: rows, refRows: refs, n: rows.length, nref: refs.length };
     if (rows.length) {
       var col = function (i) { return rows.map(function (x) { return x.p[i]; }); };
       var bots = rows.map(function (x) { return x.bot; });
@@ -180,7 +187,7 @@
     if (kind === 'TMR' && r.n && r.n < P.nRec) notes.push('Проб меньше ' + P.nRec + ' — оценка однородности ориентировочная.');
     if (isNum(session.dm) && session.dm < P.dmMin) notes.push('СВ ниже ' + P.dmMin + ' % — просев может быть неточным.');
     if (r.mean && r.mean[0] > P.topMax) notes.push('На сите 19 мм больше ' + P.topMax + ' % — средний размер частиц неточен.');
-    if (rows.some(function (x) { return x.weightWarn; })) notes.push('Есть пробы с навеской вне ' + P.wMin + '–' + P.wMax + ' г.');
+    if (rows.some(function (x) { return x.weightWarn; })) notes.push('Есть пробы с навеской вне ' + wRange.min + '–' + wRange.max + ' г.');
     r.notes = notes;
     return r;
   }
@@ -443,9 +450,22 @@
     'Сенаж (люцерна / бобовые)',
     'Сенаж (злаки / травы)',
     'Зерносенаж (однолетние)',
+    'Дроблёная солома',
     'Готовый TMR',
     'Другой корм'
   ];
+  var KIND_CROPS = {
+    'TMR': ['Готовый TMR'],
+    'Кукурузный силос': ['Кукурузный силос'],
+    'Сенаж': ['Сенаж (люцерна / бобовые)', 'Сенаж (злаки / травы)', 'Зерносенаж (однолетние)'],
+    'Дроблёная солома': ['Дроблёная солома']
+  };
+  function cropsForKind(kind) { return (KIND_CROPS[kind] || []).slice(); }
+  function kindForCrop(crop) {
+    for (var k in KIND_CROPS) if (KIND_CROPS[k].indexOf(crop) >= 0) return k;
+    return null;
+  }
+  function defaultCropForKind(kind) { return (KIND_CROPS[kind] && KIND_CROPS[kind][0]) || 'Кукурузный силос'; }
   var DM_STORAGES = [
     ['bunker', 'Траншея / курган'],
     ['bag', 'Рукав'],
@@ -466,12 +486,13 @@
     'Сенаж (люцерна / бобовые)': { bunker: [30, 35], bag: [30, 40], balage: [40, 50] },
     'Сенаж (злаки / травы)':     { bunker: [30, 35], bag: [30, 40], balage: [40, 50] },
     'Зерносенаж (однолетние)':   { bunker: [30, 40], bag: [30, 40], balage: [30, 40] },
+    'Дроблёная солома':         { bunker: [84, 90], bag: [84, 90], balage: [84, 90] },
     'Готовый TMR':               { bunker: [45, 55], bag: [45, 55], balage: [45, 55] },
     'Другой корм':               { bunker: [null, null], bag: [null, null], balage: [null, null] }
   };
 
   function dmStoragesForCrop(crop) {
-    if (crop === 'Готовый TMR') return [];
+    if (crop === 'Готовый TMR' || crop === 'Дроблёная солома') return [];
     if (crop === 'Кукурузный силос' || crop === 'Зерносенаж (однолетние)') return DM_STORAGES.slice(0, 2);
     return DM_STORAGES;
   }
@@ -490,7 +511,9 @@
     var pair = byCrop[stKey] || [null, null];
     var src = crop === 'Готовый TMR'
       ? 'Penn State Extension (TMR)'
-      : (pair[0] !== null ? 'Penn State Extension (From Harvest to Feed, табл. 4)' : '');
+      : crop === 'Дроблёная солома'
+        ? 'Penn State / Cornell (сухая солома 84–90 % СВ)'
+        : (pair[0] !== null ? 'Penn State Extension (From Harvest to Feed, табл. 4)' : '');
     return { lo: pair[0], hi: pair[1], custom: false, source: src };
   }
 
@@ -592,6 +615,10 @@
         r.riskHint = r.normFl < 0
           ? 'СВ готового TMR ниже 45 % — влажная смесь, выше риск вторичной ферментации и неточного разделения на ситах (Penn State Extension).'
           : 'СВ готового TMR выше 55 % — сухая смесь, коровы сильнее сортируют длинную клетчатку (Penn State Extension).';
+      } else if (crop === 'Дроблёная солома') {
+        r.riskHint = r.normFl < 0
+          ? 'СВ соломы ниже 84 % — повышенная влажность, выше риск плесени и самосогревания при хранении.'
+          : 'СВ соломы выше 90 % — очень сухая и ломкая солома, легко переизмельчается в труху при дроблении.';
       } else {
         r.riskHint = r.normFl < 0
           ? 'Ниже ориентира Penn State — повышенная влажность: выше риск вытекания сока, потерь питательных веществ и клостридиального (маслянокислого) брожения.'
@@ -629,14 +656,18 @@
       var last = list[0] || null;
       var prev = list[1] || null;
       var cfg = cfgMap[name] || null;
+      var crop = (cfg && cfg.crop) || (last && last.calc.crop) || 'Кукурузный силос';
+      var storage = (crop === 'Готовый TMR' || crop === 'Дроблёная солома') ? '' : ((cfg && cfg.storage) || (last && last.calc.storage) || 'bunker');
       var daysAgo = (last && isNum(todayD) && isNum(dayNum(last.data.date))) ? todayD - dayNum(last.data.date) : null;
-      var stale = daysAgo !== null ? daysAgo > D.remindDays : Boolean(cfg);
+      var stale = crop === 'Дроблёная солома'
+        ? (daysAgo !== null && daysAgo > Math.max(D.remindDays, 14))
+        : (daysAgo !== null ? daysAgo > D.remindDays : Boolean(cfg));
       var needsAdj = Boolean(last && last.calc.needsAdj && !last.data.applied);
       return {
         name: name,
         cfg: cfg,
-        crop: (cfg && cfg.crop) || (last && last.calc.crop) || 'Кукурузный силос',
-        storage: (cfg && cfg.storage) || (last && last.calc.storage) || 'bunker',
+        crop: crop,
+        storage: storage,
         rationDm: cfg && isNum(cfg.rationDm) ? cfg.rationDm : (last ? last.calc.rationDm : null),
         last: last,
         prev: prev,
@@ -676,6 +707,8 @@
     MARKS: MARKS, manureCalc: manureCalc, groupInsights: groupInsights,
     DM_CROPS: DM_CROPS, DM_STORAGES: DM_STORAGES, DM_STORAGE_LABEL: DM_STORAGE_LABEL, DM_TAGS: DM_TAGS,
     DM_NORMS_PSU: DM_NORMS_PSU, dmStoragesForCrop: dmStoragesForCrop, dmNormFor: dmNormFor,
+    cropsForKind: cropsForKind, kindForCrop: kindForCrop, defaultCropForKind: defaultCropForKind,
+    sampleWeightRange: sampleWeightRange,
     dmRepCalc: dmRepCalc, dmCalc: dmCalc, dmBoard: dmBoard, dmSummaryText: dmSummaryText,
     SIEVES: SIEVES, KINDS: KINDS, defaults: defaults, isNum: isNum, mean: mean, sd: sd, cv: cv,
     fmt: fmt, fix: fix, signed: signed, sampleCalc: sampleCalc, dgm: dgm, sgm: sgm, normsFor: normsFor,

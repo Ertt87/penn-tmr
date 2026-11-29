@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Тег релиза (например v1.4; оставьте пустым — только сборка артефакта)'
+        description: 'Тег релиза (например v1.5; оставьте пустым — только сборка артефакта)'
         required: false
         default: ''
         type: string
@@ -95,7 +95,7 @@ jobs:
                           break
                   except Exception:
                       time.sleep(0.25)
-              assert info and info["version"] == "1.4", info
+              assert info and info["version"] == "1.5", info
               with opener.open(base + "/", timeout=5) as r:
                   assert r.status == 200
                   assert r.headers.get("X-Content-Type-Options") == "nosniff"
@@ -144,7 +144,7 @@ jobs:
           $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.release_tag }}".Trim() }
           if (-not $tag) { throw "Empty release tag" }
           $notes = @"
-          ### Просевы TMR ($tag)
+          ### Анализ кормления ($tag)
 
           - Скачайте **TMR.exe**, положите в отдельную папку и запустите двойным кликом (Python не требуется).
           - Приложение откроется в браузере и свернётся в иконку возле часов (без окна терминала; правый клик по иконке → **Выход**).
@@ -158,6 +158,6 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
               gh release upload $tag dist/TMR.exe --clobber
           } else {
-              gh release create $tag dist/TMR.exe --title "Просевы TMR $tag" --notes-file $notesPath
+              gh release create $tag dist/TMR.exe --title "Анализ кормления $tag" --notes-file $notesPath
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

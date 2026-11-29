@@ -231,7 +231,7 @@ def load_tray_icon(exe_path):
 
 
 class TrayApp:
-    """Системный трей приложения «Просевы TMR»."""
+    """Системный трей приложения «Анализ кормления»."""
 
     def __init__(self, version, port, local_url, addrs, vpn, data_dir, log_path, on_quit, refresh_addrs=None):
         self.version = version
@@ -261,7 +261,7 @@ class TrayApp:
         nid.uFlags = flags
         nid.uCallbackMessage = WM_TRAY
         nid.hIcon = self._hicon
-        nid.szTip = ('Просевы TMR v%s · localhost:%d' % (self.version, self.port))[:127]
+        nid.szTip = ('Анализ кормления v%s · localhost:%d' % (self.version, self.port))[:127]
         if info_text:
             nid.szInfoTitle = info_title[:63]
             nid.szInfo = info_text[:255]
@@ -355,7 +355,7 @@ class TrayApp:
         elif CMD_ADDR_BASE <= cmd < CMD_ADDR_BASE + len(addr_urls):
             url = addr_urls[cmd - CMD_ADDR_BASE]
             if copy_to_clipboard(url):
-                self._notify('Просевы TMR', 'Адрес скопирован: ' + url)
+                self._notify('Анализ кормления', 'Адрес скопирован: ' + url)
 
     def _handle_msg(self, hwnd, msg, wparam, lparam):
         if msg == self._wm_taskbar and self._wm_taskbar:

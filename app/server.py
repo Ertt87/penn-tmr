@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-«Просевы TMR» — сервер общей базы для фермы.
+«Анализ кормления» — сервер общей базы для фермы.
 
 Раздаёт страницу приложения и хранит записи всех устройств в одном файле SQLite.
 Нужен только Python 3.8+; сторонние библиотеки не требуются (для выгрузки в Excel
@@ -38,7 +38,7 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = '1.4'
+VERSION = '1.5'
 SCHEMA_VERSION = 1
 FROZEN = bool(getattr(sys, 'frozen', False))
 ROOT = os.path.dirname(os.path.abspath(sys.executable if FROZEN else __file__))
@@ -654,7 +654,7 @@ def export_source():
             'date': as_date(d['date']),
             'feed': d['feed'],
             'crop': d.get('crop') or 'Кукурузный силос',
-            'storage': '' if d.get('crop') == 'Готовый TMR' else DM_STORAGE_TO_RU.get(d.get('storage') or 'bunker', 'Траншея / курган'),
+            'storage': '' if d.get('crop') in ('Готовый TMR', 'Дроблёная солома') else DM_STORAGE_TO_RU.get(d.get('storage') or 'bunker', 'Траншея / курган'),
             'method': 'Готовый %' if method == 'direct' else ('Сушка (%d повт.)' % len(valid_reps) if len(valid_reps) > 1 else 'Сушка'),
         }
         if method == 'dry' and len(valid_reps) == 1:
@@ -846,6 +846,10 @@ def import_book(path, force=False):
                 if feed_str.startswith(pref):
                     grp = feed_str[len(pref):].strip()
                     break
+        elif crop == 'Дроблёная солома':
+            raw_st = str(d.get('storage') or '').strip().lower()
+            st_code = DM_STORAGE_FROM_RU.get(raw_st, '') if raw_st else ''
+            grp = ''
         else:
             st_code = DM_STORAGE_FROM_RU.get(str(d.get('storage') or '').strip().lower(), 'bunker')
             grp = ''
@@ -1125,7 +1129,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(trash_records())
             if url.path == '/api/export.xlsx':
                 body = export_xlsx()
-                name = 'Журнал просевов TMR %s.xlsx' % datetime.date.today().strftime('%d.%m.%Y')
+                name = 'Анализ кормления %s.xlsx' % datetime.date.today().strftime('%d.%m.%Y')
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + urllib.parse.quote(name))
@@ -1417,7 +1421,7 @@ def configure_console():
     if os.name == 'nt':
         try:
             k32 = ctypes.windll.kernel32
-            k32.SetConsoleTitleW('Просевы TMR v' + VERSION)
+            k32.SetConsoleTitleW('Анализ кормления v' + VERSION)
             handle = k32.GetStdHandle(-10)
             mode = ctypes.c_uint()
             if handle and k32.GetConsoleMode(handle, ctypes.byref(mode)):
@@ -1600,7 +1604,7 @@ def notify_error(message, log_path=None):
             full = str(message)
             if log_path:
                 full += '\n\nПодробности сохранены в:\n' + log_path
-            tray.show_error_box('Просевы TMR — ошибка запуска', full)
+            tray.show_error_box('Анализ кормления — ошибка запуска', full)
             return
         except Exception:
             pass
@@ -1633,7 +1637,7 @@ def main():
             setup_file_logging()
             db_lock = acquire_db_lock(DB_PATH)
             if db_lock is None:
-                sys.exit('Приложение сейчас запущено с этой базой. Закройте «Просевы TMR» (правый клик по иконке возле часов → Выход) и повторите импорт.')
+                sys.exit('Приложение сейчас запущено с этой базой. Закройте «Анализ кормления» (правый клик по иконке возле часов → Выход) и повторите импорт.')
             try:
                 init_db()
                 return import_book(imp_arg, '--force' in args)
@@ -1661,13 +1665,13 @@ def main():
                     break
             if found_port:
                 url = 'http://localhost:%d' % found_port
-                print('«Просевы TMR» уже запущены: %s' % url, flush=True)
+                print('«Анализ кормления» уже запущены: %s' % url, flush=True)
                 if not no_browser:
                     webbrowser.open(url)
                 if not NO_CONSOLE:
                     pause_if_frozen()
                 return
-            sys.exit('Другой экземпляр «Просевы TMR» уже работает с этой базой данных (%s).' % DB_PATH)
+            sys.exit('Другой экземпляр «Анализ кормления» уже работает с этой базой данных (%s).' % DB_PATH)
         stop_bg = threading.Event()
         try:
             setup_file_logging()
@@ -1698,7 +1702,7 @@ def main():
             NET_INFO['addrs'] = addrs
             NET_INFO['vpn'] = vpn
             local_url = 'http://localhost:%d' % port
-            print('«Просевы TMR» v%s запущены. База: %s' % (VERSION, DB_PATH), flush=True)
+            print('«Анализ кормления» v%s запущены. База: %s' % (VERSION, DB_PATH), flush=True)
             print('На этом компьютере:      %s' % local_url, flush=True)
             for a, name in addrs:
                 print('С телефона:              http://%s:%d%s' % (a, port, '   (%s)' % name if name else ''), flush=True)

@@ -228,7 +228,7 @@
       inner = inner.replace('<svg ', '<svg x="' + pad + '" y="' + y + '" width="' + (W - 2 * pad) + '" height="' + (chartH - 20) + '" ').replace(/style="[^"]*"/, '');
       s += inner;
     }
-    s += '<text x="' + pad + '" y="' + (H - 14) + '" font-size="12" fill="' + C.muted + '">Просевы TMR · пенсильванское сито 19 / 8 / 4 мм</text>';
+    s += '<text x="' + pad + '" y="' + (H - 14) + '" font-size="12" fill="' + C.muted + '">Анализ кормления · пенсильванское сито 19 / 8 / 4 мм</text>';
     return { svg: s + '</svg>', w: W, h: H };
   }
 

@@ -1,4 +1,4 @@
-/* «Просевы TMR» — маршрутизатор и точка входа. */
+/* «Анализ кормления» — маршрутизатор и точка входа. */
 (function (root) {
   'use strict';
   var S = root.Store, U = root.UI, V = root.Views;
@@ -25,17 +25,17 @@
   var renderSeq = 0;
   var pendingRemoteRender = false;
   var TITLES = {
-    home: 'Просевы TMR',
-    add: 'Что внести — Просевы TMR',
-    edit: 'Просев корма — Просевы TMR',
-    intake: 'Потребление — Просевы TMR',
-    manure: 'Промывка навоза — Просевы TMR',
-    dm: 'СВ кормов — Просевы TMR',
-    group: 'Группы — Просевы TMR',
-    history: 'Журнал — Просевы TMR',
-    summary: 'Сводка — Просевы TMR',
-    settings: 'Настройки — Просевы TMR',
-    help: 'Методика — Просевы TMR'
+    home: 'Анализ кормления',
+    add: 'Что внести — Анализ кормления',
+    edit: 'Просев корма — Анализ кормления',
+    intake: 'Потребление — Анализ кормления',
+    manure: 'Промывка навоза — Анализ кормления',
+    dm: 'СВ кормов — Анализ кормления',
+    group: 'Группы — Анализ кормления',
+    history: 'Журнал — Анализ кормления',
+    summary: 'Сводка — Анализ кормления',
+    settings: 'Настройки — Анализ кормления',
+    help: 'Методика — Анализ кормления'
   };
 
   function decodeId(raw) {
@@ -76,17 +76,17 @@
     S.updateUserBadge();
 
     if (!S.state.user) {
-      document.title = 'Вход — Просевы TMR';
+      document.title = 'Вход — Анализ кормления';
       V.viewWho();
     } else if (key === 'new') {
-      V.newSession();
+      V.newSession(parts[1] ? decodeId(parts[1]) : '', parts[2] ? decodeId(parts.slice(2).join('/')) : '');
       curHash = location.hash;
       return;
     } else if (key === 'edit') {
       navKey = 'edit';
       V.viewEdit(decodeId(parts[1]));
     } else if (key === 's') {
-      navKey = /^#\/group(\/|$)/.test(prevHash) ? 'group' : 'history';
+      navKey = /^#\/group(\/|$)/.test(prevHash) ? 'group' : (/^#\/dm(\/|$)/.test(prevHash) ? 'dm' : 'history');
       V.viewReport(decodeId(parts[1]));
     } else {
       if (key === 'group' && parts[1]) {
@@ -104,7 +104,7 @@
     }
 
     lastNavKey = navKey;
-    if (S.state.user) document.title = TITLES[navKey] || 'Просевы TMR';
+    if (S.state.user) document.title = TITLES[navKey] || 'Анализ кормления';
     applyNavHighlight(navKey);
     if (!fromRemote) {
       root.scrollTo(0, 0);
@@ -192,7 +192,7 @@
 
   document.getElementById('sync').onclick = function () {
     if (S.state.info.version && S.state.info.version !== S.NEED_SERVER) {
-      S.toast('На компьютере фермы запущена другая версия. Закройте «Просевы TMR» (правый клик по иконке возле часов → Выход) и запустите новую версию.');
+      S.toast('На компьютере фермы запущена другая версия. Закройте «Анализ кормления» (правый клик по иконке возле часов → Выход) и запустите новую версию.');
       return;
     }
     S.sync().then(function () {

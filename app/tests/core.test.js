@@ -382,3 +382,42 @@ test('Дроблёная солома: нормы Univ. of Guelph / Cornell PRO-
   assert.strictEqual(noGrp.valid, false);
   assert.strictEqual(noGrp.check, 'Выберите группу коров для TMR');
 });
+
+test('Рекомендуемые навески пробы, связка культур и СВ дроблёной соломы', () => {
+  const st = T.defaults();
+  assert.deepStrictEqual({ min: T.sampleWeightRange('TMR', st).min, max: T.sampleWeightRange('TMR', st).max }, { min: 350, max: 550 });
+  assert.deepStrictEqual({ min: T.sampleWeightRange('Кукурузный силос', st).min, max: T.sampleWeightRange('Кукурузный силос', st).max }, { min: 250, max: 500 });
+  assert.deepStrictEqual({ min: T.sampleWeightRange('Сенаж', st).min, max: T.sampleWeightRange('Сенаж', st).max }, { min: 250, max: 500 });
+  assert.deepStrictEqual({ min: T.sampleWeightRange('Дроблёная солома', st).min, max: T.sampleWeightRange('Дроблёная солома', st).max }, { min: 60, max: 150 });
+
+  // Силос 200 г -> предупреждение о навеске; солома 100 г -> норма навески
+  const lowSil = T.sessionCalc({ kind: 'Кукурузный силос', samples: [{ type: 'fresh', point: 1, w: [10, 110, 50, 10] }] }, st);
+  assert.strictEqual(lowSil.rows[0].weightWarn, true);
+  assert.ok(lowSil.notes.some(n => n.includes('250–500 г')));
+
+  const okStraw = T.sessionCalc({ kind: 'Дроблёная солома', samples: [{ type: 'fresh', point: 1, w: [15, 40, 28, 17] }] }, st);
+  assert.strictEqual(okStraw.rows[0].weightWarn, false);
+
+  // Двусторонний маппинг культур <-> видов просева
+  assert.strictEqual(T.kindForCrop('Кукурузный силос'), 'Кукурузный силос');
+  assert.strictEqual(T.kindForCrop('Сенаж (люцерна / бобовые)'), 'Сенаж');
+  assert.strictEqual(T.kindForCrop('Дроблёная солома'), 'Дроблёная солома');
+  assert.strictEqual(T.kindForCrop('Готовый TMR'), 'TMR');
+  assert.strictEqual(T.kindForCrop('Другой корм'), null);
+  assert.deepStrictEqual(T.cropsForKind('Кукурузный силос'), ['Кукурузный силос']);
+
+  // СВ дроблёной соломы 84–90 % и отсутствие ложного stale без замеров
+  assert.ok(T.DM_CROPS.includes('Дроблёная солома'));
+  const strawDm = T.dmCalc({ date: '2026-11-28', feed: 'Солома 1', crop: 'Дроблёная солома', storage: '', method: 'direct', dm: 87.5 }, st);
+  assert.strictEqual(strawDm.valid, true);
+  assert.strictEqual(strawDm.normStatus, 'В норме');
+  const strawWet = T.dmCalc({ date: '2026-11-28', feed: 'Солома 1', crop: 'Дроблёная солома', storage: '', method: 'direct', dm: 79.0 }, st);
+  assert.strictEqual(strawWet.normStatus, 'Ниже нормы (влажный)');
+  assert.match(strawWet.riskHint, /84 %/);
+
+  const stBoard = T.defaults();
+  stBoard.feeds = [{ name: 'Солома склад', crop: 'Дроблёная солома', storage: '' }];
+  const brd = T.dmBoard([], stBoard, '2026-11-28');
+  assert.strictEqual(brd.length, 1);
+  assert.strictEqual(brd[0].stale, false);
+});

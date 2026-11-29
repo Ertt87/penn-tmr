@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-title Просевы TMR
+title Анализ кормления
 pushd "%~dp0"
 if not exist "server.py" (
     echo Не найден server.py. Сначала распакуйте архив целиком.

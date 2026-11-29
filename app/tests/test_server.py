@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Изолированные тесты сервера «Просевы TMR»: синхронизация, гонки, валидация, безопасность, Excel, бэкап, импорт.
+"""Изолированные тесты сервера «Анализ кормления»: синхронизация, гонки, валидация, безопасность, Excel, бэкап, импорт.
 Запуск:  python -X utf8 app/tests/test_server.py
 """
 import base64
@@ -388,6 +388,10 @@ class TestExcelTelegramAndImport(ServerTestBase):
                 'date': '2026-11-27', 'feed': 'TMR · ВР гр 6', 'crop': 'Готовый TMR', 'storage': '', 'group': 'ВР гр 6',
                 'method': 'direct', 'dm': 47.2, 'rationDm': 48.0,
             }},
+            {'id': 'dm4', 'kind': 'dm', 'data': {
+                'date': '2026-11-28', 'feed': 'Солома ячменная', 'crop': 'Дроблёная солома', 'storage': '',
+                'method': 'direct', 'dm': 87.5,
+            }},
             {'id': 'settings', 'kind': 'settings', 'data': {
                 'groups': ['ВР гр 6'], 'mixers': ['Миксер 1'], 'opers': [],
                 'activeNorm': 'TMR — Miner Institute', 'p': {'cvTarget': 3}, 'dm': {'adjThr': 1.5},
@@ -422,15 +426,18 @@ class TestExcelTelegramAndImport(ServerTestBase):
             server.init_db()
             server.import_book(rt_xlsx)
             dms1 = server.all_records('dm')
-            self.assertEqual(len(dms1), 3)
+            self.assertEqual(len(dms1), 4)
             self.assertEqual(dms1[0]['data']['feed'], 'Траншея 1 (кук. силос)')
             self.assertEqual(dms1[0]['data']['reps'], [{'tare': 140, 'wet': 240, 'dry': 171.8}])
             self.assertEqual(dms1[1]['data']['applied'], True)
             self.assertEqual(dms1[2]['data']['feed'], 'TMR · ВР гр 6')
             self.assertEqual(dms1[2]['data']['storage'], '')
             self.assertEqual(dms1[2]['data'].get('group'), 'ВР гр 6')
+            self.assertEqual(dms1[3]['data']['feed'], 'Солома ячменная')
+            self.assertEqual(dms1[3]['data']['crop'], 'Дроблёная солома')
+            self.assertEqual(dms1[3]['data']['storage'], '')
             server.import_book(rt_xlsx, force=True)
-            self.assertEqual(len(server.all_records('dm')), 3)
+            self.assertEqual(len(server.all_records('dm')), 4)
         finally:
             server.DATA, server.DB_PATH = orig_data, orig_db
 

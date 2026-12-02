@@ -421,3 +421,444 @@ test('Рекомендуемые навески пробы, связка кул�
   assert.strictEqual(brd.length, 1);
   assert.strictEqual(brd[0].stale, false);
 });
+
+// ------------------------------------------------------------ обход группы: жвачка + балл навоза (1–5)
+test('Обход группы: расчёт жвачки, балла навоза 1–5 и валидация', () => {
+  const st = T.defaults();
+
+  // Автоопределение стадии
+  assert.strictEqual(T.walkDefaultStage('Дойная 1'), 'lact');
+  assert.strictEqual(T.walkDefaultStage('Сухостой 2'), 'dry2');
+  assert.strictEqual(T.walkDefaultStage('Нетели перед отёлом'), 'dry1');
+
+  // Только жвачка: 21/30 = 70 %, 62 жевания -> В норме
+  const rumOnly = T.walkCalc({ date: '2026-11-30', group: 'Д1', chewing: 21, resting: 9, chewsPerBolus: 62 }, st);
+  assert.strictEqual(rumOnly.valid, true);
+  assert.strictEqual(rumOnly.hasRum, true);
+  assert.strictEqual(rumOnly.hasScore, false);
+  near(rumOnly.rumPct, 70, 'жвачка %');
+  assert.strictEqual(rumOnly.rumVerdict, 'В норме');
+  assert.strictEqual(rumOnly.rumLowSample, false);
+  assert.strictEqual(rumOnly.bolusFl, 0);
+  assert.strictEqual(rumOnly.level, 'good');
+
+  // Только навоз сухостоя: средний балл 3.4 -> В норме (3.0–3.8)
+  const dryScore = T.walkCalc({ date: '2026-11-30', group: 'Сухостой 1', scores: [0, 1, 9, 10, 0] }, st);
+  assert.strictEqual(dryScore.valid, true);
+  assert.strictEqual(dryScore.stage, 'dry1');
+  assert.strictEqual(dryScore.hasRum, false);
+  assert.strictEqual(dryScore.hasScore, true);
+  near(dryScore.scoreAvg, 3.45, 'ср. балл сухостоя');
+  assert.strictEqual(dryScore.scoreVerdict, 'В норме');
+  assert.strictEqual(dryScore.level, 'good');
+
+  // Разброс баллов (много 1-2 и 4-5 одновременно) -> Разброс баллов (warn)
+  const varied = T.walkCalc({ date: '2026-11-30', group: 'Д1', stage: 'lact', scores: [0, 5, 10, 5, 0] }, st);
+  assert.strictEqual(varied.varied, true);
+  near(varied.loosePct, 25, '1-2 балла %');
+  near(varied.firmPct, 25, '4-5 баллов %');
+  assert.strictEqual(varied.scoreVerdict, 'Разброс баллов');
+  assert.strictEqual(varied.level, 'warn');
+
+  // Риск ацидоза: низкая жвачка (< 50 %) + жидкий навоз
+  const acid = T.walkCalc({
+    date: '2026-11-30', group: 'Д1', stage: 'lact', afterFeedHours: 2,
+    chewing: 12, resting: 18, chewsPerBolus: 44, scores: [3, 9, 8, 0, 0], comment: 'Слишком мелко'
+  }, st);
+  assert.strictEqual(acid.rumVerdict, 'Низкая жвачка');
+  assert.strictEqual(acid.bolusFl, -2);
+  assert.strictEqual(acid.scoreVerdict, 'Жидкий навоз');
+  assert.strictEqual(acid.level, 'bad');
+  const txt = T.walkSummaryText({
+    date: '2026-11-30', group: 'Д1', afterFeedHours: 2, comment: 'Слишком мелко'
+  }, acid, st);
+  assert.match(txt, /Обход группы · 30\.11\.2026 · Д1 · через 2 ч/);
+  assert.match(txt, /Жвачка: 40 %/);
+  assert.match(txt, /Навоз \(1–5\): ср\. балл 2,25/);
+
+  // Невалидные записи
+  assert.strictEqual(T.walkCalc({ date: '2026-11-30', group: 'Д1', scores: [0, 0, 0, 0, 0] }, st).valid, false);
+  assert.strictEqual(T.walkCalc({ date: '2026-11-30', group: 'Д1', chewing: -1 }, st).valid, false);
+  assert.strictEqual(T.walkCalc({ date: '2026-11-30', group: 'Д1', chewing: 10, afterFeedHours: 30 }, st).valid, false);
+  assert.strictEqual(T.walkCalc({ date: '2026-11-30', group: 'Д1', chewing: 10, chewsPerBolus: 5 }, st).valid, false);
+});
+
+test('groupInsights: перекрёстные выводы для обхода группы (СХКР, разброс баллов, согласие)', () => {
+  const st = T.defaults();
+  const fineSession = {
+    date: '2026-11-30', group: 'Д1', kind: 'TMR', ndf: 30,
+    samples: [
+      { type: 'fresh', point: 1, w: [5, 100, 100, 295] },
+      { type: 'fresh', point: 2, w: [5, 100, 100, 295] }
+    ]
+  };
+  const gAcid = T.groupInsights('Д1', {
+    sessions: [fineSession],
+    intakes: [],
+    walks: [{ date: '2026-11-30', group: 'Д1', stage: 'lact', chewing: 12, resting: 18, chewsPerBolus: 45, scores: [3, 9, 8, 0, 0] }],
+    manures: []
+  }, st);
+  assert.ok(gAcid.chain.walk, 'chain.walk должен быть заполнен');
+  assert.ok(gAcid.items.some(it => it.level === 'bad' && /Риск ацидоза/.test(it.title)), 'должен выявить риск ацидоза');
+
+  const okSession = {
+    date: '2026-11-30', group: 'Д2', kind: 'TMR',
+    samples: [1, 2, 3, 4, 5].map(pt => ({ type: 'fresh', point: pt, w: [25, 200, 75, 175] }))
+  };
+  const gVar = T.groupInsights('Д2', {
+    sessions: [okSession],
+    intakes: [],
+    walks: [{ date: '2026-11-30', group: 'Д2', stage: 'lact', chewing: 21, resting: 9, scores: [0, 5, 10, 5, 0] }],
+    manures: []
+  }, st);
+  assert.ok(gVar.items.some(it => it.level === 'warn' && /Разброс консистенции/.test(it.title)));
+
+  const gOk = T.groupInsights('Д2', {
+    sessions: [okSession],
+    intakes: [],
+    walks: [{ date: '2026-11-30', group: 'Д2', stage: 'lact', chewing: 21, resting: 9, chewsPerBolus: 60, scores: [0, 2, 16, 2, 0] }],
+    manures: []
+  }, st);
+  assert.ok(gOk.items.some(it => it.level === 'good' && /Корм и обход группы согласованы/.test(it.title)));
+});
+
+test('v1.8: защита от склейки эпох — обход не цепляет просев месячной давности', () => {
+  const st = T.defaults();
+  const staleFeed = {
+    date: '2026-10-01', group: 'Д1', kind: 'TMR', ndf: 30,
+    samples: [
+      { type: 'fresh', point: 1, w: [5, 100, 100, 295] },
+      { type: 'fresh', point: 2, w: [5, 100, 100, 295] }
+    ]
+  };
+  const gOkWalk = T.groupInsights('Д1', {
+    sessions: [staleFeed],
+    intakes: [],
+    walks: [{ date: '2026-11-30', group: 'Д1', stage: 'lact', chewing: 21, resting: 9, chewsPerBolus: 60, scores: [0, 2, 16, 2, 0] }],
+    manures: [],
+    dms: []
+  }, st);
+  assert.ok(gOkWalk.items.some(it => it.level === 'good' && /Обход группы в норме/.test(it.title)));
+  assert.ok(!gOkWalk.items.some(it => /Корм и обход группы согласованы/.test(it.title)));
+
+  const gBadWalk = T.groupInsights('Д1', {
+    sessions: [staleFeed],
+    intakes: [],
+    walks: [{ date: '2026-11-30', group: 'Д1', stage: 'lact', chewing: 10, resting: 20, chewsPerBolus: 40, scores: [5, 10, 5, 0, 0] }],
+    manures: [],
+    dms: []
+  }, st);
+  assert.ok(gBadWalk.items.some(it => it.level === 'bad' && /Риск ацидоза/.test(it.title)));
+  const acidItem = gBadWalk.items.find(it => /Риск ацидоза/.test(it.title));
+  assert.ok(!/01\.10\.2026/.test(acidItem.basis || ''), 'устаревший просев не должен попадать в основание');
+});
+
+test('v1.8: СВ кормов в groupInsights и бездрейфовый targetDmKg', () => {
+  const st = T.defaults();
+  st.feeds = [
+    { name: 'Силос 1', crop: 'Кукурузный силос', storage: 'bunker', rationDm: 34, targetDmKg: 680 },
+    { name: 'TMR · Д1', crop: 'Готовый TMR', group: 'Д1', rationDm: 50 }
+  ];
+  const g = T.groupInsights('Д1', {
+    sessions: [],
+    intakes: [],
+    walks: [],
+    manures: [],
+    dms: [
+      { date: '2026-11-29', feed: 'TMR · Д1', crop: 'Готовый TMR', group: 'Д1', method: 'direct', dm: 58, rationDm: 50 },
+      { date: '2026-11-29', feed: 'Силос 1', crop: 'Кукурузный силос', storage: 'bunker', method: 'direct', dm: 30, rationDm: 34, applied: false }
+    ]
+  }, st);
+  assert.ok(g.items.some(it => /Сухой TMR/i.test(it.title)), 'должно предупредить о сухом TMR (> 55 %)');
+  assert.ok(g.items.some(it => /Не скорректировано СВ основных кормов в миксере/i.test(it.title)), 'должно предупредить о траншее без корректировки');
+
+  const dmStep1 = T.dmCalc({ date: '2026-11-29', feed: 'Силос 1', crop: 'Кукурузный силос', method: 'direct', dm: 30, rationDm: 34 }, st, st.feeds[0]);
+  assert.strictEqual(dmStep1.targetDmKg, 680);
+  assert.strictEqual(Math.round(dmStep1.newBatchKg), Math.round(680 / 0.30));
+
+  const stAfter1 = { ...st, feeds: [{ ...st.feeds[0], rationDm: 30 }] };
+  const dmStep2 = T.dmCalc({ date: '2026-11-30', feed: 'Силос 1', crop: 'Кукурузный силос', method: 'direct', dm: 34, rationDm: 30 }, stAfter1, stAfter1.feeds[0]);
+  assert.strictEqual(dmStep2.targetDmKg, 680);
+  assert.strictEqual(Math.round(dmStep2.newBatchKg), 2000, 'повторный пересчёт назад к 34 % не должен накапливать дрейф');
+});
+
+test('v1.8: несмещённая 7-дневная база prevAvg7/effDev и физиологические нормы остатков', () => {
+  const st = T.defaults();
+  const rows = [];
+  for (let d = 24; d <= 29; d++) {
+    rows.push({ date: `2026-11-${d}`, group: 'Д1', heads: 100, fed: 5000, dm: 50, ref: 200 }); // fed=2500 СВ, ref=100 СВ -> 24 кг СВ/гол
+  }
+  // Резкое падение -15 % в последний день: 20.4 кг СВ/гол
+  rows.push({ date: '2026-11-30', group: 'Д1', heads: 100, fed: 4280, dm: 50, ref: 200 }); // 2140-100 = 2040 -> 20.4
+  const calc = T.intakeAll(rows, st);
+  const last = calc[calc.length - 1];
+  assert.ok(last.prevCnt >= 6);
+  assert.ok(Math.abs(last.prevAvg7 - 24) < 0.05);
+  assert.ok(Math.abs(last.prevDev - (-15)) < 0.2, `ожидалось ~ -15 %, получено ${last.prevDev}`);
+  assert.ok(Math.abs(last.effDev - last.prevDev) < 1e-6);
+
+  assert.strictEqual(T.intakeDefaultStage('Новотельная 1'), 'fresh');
+  assert.strictEqual(T.intakeDefaultStage('Сухостой 2'), 'dry2');
+  assert.strictEqual(T.intakeDefaultStage('Высокоудойная 1'), 'lact');
+
+  const cFresh = T.intakeCalc({ date: '2026-11-30', group: 'Новотельная', stage: 'fresh', heads: 100, fed: 5000, dm: 50, ref: 200 }, st);
+  assert.strictEqual(cFresh.verdict, 'В норме'); // 4 % в цели 3–5 %
+  const cLact = T.intakeCalc({ date: '2026-11-30', group: 'Д1', stage: 'lact', heads: 100, fed: 5000, dm: 50, ref: 200 }, st);
+  assert.strictEqual(cLact.verdict, 'Много остатков'); // 4 % > 3 %
+  const cDry = T.intakeCalc({ date: '2026-11-30', group: 'Сухостой', stage: 'dry', heads: 100, fed: 4000, dm: 50, ref: 100 }, st);
+  assert.strictEqual(cDry.verdict, 'Много остатков'); // 2.5 % > 2 %
+});
+
+test('v1.8: индекс сортировки с поправкой на refdm, отсечка SI >= 0 и pef8 / peNDF8', () => {
+  const st = T.defaults();
+  const baseSamples = [
+    { type: 'fresh', point: 1, w: [50, 200, 150, 100] },
+    { type: 'fresh', point: 2, w: [50, 200, 150, 100] }
+  ];
+  const refSampleBase = { type: 'ref', refpct: 4, w: [100, 150, 100, 150] };
+  const sNoDm = T.sessionCalc({ date: '2026-11-30', group: 'Д1', kind: 'TMR', dm: 45, ndf: 30, samples: [...baseSamples, refSampleBase] }, st);
+  const sWithDm = T.sessionCalc({
+    date: '2026-11-30', group: 'Д1', kind: 'TMR', dm: 45, ndf: 30,
+    samples: [...baseSamples, { ...refSampleBase, refdm: 60 }]
+  }, st);
+  assert.strictEqual(sNoDm.refRows[0].dmAdjusted, false);
+  assert.strictEqual(sWithDm.refRows[0].dmAdjusted, true);
+  assert.notStrictEqual(sWithDm.refRows[0].index[0], sNoDm.refRows[0].index[0]);
+  assert.ok(sNoDm.pef8 > 0 && sNoDm.pef > sNoDm.pef8);
+  assert.ok(Math.abs(sNoDm.pendf8 - (30 * sNoDm.pef8 / 100)) < 1e-6);
+
+  // Отсечка отрицательного SI на поддоне (индекс 3) при высоком refpct и концентрированных отходах
+  const sClamp = T.sessionCalc({
+    date: '2026-11-30', group: 'Д1', kind: 'TMR',
+    samples: [...baseSamples, { type: 'ref', refpct: 60, w: [5, 10, 20, 465] }]
+  }, st);
+  assert.strictEqual(sClamp.refRows[0].index[3], 0);
+  assert.strictEqual(sClamp.refRows[0].indexClamped, true);
+
+  // Зерно на сите 4 мм (p[2] > 20 %, pef8 < 45 %)
+  const sGrain = T.sessionCalc({
+    date: '2026-11-30', group: 'Д1', kind: 'TMR',
+    samples: [
+      { type: 'fresh', point: 1, w: [25, 125, 160, 190] }, // 5 / 25 / 32 / 38 % -> p[2]=32 > 20, pef8=30 < 45
+      { type: 'fresh', point: 2, w: [25, 125, 160, 190] }
+    ]
+  }, st);
+  assert.ok(sGrain.notes.some(n => /4\s*мм/i.test(n)), 'должна появиться заметка про сито 4 мм (зерно)');
+});
+
+test('v1.8: суточная агрегация загрузок dayFeedSummary и синтез обхода с промывкой', () => {
+  const st = T.defaults();
+  const load1Bad = {
+    date: '2026-11-30', group: 'Д1', loadNo: 1, kind: 'TMR',
+    samples: [
+      { type: 'fresh', point: 1, w: [50, 200, 150, 100] },
+      { type: 'fresh', point: 2, w: [200, 100, 100, 100] },
+      { type: 'fresh', point: 3, w: [50, 220, 130, 100] },
+      { type: 'fresh', point: 4, w: [150, 120, 130, 100] },
+      { type: 'fresh', point: 5, w: [50, 210, 140, 100] }
+    ]
+  };
+  const load2Good = {
+    date: '2026-11-30', group: 'Д1', loadNo: 2, kind: 'TMR',
+    samples: [1, 2, 3, 4, 5].map(pt => ({ type: 'fresh', point: pt, w: [25, 200, 75, 175] }))
+  };
+  const day = T.dayFeedSummary([
+    { s: load1Bad, c: T.sessionCalc(load1Bad, st) },
+    { s: load2Good, c: T.sessionCalc(load2Good, st) }
+  ], st);
+  assert.strictEqual(day.count, 2);
+  assert.strictEqual(day.c.unif, 'Неоднородно');
+
+  // Промывка "В норме", но в обходе сильный разброс баллов навоза + обе флага сита навоза не теряются
+  const gSynth = T.groupInsights('Д1', {
+    sessions: [load2Good],
+    intakes: [],
+    walks: [{ date: '2026-11-30', group: 'Д1', stage: 'lact', chewing: 21, resting: 9, scores: [0, 5, 10, 5, 0] }],
+    manures: [{ date: '2026-11-30', group: 'Д1', w: [10, 25, 165] }], // 5 / 12.5 / 82.5 -> В норме
+    dms: []
+  }, st);
+  assert.ok(gSynth.items.some(it => /Сборная промывка скрыла разброс/i.test(it.title)));
+
+  // Одновременное превышение верхнего и среднего сита навоза
+  const gMan = T.groupInsights('Д1', {
+    sessions: [load2Good],
+    intakes: [],
+    walks: [],
+    manures: [{ date: '2026-11-30', group: 'Д1', w: [40, 60, 100] }], // 20 % / 30 % / 50 % -> top > 10 AND mid > 20
+    dms: []
+  }, st);
+  const manItem = gMan.items.find(it => it.basis && /верхнем сите/i.test(it.basis));
+  assert.ok(manItem && /среднем сите/i.test(manItem.basis), 'ошибка по среднему ситу не должна теряться при превышении верхнего');
+});
+
+test('v1.9: профильные выводы sessionHints для силоса, сенажа и TMR', () => {
+  const st = T.defaults();
+  const silage = T.sessionCalc({
+    date: '2026-11-30', group: 'Яма 1', kind: 'Кукурузный силос',
+    samples: [{ type: 'fresh', point: 1, w: [80, 140, 120, 60] }] // 20 % / 35 % / 30 % / 15 % -> 19 мм ↑, 8 мм ↓, поддон ↑
+  }, st);
+  const hSil = T.sessionHints(silage, st);
+  assert.doesNotMatch(hSil.struct, /сена и соломы|смешивани/i);
+  assert.match(hSil.struct, /комбайн|ТДР/i);
+
+  const haylage = T.sessionCalc({
+    date: '2026-11-30', group: 'Траншея 2', kind: 'Сенаж',
+    samples: [{ type: 'fresh', point: 1, w: [100, 140, 100, 60] }] // 25 % / 35 % / 25 % / 15 % -> 19 мм ↑, 8 мм ↓, 4 мм ↓, поддон ↑
+  }, st);
+  const hHay = T.sessionHints(haylage, st);
+  assert.doesNotMatch(hHay.struct, /сена и соломы|смешивани/i);
+  assert.match(hHay.struct, /подборщика|валка/i);
+
+  const tmrBad = T.sessionCalc({
+    date: '2026-11-30', group: 'Д1', kind: 'TMR',
+    samples: [{ type: 'fresh', point: 1, w: [100, 200, 100, 100] }] // 19 мм = 20 % ↑
+  }, st);
+  const hTmr = T.sessionHints(tmrBad, st);
+  assert.match(hTmr.struct, /сена и соломы/i);
+});
+
+test('v1.9: типы групп в справочнике (Новотел, Дойные, Сух 1, Сух 2) и автонорма', () => {
+  const st = T.defaults();
+  st.groupTypes = { 'Г1': 'dry2', 'Г2': 'fresh', 'Секция 5': 'dry1' };
+  assert.strictEqual(T.groupTypeFor('Г1', st), 'dry2');
+  assert.strictEqual(T.groupTypeFor('Г2', st), 'fresh');
+  assert.strictEqual(T.groupTypeFor('Секция 5', st), 'dry1');
+  assert.strictEqual(T.groupTypeFor('Сух 2 поздний', null), 'dry2');
+  assert.strictEqual(T.groupTypeFor('Сух 1 ранний', null), 'dry1');
+
+  // При наличии записи в groupTypes её тип приоритетнее сохранённого stage в записи
+  const intDry2 = T.intakeCalc({ date: '2026-11-30', group: 'Г1', stage: 'lact', heads: 100, fed: 5000, dm: 50, ref: 150 }, st);
+  assert.strictEqual(intDry2.stage, 'dry2');
+  assert.deepStrictEqual(intDry2.refNorm, [2, 4]);
+  assert.strictEqual(intDry2.verdict, 'В норме'); // 3 % в диапазоне 2–4 %
+
+  const intDry1 = T.intakeCalc({ date: '2026-11-30', group: 'Секция 5', heads: 100, fed: 5000, dm: 50, ref: 150 }, st);
+  assert.strictEqual(intDry1.stage, 'dry1');
+  assert.strictEqual(intDry1.verdict, 'Много остатков'); // 3 % > 2 %
+
+  const intFresh = T.intakeCalc({ date: '2026-11-30', group: 'Г2', heads: 100, fed: 5000, dm: 50, ref: 200 }, st);
+  assert.strictEqual(intFresh.stage, 'fresh');
+  assert.strictEqual(intFresh.verdict, 'В норме'); // 4 % в цели 3–5 %
+
+  const wkDry2 = T.walkCalc({ date: '2026-11-30', group: 'Г1', stage: 'lact', scores: [0, 0, 12, 8, 0] }, st); // avg 3.4
+  assert.strictEqual(wkDry2.stage, 'dry2');
+  assert.deepStrictEqual(wkDry2.scoreNorm, [2.8, 3.5]);
+  assert.strictEqual(wkDry2.scoreVerdict, 'В норме');
+
+  const wkLact = T.walkCalc({ date: '2026-11-30', group: 'Дойная 3', scores: [0, 0, 12, 8, 0] }, st); // avg 3.4 > 3.2
+  assert.strictEqual(wkLact.stage, 'lact');
+  assert.strictEqual(wkLact.scoreVerdict, 'Выше нормы (густоват)');
+});
+
+test('v2.0: 4 возраста молодняка (нормы сит, остатков, жвачки и навоза)', () => {
+  const st = T.defaults();
+  assert.strictEqual(T.groupTypeFor('Телята 3–6 мес.', null), 'heif_3_6');
+  assert.strictEqual(T.groupTypeFor('Молодняк 6-9', null), 'heif_6_9');
+  assert.strictEqual(T.groupTypeFor('Тёлки 9–12 мес.', null), 'heif_9_12');
+  assert.strictEqual(T.groupTypeFor('Старшие тёлки > 12', null), 'heif_12');
+  assert.strictEqual(T.groupTypeFor('Нетели перед отёлом', null), 'dry1');
+
+  st.groupTypes = { 'Гр Т1': 'heif_3_6', 'Гр Т2': 'heif_6_9', 'Гр Т3': 'heif_9_12', 'Гр Т4': 'heif_12' };
+
+  // Остатки
+  assert.deepStrictEqual(T.intakeRefNormFor('heif_3_6', st), [2, 4]);
+  assert.strictEqual(T.intakeCalc({ date: '2026-11-30', group: 'Гр Т1', heads: 50, fed: 1000, dm: 55, ref: 30 }, st).verdict, 'В норме'); // 3 % in 2..4 %
+  assert.strictEqual(T.intakeCalc({ date: '2026-11-30', group: 'Гр Т3', heads: 50, fed: 1000, dm: 48, ref: 30 }, st).verdict, 'Много остатков'); // 3 % > 2 %
+
+  // Жвачка и навоз: у 3–6 мес. 52 % жвачки в норме (цель 50 %), у дойных было бы "Ниже цели"
+  const wkHeif3 = T.walkCalc({ date: '2026-11-30', group: 'Гр Т1', chewing: 13, resting: 12, scores: [0, 2, 14, 4, 0] }, st);
+  assert.strictEqual(wkHeif3.stage, 'heif_3_6');
+  assert.strictEqual(wkHeif3.rumVerdict, 'В норме');
+  assert.deepStrictEqual(wkHeif3.scoreNorm, [2.5, 3.2]);
+  assert.strictEqual(wkHeif3.scoreVerdict, 'В норме');
+
+  const wkHeif12 = T.walkCalc({ date: '2026-11-30', group: 'Гр Т4', chewing: 18, resting: 12, scores: [0, 0, 8, 12, 0] }, st); // avg 3.6
+  assert.strictEqual(wkHeif12.stage, 'heif_12');
+  assert.deepStrictEqual(wkHeif12.scoreNorm, [3.0, 3.8]);
+  assert.strictEqual(wkHeif12.scoreVerdict, 'В норме');
+
+  // Ситные нормы молодняка TMR: 19 мм = 12 %, для 3–6 мес. (норма 1–5 %) — выше нормы; для > 12 мес. (8–20 %) — в норме
+  const samples12 = [{ type: 'fresh', point: 1, w: [60, 220, 120, 100] }]; // 12 / 44 / 24 / 20 %
+  const sT1 = T.sessionCalc({ date: '2026-11-30', group: 'Гр Т1', kind: 'TMR', samples: samples12 }, st);
+  const sT4 = T.sessionCalc({ date: '2026-11-30', group: 'Гр Т4', kind: 'TMR', samples: samples12 }, st);
+  assert.strictEqual(sT1.fl[0], 1);
+  assert.strictEqual(sT4.fl[0], 0);
+  assert.strictEqual(sT4.struct, 'В норме');
+  assert.match(sT4.normLabel, /Тёлки > 12 мес/);
+});
+
+test('v2.0: объём миксера в м³, плотность загрузки и подсказка перегруза', () => {
+  const st = T.defaults();
+  st.mixerSpecs = { 'Миксер 1': { volumeM3: 24 } };
+  const fillOk = T.mixerFillCalc(7200, 24, 46);
+  assert.strictEqual(fillOk.density, 300);
+  assert.strictEqual(fillOk.status, 'ok');
+
+  const fillOver = T.mixerFillCalc(9600, 24, 46);
+  assert.strictEqual(fillOver.density, 400);
+  assert.strictEqual(fillOver.status, 'overload');
+
+  const fillUnder = T.mixerFillCalc(1800, 24, 46);
+  assert.strictEqual(fillUnder.density, 75);
+  assert.strictEqual(fillUnder.status, 'underload');
+
+  const sesOver = {
+    date: '2026-11-30', group: 'Д1', kind: 'TMR', mixer: 'Миксер 1', loadkg: 9600, dm: 46,
+    samples: [
+      { type: 'fresh', point: 1, w: [50, 200, 150, 100] },
+      { type: 'fresh', point: 2, w: [200, 100, 100, 100] },
+      { type: 'fresh', point: 3, w: [50, 220, 130, 100] },
+      { type: 'fresh', point: 4, w: [150, 120, 130, 100] },
+      { type: 'fresh', point: 5, w: [50, 210, 140, 100] }
+    ]
+  };
+  const cOver = T.sessionCalc(sesOver, st);
+  assert.strictEqual(cOver.mixerVol, 24);
+  assert.strictEqual(cOver.mixerFill.status, 'overload');
+  assert.ok(cOver.notes.some(n => /400 кг\/м³/.test(n)), 'должна появиться заметка о перегрузе бункера');
+  const hints = T.sessionHints(cOver, st);
+  assert.match(hints.unif, /400 кг\/м³.*24 м³/);
+  const txt = T.summaryText(sesOver, cOver, st, null);
+  assert.match(txt, /миксер Миксер 1 \(24 м³\)/);
+  assert.match(txt, /загрузка 9600 кг \(400 кг\/м³\)/);
+});
+
+test('v2.1: распознавание возрастов групп Kepler, фильтрация складов и автосопоставление имён', () => {
+  assert.strictEqual(T.groupTypeFor('гр 2 ВР', null), 'lact');
+  assert.strictEqual(T.groupTypeFor('гр 10 СУХ2', null), 'dry2');
+  assert.strictEqual(T.groupTypeFor('гр 17 СУХ1', null), 'dry1');
+  assert.strictEqual(T.groupTypeFor('телята 2-4', null), 'heif_3_6');
+  assert.strictEqual(T.groupTypeFor('гр 14 (3-4)', null), 'heif_3_6');
+  assert.strictEqual(T.groupTypeFor('гр 18 (4-5)', null), 'heif_3_6');
+  assert.strictEqual(T.groupTypeFor('гр 21 телки (5-7)', null), 'heif_3_6');
+  assert.strictEqual(T.groupTypeFor('гр 24 телки (7-8)', null), 'heif_6_9');
+  assert.strictEqual(T.groupTypeFor('Гр 25 телки (8-9)', null), 'heif_6_9');
+  assert.strictEqual(T.groupTypeFor('Гр 29 Телки (6-12)', null), 'heif_6_9');
+  assert.strictEqual(T.groupTypeFor('гр 23 телки (8-10)', null), 'heif_9_12');
+  assert.strictEqual(T.groupTypeFor('гр 22 телки (10-11)', null), 'heif_9_12');
+  assert.strictEqual(T.groupTypeFor('Гр 27 телки (9-12)', null), 'heif_9_12');
+  assert.strictEqual(T.groupTypeFor('Гр 30 Нетели (18-21)', null), 'heif_12');
+  assert.strictEqual(T.groupTypeFor('Нетели перед отёлом', null), 'dry1');
+
+  assert.strictEqual(T.isKeplerWarehouseName('ВР Склад'), true);
+  assert.strictEqual(T.isKeplerWarehouseName('Сух 1 Склад'), true);
+  assert.strictEqual(T.isKeplerWarehouseName('гр 2 ВР'), false);
+
+  assert.strictEqual(T.matchKeplerGroupToLocal('гр 6 ВР', ['ВР гр 6', 'ВР гр 7']), 'ВР гр 6');
+  assert.strictEqual(T.matchKeplerGroupToLocal('Группа 26 телки (8-9)', ['гр 26 телки (8-9)']), 'гр 26 телки (8-9)');
+  assert.strictEqual(T.matchKeplerGroupToLocal('гр 99 новая', ['ВР гр 6', 'ВР гр 7']), '');
+});
+
+test('v2.1.1: сводка dmSummaryText без пересчёта килограммов навески', () => {
+  const st = T.defaults();
+  const row = {
+    date: '2026-12-01', feed: 'Траншея 1', crop: 'Кукурузный силос', storage: 'bunker',
+    method: 'direct', dm: 31.5, rationDm: 35, batchKg: 3000
+  };
+  const calc = T.dmCalc(row, st, null);
+  const txt = T.dmSummaryText('2026-12-01', [{ data: row, calc }], st);
+  assert.match(txt, /−3,5 п\.п\./);
+  assert.ok(!/к массе/.test(txt), 'не должно выводить пересчёт процентов массы');
+  assert.ok(!/→/.test(txt), 'не должно выводить пересчёт килограммов навески');
+  assert.match(txt, /Kepler/);
+});

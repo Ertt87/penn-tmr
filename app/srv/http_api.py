@@ -1,0 +1,347 @@
+# -*- coding: utf-8 -*-
+"""HTTP-сервер, маршрутизация REST API, раздача статики и защита от CSRF/Host/XSS."""
+import base64
+import datetime
+import ipaddress
+import json
+import mimetypes
+import os
+import socket
+import sys
+import traceback
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from srv import backups, db, excel_io, kepler, state, telegram, win_net
+
+
+class Server(ThreadingHTTPServer):
+    # В Windows разрешение повторного использования адреса позволило бы запустить второй сервер
+    # на уже занятом порту — тогда запросы уходили бы то в одну базу, то в другую.
+    allow_reuse_address = False
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        super().handle_error(request, client_address)
+
+
+def _reject_json_constant(val):
+    raise state.HttpError('Недопустимое значение в JSON (%s)' % val, 400)
+
+
+def _extract_host(host_header):
+    raw = str(host_header or '').strip()
+    if not raw:
+        return ''
+    if raw.startswith('['):
+        end = raw.find(']')
+        return raw[1:end].lower() if end > 0 else ''
+    return raw.rsplit(':', 1)[0].lower()
+
+
+def _is_allowed_host(host_header):
+    host = _extract_host(host_header)
+    if not host:
+        return True
+    if host in ('localhost', '127.0.0.1', '::1'):
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    try:
+        hn = socket.gethostname().lower()
+        if host in (hn, hn + '.local'):
+            return True
+    except OSError:
+        pass
+    extra = state.CONFIG.get('allowed_hosts') or []
+    return host in {str(h).strip().lower() for h in extra if h}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'TMRSieve/' + state.VERSION
+
+    def setup(self):
+        super().setup()
+        self.request.settimeout(state.SOCKET_TIMEOUT)
+
+    def log_message(self, fmt, *args):
+        if os.environ.get('TMR_QUIET'):
+            return
+        sys.stderr.write('%s  %s\n' % (datetime.datetime.now().strftime('%H:%M:%S'), fmt % args))
+
+    def send_security_headers(self, is_html=False):
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        if is_html:
+            self.send_header('Content-Security-Policy', state.CSP_HTML)
+
+    def check_request_security(self, is_write=False):
+        host = (self.headers.get('Host') or '').strip()
+        if not _is_allowed_host(host):
+            raise state.HttpError('Запрещённый Host', 403)
+        origin = (self.headers.get('Origin') or '').strip()
+        if origin:
+            parsed = urllib.parse.urlparse(origin)
+            if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+                raise state.HttpError('Запрещённый Origin', 403)
+            if host and parsed.netloc.lower() != host.lower():
+                raise state.HttpError('Запрещённый межсайтовый запрос', 403)
+        if is_write:
+            sec_site = (self.headers.get('Sec-Fetch-Site') or '').strip().lower()
+            if sec_site == 'cross-site':
+                raise state.HttpError('Запрещённый межсайтовый запрос', 403)
+            ctype = (self.headers.get('Content-Type') or '').split(';', 1)[0].strip().lower()
+            if ctype != 'application/json':
+                raise state.HttpError('Ожидается Content-Type: application/json', 415)
+
+    def send_json(self, obj, status=200):
+        body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_security_headers(False)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self):
+        try:
+            n = int(self.headers.get('Content-Length') or 0)
+        except ValueError:
+            raise state.HttpError('Некорректный Content-Length', 400)
+        if n < 0:
+            raise state.HttpError('Некорректный размер запроса', 400)
+        if n > state.MAX_BODY:
+            raise state.HttpError('Слишком большой запрос', 413)
+        raw = self.rfile.read(n)
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError:
+            raise state.HttpError('Некорректная кодировка UTF-8', 400)
+        try:
+            obj = json.loads(text or '{}', parse_constant=_reject_json_constant)
+        except state.HttpError:
+            raise
+        except ValueError:
+            raise state.HttpError('Некорректный JSON', 400)
+        if not isinstance(obj, dict):
+            raise state.HttpError('Тело запроса должно быть JSON-объектом', 400)
+        return obj
+
+    def _log_internal_error(self):
+        sys.stderr.write('[%s] HTTP 500 %s\n%s\n' % (
+            datetime.datetime.now().isoformat(timespec='seconds'),
+            self.path,
+            traceback.format_exc(),
+        ))
+
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        try:
+            if url.path.startswith('/api/'):
+                self.check_request_security(is_write=False)
+            if url.path == '/api/sync':
+                raw_since = urllib.parse.parse_qs(url.query).get('since', ['0'])[0]
+                try:
+                    since = int(raw_since)
+                except ValueError:
+                    raise state.HttpError('Некорректный параметр since', 400)
+                if since < 0:
+                    raise state.HttpError('Некорректный параметр since', 400)
+                return self.send_json(db.sync_since(since))
+            if url.path == '/api/info':
+                qs = urllib.parse.parse_qs(url.query)
+                if qs.get('refresh', ['0'])[0] == '1':
+                    win_net.get_cached_phone_addresses(max_age=2.0)
+                with db.db_tx(write=False) as con:
+                    did = db.db_id(con)
+                    ep = db.db_epoch(con)
+                port = state.NET_INFO['port']
+                addrs = [{'ip': a, 'name': n, 'url': 'http://%s:%d' % (a, port)} for a, n in state.NET_INFO['addrs']] if port else []
+                return self.send_json({
+                    'version': state.VERSION,
+                    'telegram': telegram.telegram_ready(),
+                    'kepler': kepler.kepler_ready(),
+                    'dbId': did,
+                    'epoch': ep,
+                    'port': port,
+                    'addrs': addrs,
+                    'vpn': bool(state.NET_INFO['vpn']),
+                })
+            if url.path == '/api/kepler/config':
+                return self.send_json(kepler.kepler_config_public())
+            if url.path == '/api/kepler/groups':
+                return self.send_json(kepler.kepler_fetch_groups())
+            if url.path == '/api/kepler/unloads':
+                qs = urllib.parse.parse_qs(url.query)
+                qdate = qs.get('date', [''])[0].strip()
+                return self.send_json(kepler.kepler_fetch_daily_unloads(qdate))
+            if url.path == '/api/history':
+                rid = urllib.parse.parse_qs(url.query).get('id', [''])[0].strip()
+                if not rid:
+                    raise state.HttpError('Не указан id записи', 400)
+                return self.send_json(db.record_history(rid))
+            if url.path == '/api/trash':
+                return self.send_json(db.trash_records())
+            if url.path == '/api/backups':
+                return self.send_json(backups.backups_info())
+            if url.path == '/api/backup/download':
+                qs = urllib.parse.parse_qs(url.query)
+                if qs.get('current', [''])[0] == '1':
+                    body = backups.export_sqlite_snapshot_bytes()
+                    dl_name = 'Анализ кормления база %s.sqlite' % datetime.date.today().strftime('%d.%m.%Y')
+                else:
+                    bname = qs.get('name', [''])[0].strip()
+                    fpath = backups._find_backup_file(bname)
+                    with open(fpath, 'rb') as f:
+                        body = f.read()
+                    dl_name = os.path.basename(fpath)
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/octet-stream')
+                self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + urllib.parse.quote(dl_name))
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_security_headers(False)
+                self.end_headers()
+                return self.wfile.write(body)
+            if url.path == '/api/export.xlsx':
+                qs = urllib.parse.parse_qs(url.query)
+                flt = {}
+                if qs.get('from', [''])[0].strip():
+                    flt['date_from'] = qs['from'][0].strip()
+                if qs.get('to', [''])[0].strip():
+                    flt['date_to'] = qs['to'][0].strip()
+                if 'sections' in qs:
+                    raw_s = qs['sections'][0].strip()
+                    flt['sections'] = [x.strip() for x in raw_s.split(',') if x.strip()] if raw_s else []
+                if qs.get('filterGroups', [''])[0] == '1':
+                    flt['filter_groups'] = True
+                    flt['groups'] = qs.get('g', [])
+                body = excel_io.export_xlsx(flt or None)
+                name = 'Анализ кормления %s.xlsx' % datetime.date.today().strftime('%d.%m.%Y')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                self.send_header('Content-Disposition', "attachment; filename*=UTF-8''" + urllib.parse.quote(name))
+                self.send_header('Content-Length', str(len(body)))
+                self.send_header('Cache-Control', 'no-store')
+                self.send_security_headers(False)
+                self.end_headers()
+                return self.wfile.write(body)
+            return self.static(url.path)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, socket.timeout):
+            return
+        except state.HttpError as e:
+            self.send_json({'error': str(e)}, e.status)
+        except Exception:
+            self._log_internal_error()
+            self.send_json({'error': 'Внутренняя ошибка сервера'}, 500)
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_security_headers(False)
+        self.end_headers()
+
+    def do_POST(self):
+        url = urllib.parse.urlparse(self.path)
+        try:
+            self.check_request_security(is_write=True)
+            body = self.read_json()
+            if url.path == '/api/push':
+                recs = body.get('records')
+                if recs is None:
+                    recs = []
+                return self.send_json(db.push(
+                    recs,
+                    expected_db_id=body.get('expectedDbId'),
+                    expected_epoch=body.get('expectedEpoch'),
+                ))
+            if url.path == '/api/restore':
+                rid = str(body.get('id') or '').strip()
+                if not rid:
+                    raise state.HttpError('Не указан id записи', 400)
+                raw_rev = body.get('rev')
+                target_rev = None
+                if raw_rev is not None:
+                    if isinstance(raw_rev, bool):
+                        raise state.HttpError('Некорректная ревизия', 400)
+                    try:
+                        target_rev = int(raw_rev)
+                    except (TypeError, ValueError):
+                        raise state.HttpError('Некорректная ревизия', 400)
+                return self.send_json(db.restore_record(rid, target_rev, str(body.get('author') or '')))
+            if url.path == '/api/backup/create':
+                with state.LOCK:
+                    created_path = backups.backup_db(prefix='tmr-manual', force=True)
+                res = backups.backups_info()
+                res['created'] = os.path.basename(created_path) if created_path else ''
+                return self.send_json(res)
+            if url.path == '/api/backup/config':
+                return self.send_json(backups.configure_backup_dir(body.get('extraDir')))
+            if url.path == '/api/kepler/config':
+                return self.send_json(kepler.configure_kepler(body.get('url'), body.get('token'), clear=bool(body.get('clear'))))
+            if url.path == '/api/backup/restore':
+                bname = str(body.get('name') or '').strip()
+                if not bname:
+                    raise state.HttpError('Не указано имя резервной копии', 400)
+                return self.send_json(backups.restore_backup_file(bname))
+            if url.path == '/api/telegram':
+                if not telegram.telegram_ready():
+                    return self.send_json({'error': 'Бот не настроен: впишите ключ и чат в config.json на компьютере с базой.'}, 400)
+                png = None
+                if body.get('png'):
+                    if not isinstance(body['png'], str):
+                        raise state.HttpError('Некорректное изображение PNG', 400)
+                    try:
+                        png = base64.b64decode(body['png'].split(',', 1)[-1])
+                    except Exception:
+                        raise state.HttpError('Некорректное изображение PNG', 400)
+                try:
+                    res = telegram.telegram_send(str(body.get('text') or ''), png)
+                except RuntimeError as e:
+                    raise state.HttpError(str(e), 502)
+                return self.send_json({'ok': bool(res.get('ok'))})
+            self.send_json({'error': 'Нет такого адреса'}, 404)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, socket.timeout):
+            return
+        except state.HttpError as e:
+            self.send_json({'error': str(e)}, e.status)
+        except Exception:
+            self._log_internal_error()
+            self.send_json({'error': 'Внутренняя ошибка сервера'}, 500)
+
+    STATIC_MIME = {
+        '.html': 'text/html; charset=utf-8',
+        '.css': 'text/css; charset=utf-8',
+        '.js': 'application/javascript; charset=utf-8',
+        '.json': 'application/json; charset=utf-8',
+        '.svg': 'image/svg+xml; charset=utf-8',
+        '.png': 'image/png',
+        '.ico': 'image/x-icon',
+    }
+
+    def static(self, path):
+        rel = 'index.html' if path in ('', '/') else path.lstrip('/')
+        full = os.path.normpath(os.path.join(state.STATIC, rel))
+        if not full.startswith(state.STATIC + os.sep) or not os.path.isfile(full):
+            return self.send_json({'error': 'Нет такой страницы'}, 404)
+        ext = os.path.splitext(full)[1].lower()
+        ctype = self.STATIC_MIME.get(ext)
+        if not ctype:
+            ctype = mimetypes.guess_type(full)[0] or 'application/octet-stream'
+            if ctype.startswith('text/') or ctype in ('application/javascript', 'application/json'):
+                ctype += '; charset=utf-8'
+        with open(full, 'rb') as f:
+            body = f.read()
+        self.send_response(200)
+        self.send_header('Content-Type', ctype)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store' if ext in ('.html', '.js', '.css') else 'no-cache')
+        self.send_security_headers(ext == '.html')
+        self.end_headers()
+        self.wfile.write(body)

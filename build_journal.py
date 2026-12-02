@@ -127,11 +127,24 @@ DM0 = 4
 DM1 = DM0 + N_DM - 1
 DMC = ['date', 'feed', 'crop', 'storage', 'method', 'tare', 'wet', 'dry', 'direct_dm',
        'ration_dm', 'batch_kg', 'applied', 'tags', 'comment',
-       'dm', 'moisture', 'delta', 'factor', 'new_kg', 'op_status', 'psu_norm', 'norm_status', 'check']
+       'dm', 'moisture', 'delta', 'factor', 'new_kg', 'op_status', 'psu_norm', 'norm_status', 'check',
+       'harvest_year']
 DMI = {n: i for i, n in enumerate(DMC)}
 DM_INPUT = ['date', 'feed', 'crop', 'storage', 'method', 'tare', 'wet', 'dry', 'direct_dm',
-            'ration_dm', 'batch_kg', 'applied', 'tags', 'comment']
+            'ration_dm', 'batch_kg', 'applied', 'tags', 'comment', 'harvest_year']
 DM_ADJ_THR = 2.0                    # рабочий порог корректировки навески в миксере, ±п.п.
+
+# ---- лист «Обход группы»: подсчёт жвачки + балл навоза (1–5) -------------------
+SH_W = 'Обход группы'
+N_WALK = 2000
+W0 = 4
+W1 = W0 + N_WALK - 1
+WC = ['date', 'group', 'stage', 'hours', 'chewing', 'resting', 'bolus',
+      's1', 's2', 's3', 's4', 's5', 'comment',
+      'rum_n', 'rum_pct', 'rum_verdict', 'sc_n', 'sc_avg', 'loose_pct', 'firm_pct', 'sc_verdict', 'check']
+WI = {n: i for i, n in enumerate(WC)}
+W_INPUT = ['date', 'group', 'stage', 'hours', 'chewing', 'resting', 'bolus', 's1', 's2', 's3', 's4', 's5', 'comment']
+W_NORMS = [60, 50, 2.5, 3.2, 3.0, 3.8, 15, 20]
 
 
 # ---- адреса на листе «Настройки» ------------------------------------------
@@ -146,9 +159,10 @@ W_MIN, W_MAX = S('$B$30'), S('$B$31')
 TOP_MAX, DM_MIN = S('$B$32'), S('$B$33')
 D1, D2, D3, D4 = S('$B$34'), S('$B$35'), S('$B$36'), S('$B$37')
 LIST0 = 42                   # первая строка списков
-N_GROUPS, N_MIXERS, N_OPERS = 30, 10, 20
-NSESS = S('$B$74')
-NFILLED = S('$B$75')
+N_GROUPS, N_MIXERS, N_OPERS = 120, 30, 50
+SRV_ROW = LIST0 + max(N_GROUPS, N_MIXERS, N_OPERS) + 1
+NSESS = S(f'$B${SRV_ROW + 1}')
+NFILLED = S(f'$B${SRV_ROW + 2}')
 REF_MIN, REF_MAX = S('$B$38'), S('$B$39')
 
 
@@ -359,15 +373,33 @@ def read_source(path):
     if SH_DM in wb.sheetnames:
         ws = wb[SH_DM]
         for r in range(DM0, min(ws.max_row, DM1) + 1):
-            d = {n: val(ws.cell(r, DMI[n] + 1).value) for n in DM_INPUT}
+            d = {n: val(ws.cell(r, DMI[n] + 1).value) for n in DM_INPUT if DMI[n] + 1 <= ws.max_column}
             d = {k: v for k, v in d.items() if v is not None and v != ''}
             if d:
                 src['dm'][r] = d
         if isinstance(ws['C2'].value, (int, float)):
             src['dm_adj_thr'] = ws['C2'].value
+    src['walk'] = {}
+    if SH_W in wb.sheetnames:
+        ws = wb[SH_W]
+        for r in range(W0, min(ws.max_row, W1) + 1):
+            d = {n: val(ws.cell(r, WI[n] + 1).value) for n in W_INPUT}
+            d = {k: v for k, v in d.items() if v is not None and v != ''}
+            if d:
+                src['walk'][r] = d
+        wnorms = [ws[c].value for c in ('C2', 'E2', 'G2', 'I2', 'K2', 'M2', 'O2', 'Q2')]
+        if all(isinstance(x, (int, float)) for x in wnorms):
+            src['walk_norms'] = wnorms
     ws = wb[SH_N]
     col = lambda c, n: [ws.cell(LIST0 + i, c).value for i in range(n) if ws.cell(LIST0 + i, c).value not in (None, '')]
     src['groups'], src['mixers'], src['opers'] = col(1, N_GROUPS), col(3, N_MIXERS), col(5, N_OPERS)
+    mixer_vols = {}
+    for i in range(N_MIXERS):
+        mname = ws.cell(LIST0 + i, 3).value
+        mvol = ws.cell(LIST0 + i, 4).value
+        if mname not in (None, '') and isinstance(mvol, (int, float)) and mvol > 0:
+            mixer_vols[str(mname)] = round(float(mvol), 1)
+    src['mixer_vols'] = mixer_vols
     src['normset'] = ws['B11'].value
     src['own_norms'] = [ws.cell(7, c).value for c in range(2, 10)]
     src['params'] = [ws.cell(r, 2).value for r in range(21, 40)]
@@ -385,7 +417,7 @@ def build(path, demo=False, src=None):
     wb.set_properties({
         'title': 'Анализ кормления' + (' (демо)' if demo else ''),
         'subject': 'Пенсильванское сито 19 / 8 / 4 мм: структура, однородность, сортировка, СВ кормов',
-        'comments': 'Версия 1.5 от 29.11.2026. Сгенерировано build_journal.py',
+        'comments': 'Версия 2.0 от 30.11.2026. Сгенерировано build_journal.py',
     })
     wb.set_calc_mode('auto')
 
@@ -420,6 +452,7 @@ def build(path, demo=False, src=None):
     sJ = wb.add_worksheet(SH_J)
     sP = wb.add_worksheet(SH_P)
     sM = wb.add_worksheet(SH_M)
+    sW = wb.add_worksheet(SH_W)
     sDM = wb.add_worksheet(SH_DM)
     sR = wb.add_worksheet(SH_R)
     sZ = wb.add_worksheet(SH_Z)
@@ -432,17 +465,20 @@ def build(path, demo=False, src=None):
         journal = src['journal']                    # {номер строки Excel: введённые значения}
         intake = src.get('intake', {})
         manure = src.get('manure', {})
+        walk = src.get('walk', {})
         dm_rows = src.get('dm', {})
     else:
         manure = {M0 + i: d for i, d in enumerate(demo_manure())} if demo else {}
+        walk = {}
         dm_rows = {DM0 + i: d for i, d in enumerate(demo_dm())} if demo else {}
         journal = {J0 + i: d for i, d in enumerate(list(LEGACY) + (demo_rows() if demo else []))}
         intake = {I0 + i: d for i, d in enumerate(demo_intake())} if demo else {}
     groups = list(src.get('groups', []))
     mixers = list(src.get('mixers', []))
     opers = list(src.get('opers', []))
-    for d in list(journal.values()) + list(intake.values()) + list(manure.values()):
-        if d.get('group') and d['group'] not in groups:
+    for d in list(journal.values()) + list(intake.values()) + list(manure.values()) + list(walk.values()):
+        is_j_forage = ('type' in d) and d.get('type') not in (T_TMR, T_REF)
+        if not is_j_forage and d.get('group') and d['group'] not in groups:
             groups.append(d['group'])
         if d.get('mixer') and d['mixer'] not in mixers:
             mixers.append(d['mixer'])
@@ -454,7 +490,9 @@ def build(path, demo=False, src=None):
     # ======================================================================
     ws = sN
     ws.set_column('A:A', 58)
-    ws.set_column('B:I', 11)
+    ws.set_column('B:B', 11)
+    ws.set_column('C:C', 16)
+    ws.set_column('D:I', 11)
     ws.set_column('J:J', 100)
     ws.write('A1', 'НАСТРОЙКИ', title)
     ws.write('A2', 'Жёлтые ячейки можно менять. Остальное — справочные значения и расчёт.', hint)
@@ -569,24 +607,32 @@ def build(path, demo=False, src=None):
             ws.set_row(r, 27)
     ws.merge_range('A40:J40', 'СПИСКИ (вносите сверху вниз, без пустых строк между значениями)', sec)
     ws.write(40, 0, 'Группы / объекты', F(**HDR))
-    ws.merge_range(40, 2, 40, 3, 'Миксеры', F(**HDR))
+    ws.write(40, 2, 'Миксеры', F(**HDR))
+    ws.write(40, 3, 'Объём, м³', F(**HDR))
     ws.merge_range(40, 4, 40, 5, 'Операторы', F(**HDR))
+    mixer_vols = src.get('mixer_vols') or {}
+    mvol_fmt = F(num_format='0.0', align='center', **INP)
     for i in range(N_GROUPS):
         v = groups[i] if i < len(groups) else None
         ws.write(LIST0 - 1 + i, 0, v, F(**INP)) if v else ws.write_blank(LIST0 - 1 + i, 0, None, F(**INP))
     for i in range(N_MIXERS):
         v = mixers[i] if i < len(mixers) else ''
-        ws.merge_range(LIST0 - 1 + i, 2, LIST0 - 1 + i, 3, v, F(**INP))
+        ws.write(LIST0 - 1 + i, 2, v, F(**INP)) if v else ws.write_blank(LIST0 - 1 + i, 2, None, F(**INP))
+        mv = mixer_vols.get(v) if v else None
+        if isinstance(mv, (int, float)) and mv > 0:
+            ws.write_number(LIST0 - 1 + i, 3, mv, mvol_fmt)
+        else:
+            ws.write_blank(LIST0 - 1 + i, 3, None, mvol_fmt)
     for i in range(N_OPERS):
         v = opers[i] if i < len(opers) else ''
         ws.merge_range(LIST0 - 1 + i, 4, LIST0 - 1 + i, 5, v, F(**INP))
-    ws.merge_range('A73:J73', 'СЛУЖЕБНОЕ', sec)
-    ws.write('A74', 'Замесов в журнале', lbl)
-    ws.write_formula('B74', f"=MAX({JR('sidx')})", F(num_format='0', align='center', **CALC))
-    ws.write('C74', f'из {N_SESS}', F(**CALC))
-    ws.write('A75', 'Заполнено строк журнала', lbl)
-    ws.write_formula('B75', f"=SUM({JR('valid')})", F(num_format='0', align='center', **CALC))
-    ws.write('C75', f'из {N_ROWS}', F(**CALC))
+    ws.merge_range(f'A{SRV_ROW}:J{SRV_ROW}', 'СЛУЖЕБНОЕ', sec)
+    ws.write(f'A{SRV_ROW + 1}', 'Замесов в журнале', lbl)
+    ws.write_formula(f'B{SRV_ROW + 1}', f"=MAX({JR('sidx')})", F(num_format='0', align='center', **CALC))
+    ws.write(f'C{SRV_ROW + 1}', f'из {N_SESS}', F(**CALC))
+    ws.write(f'A{SRV_ROW + 2}', 'Заполнено строк журнала', lbl)
+    ws.write_formula(f'B{SRV_ROW + 2}', f"=SUM({JR('valid')})", F(num_format='0', align='center', **CALC))
+    ws.write(f'C{SRV_ROW + 2}', f'из {N_ROWS}', F(**CALC))
     ws.freeze_panes(2, 1)
     ws.protect('', PROT)
 
@@ -728,7 +774,7 @@ def build(path, demo=False, src=None):
         'minimum': datetime.date(2015, 1, 1), 'maximum': datetime.date(2100, 1, 1),
         'error_title': 'Дата', 'error_message': 'Введите дату раздачи, например 23.11.2026.'})
     ws.data_validation(*rng('group'), {
-        'validate': 'list', 'source': '=lstGroups', 'error_title': 'Группа',
+        'validate': 'list', 'source': '=lstGroups', 'show_error': False, 'error_title': 'Группа',
         'error_message': 'Такой группы нет в списке. Добавьте её на листе «Настройки» (блок «Списки»).'})
     ws.data_validation(*rng('load'), {
         'validate': 'integer', 'criteria': 'between', 'minimum': 1, 'maximum': 20,
@@ -989,13 +1035,157 @@ def build(path, demo=False, src=None):
     ws.protect('', dict(PROT, autofilter=True))
 
     # ======================================================================
+    # ОБХОД ГРУППЫ (жвачка + балльная оценка навоза 1–5)
+    # ======================================================================
+    ws = sW
+    ww = dict(date=11, group=17, stage=11, hours=10, chewing=10, resting=10, bolus=11,
+              s1=8, s2=8, s3=8, s4=8, s5=8, comment=34,
+              rum_n=10, rum_pct=10, rum_verdict=16, sc_n=10, sc_avg=10,
+              loose_pct=10, firm_pct=10, sc_verdict=22, check=34)
+    for n, w in ww.items():
+        ws.set_column(WI[n], WI[n], w)
+    ws.write(0, 0, 'ОБХОД ГРУППЫ', title)
+    ws.write(0, 3, 'Подсчёт жвачки (лежащие коровы) и оценка консистенции навоза (1–5 баллов) за один проход через 1,5–2 ч после раздачи.', hint)
+    wnorms = src.get('walk_norms') or W_NORMS
+    ws.write(1, 0, 'Пороги:', lbl)
+    for col, text, val, nf in (
+        (1, 'жвачка цель, %', wnorms[0], '0'),
+        (3, 'тревога <, %', wnorms[1], '0'),
+        (5, 'дойные от', wnorms[2], '0.0'),
+        (7, 'дойные до', wnorms[3], '0.0'),
+        (9, 'сухост. от', wnorms[4], '0.0'),
+        (11, 'сухост. до', wnorms[5], '0.0'),
+        (13, 'разброс, %', wnorms[6], '0'),
+        (15, 'жидкие макс, %', wnorms[7], '0'),
+    ):
+        ws.write(1, col, text, F(align='right', **CALC))
+        ws.write_number(1, col + 1, val, F(bold=True, align='center', num_format=nf, **INP))
+    WR_T, WR_M, WS_LO, WS_HI, WD_LO, WD_HI, W_SPR, W_LSE = (
+        '$C$2', '$E$2', '$G$2', '$I$2', '$K$2', '$M$2', '$O$2', '$Q$2'
+    )
+    wh = dict(
+        date='Дата', group='Группа', stage='Стадия', hours='Ч. после раздачи',
+        chewing='Жуют, гол.', resting='Не жуют, гол.', bolus='Жеваний/ком',
+        s1='1 б.', s2='2 б.', s3='3 б.', s4='4 б.', s5='5 б.', comment='Комментарий',
+        rum_n='Осмотрено, гол.', rum_pct='Жвачка, %', rum_verdict='Оценка жвачки',
+        sc_n='Лепёшек, шт.', sc_avg='Ср. балл', loose_pct='1–2 б., %', firm_pct='4–5 б., %',
+        sc_verdict='Оценка навоза', check='Проверка'
+    )
+    for n in WC:
+        ws.write(2, WI[n], wh[n], F(**HDR))
+    ws.set_row(2, 42)
+    ws.freeze_panes(3, 2)
+    win_ = dict(
+        date=F(num_format='dd.mm.yyyy', align='center', **INP), group=F(**INP), stage=F(align='center', **INP),
+        hours=F(num_format='0.0', align='center', **INP),
+        chewing=F(num_format='0', align='center', **INP), resting=F(num_format='0', align='center', **INP),
+        bolus=F(num_format='0', align='center', **INP),
+        s1=F(num_format='0', align='center', **INP), s2=F(num_format='0', align='center', **INP),
+        s3=F(num_format='0', align='center', **INP), s4=F(num_format='0', align='center', **INP),
+        s5=F(num_format='0', align='center', **INP), comment=F(**INP)
+    )
+    w_c2 = F(num_format='0.00', align='center', **CALC)
+    for i in range(N_WALK):
+        r = W0 + i
+        r0 = r - 1
+        d = walk.get(r, {})
+        for n in W_INPUT:
+            v = d.get(n)
+            if v is None or v == '':
+                ws.write_blank(r0, WI[n], None, win_[n])
+            elif n == 'date':
+                ws.write_datetime(r0, WI[n], v, win_[n])
+            else:
+                ws.write(r0, WI[n], v, win_[n])
+        A, B, C, D_ = f'$A{r}', f'$B{r}', f'$C{r}', f'$D{r}'
+        E_, F_, G_ = f'$E{r}', f'$F{r}', f'$G{r}'
+        H_, I_, J_, K_, L_ = f'$H{r}', f'$I{r}', f'$J{r}', f'$K{r}', f'$L{r}'
+        sc5 = f'{H_}:{L_}'
+        cw = f'IF(ISNUMBER({E_}),{E_},0)'
+        rs = f'IF(ISNUMBER({F_}),{F_},0)'
+        has_rum = f'AND(OR(ISNUMBER({E_}),ISNUMBER({F_})),{cw}+{rs}>0)'
+        s1, s2, s3, s4, s5 = (f'IF(ISNUMBER({x}),{x},0)' for x in (H_, I_, J_, K_, L_))
+        sc_sum = f'({s1}+{s2}+{s3}+{s4}+{s5})'
+        has_sc = f'({sc_sum}>0)'
+        row_ok = (f'AND({A}<>"",{B}<>"",'
+                  f'OR(NOT(ISNUMBER({D_})),AND({D_}>=0,{D_}<=24)),'
+                  f'OR(NOT(ISNUMBER({E_})),{E_}>=0),OR(NOT(ISNUMBER({F_})),{F_}>=0),'
+                  f'OR(NOT(ISNUMBER({G_})),AND({G_}>=10,{G_}<=150)),'
+                  f'OR(COUNT({sc5})=0,MIN({sc5})>=0),'
+                  f'OR({has_rum},{has_sc}))')
+        RN, RP = f'$N{r}', f'$O{r}'
+        SN, SA, LP, FP = f'$Q{r}', f'$R{r}', f'$S{r}', f'$T{r}'
+        ws.write_formula(r0, WI['rum_n'], f'=IF(AND({row_ok},{has_rum}),{cw}+{rs},"")', c0)
+        ws.write_formula(r0, WI['rum_pct'], f'=IF(ISNUMBER({RN}),{cw}/{RN}*100,"")', c1)
+        rt_ = f'IF({C}="Телята 3–6 мес.",50,IF({C}="Молодняк 6–9 мес.",55,{WR_T}))'
+        rm_ = f'IF({C}="Телята 3–6 мес.",40,IF({C}="Молодняк 6–9 мес.",45,{WR_M}))'
+        ws.write_formula(r0, WI['rum_verdict'], (
+            f'=IF(NOT(ISNUMBER({RP})),"",IF({RP}<{rm_},"Низкая жвачка",'
+            f'IF({RP}<{rt_},"Ниже цели","В норме")))'), ct)
+        ws.write_formula(r0, WI['sc_n'], f'=IF(AND({row_ok},{has_sc}),{sc_sum},"")', c0)
+        ws.write_formula(r0, WI['sc_avg'], f'=IF(ISNUMBER({SN}),({s1}+2*{s2}+3*{s3}+4*{s4}+5*{s5})/{SN},"")', w_c2)
+        ws.write_formula(r0, WI['loose_pct'], f'=IF(ISNUMBER({SN}),({s1}+{s2})/{SN}*100,"")', c1)
+        ws.write_formula(r0, WI['firm_pct'], f'=IF(ISNUMBER({SN}),({s4}+{s5})/{SN}*100,"")', c1)
+        lo = f'IF({C}="Сух 2",2.8,IF(OR(LEFT({C},3)="Сух",{C}="Молодняк 9–12 мес.",{C}="Тёлки > 12 мес. / нетели"),{WD_LO},IF({C}="Молодняк 6–9 мес.",2.8,{WS_LO})))'
+        hi = f'IF({C}="Сух 2",3.5,IF(OR(LEFT({C},3)="Сух",{C}="Молодняк 9–12 мес.",{C}="Тёлки > 12 мес. / нетели"),{WD_HI},IF({C}="Молодняк 6–9 мес.",3.5,{WS_HI})))'
+        chk_loose = f'AND(OR({C}="Дойные",{C}="Новотел",{C}="Телята 3–6 мес.",{C}="Молодняк 6–9 мес."),{LP}>{W_LSE})'
+        ws.write_formula(r0, WI['sc_verdict'], (
+            f'=IF(NOT(ISNUMBER({SN})),"",'
+            f'IF(OR({s1}/{SN}*100>=10,{SA}<{lo}-0.3),"Жидкий навоз",'
+            f'IF(OR({s5}/{SN}*100>=15,{SA}>{hi}+0.4),"Плотный навоз",'
+            f'IF(AND({LP}>={W_SPR},{FP}>={W_SPR}),"Разброс баллов",'
+            f'IF({SA}<{lo},"Ниже нормы (жидковат)",'
+            f'IF({SA}>{hi},"Выше нормы (густоват)",'
+            f'IF({chk_loose},"Много жидких (1–2 б.)","В норме")))))))'), ct)
+        ws.write_formula(r0, WI['check'], (
+            f'=IF(AND({A}="",{B}="",COUNT({D_}:{L_})=0),"",'
+            f'IF({A}="","Нет даты",IF({B}="","Нет группы",'
+            f'IF(AND(ISNUMBER({D_}),OR({D_}<0,{D_}>24)),"Часы после раздачи 0–24",'
+            f'IF(OR(AND(ISNUMBER({E_}),{E_}<0),AND(ISNUMBER({F_}),{F_}<0)),"Число коров < 0",'
+            f'IF(AND(ISNUMBER({G_}),OR({G_}<10,{G_}>150)),"Жеваний на ком 10–150",'
+            f'IF(AND(COUNT({sc5})>0,MIN({sc5})<0),"Число лепёшек < 0",'
+            f'IF(AND(NOT({has_rum}),NOT({has_sc})),"Укажите жвачку или балл навоза 1–5","ОК"))))))))'), ct)
+    wrng = lambda n: (W0 - 1, WI[n], W1 - 1, WI[n])
+    ws.data_validation(*wrng('date'), {
+        'validate': 'date', 'criteria': 'between', 'minimum': datetime.date(2015, 1, 1),
+        'maximum': datetime.date(2100, 1, 1), 'error_title': 'Дата', 'error_message': 'Введите дату обхода.'})
+    ws.data_validation(*wrng('group'), {
+        'validate': 'list', 'source': '=lstGroups', 'error_title': 'Группа',
+        'error_message': 'Такой группы нет в списке. Добавьте её на листе «Настройки» (блок «Списки»).'})
+    ws.data_validation(*wrng('stage'), {
+        'validate': 'list',
+        'source': ['Новотел', 'Дойные', 'Сух 1', 'Сух 2', 'Сухостой',
+                   'Телята 3–6 мес.', 'Молодняк 6–9 мес.', 'Молодняк 9–12 мес.', 'Тёлки > 12 мес. / нетели'],
+    })
+    ws.data_validation(*wrng('hours'), {
+        'validate': 'decimal', 'criteria': 'between', 'minimum': 0, 'maximum': 24,
+        'error_title': 'Часы', 'error_message': 'Часов после раздачи, от 0 до 24.'})
+    ws.data_validation(W0 - 1, WI['chewing'], W1 - 1, WI['resting'], {
+        'validate': 'integer', 'criteria': 'between', 'minimum': 0, 'maximum': 100000})
+    ws.data_validation(W0 - 1, WI['s1'], W1 - 1, WI['s5'], {
+        'validate': 'integer', 'criteria': 'between', 'minimum': 0, 'maximum': 100000})
+    rvc = f"${L(WI['rum_verdict'])}{W0}"
+    ws.conditional_format(*wrng('rum_verdict'), {'type': 'formula', 'criteria': f'={rvc}="В норме"', 'format': good})
+    ws.conditional_format(*wrng('rum_verdict'), {'type': 'formula', 'criteria': f'={rvc}="Низкая жвачка"', 'format': bad})
+    ws.conditional_format(*wrng('rum_verdict'), {'type': 'formula', 'criteria': f'={rvc}<>""', 'format': warn})
+    svc = f"${L(WI['sc_verdict'])}{W0}"
+    ws.conditional_format(*wrng('sc_verdict'), {'type': 'formula', 'criteria': f'={svc}="В норме"', 'format': good})
+    ws.conditional_format(*wrng('sc_verdict'), {'type': 'formula', 'criteria': f'=OR({svc}="Жидкий навоз",{svc}="Плотный навоз")', 'format': bad})
+    ws.conditional_format(*wrng('sc_verdict'), {'type': 'formula', 'criteria': f'={svc}<>""', 'format': warn})
+    wcc = f"${L(WI['check'])}{W0}"
+    ws.conditional_format(*wrng('check'), {'type': 'formula', 'criteria': f'={wcc}="ОК"', 'format': good})
+    ws.conditional_format(*wrng('check'), {'type': 'formula', 'criteria': f'=AND({wcc}<>"",{wcc}<>"ОК")', 'format': bad})
+    ws.autofilter(2, 0, W1 - 1, WI['check'])
+    ws.protect('', dict(PROT, autofilter=True))
+
+    # ======================================================================
     # СВ КОРМОВ (нормы: Penn State Extension)
     # ======================================================================
     ws = sDM
     dmw = dict(date=11, feed=24, crop=24, storage=18, method=14, tare=9, wet=10, dry=10, direct_dm=11,
                ration_dm=11, batch_kg=12, applied=11, tags=26, comment=34,
                dm=10, moisture=11, delta=11, factor=10, new_kg=12, op_status=22,
-               psu_norm=14, norm_status=22, check=32)
+               psu_norm=14, norm_status=22, check=32, harvest_year=13)
     for n, w in dmw.items():
         ws.set_column(DMI[n], DMI[n], w)
     ws.write(0, 0, 'СУХОЕ ВЕЩЕСТВО КОРМОВ', title)
@@ -1015,7 +1205,8 @@ def build(path, demo=False, src=None):
         tags='Отметки', comment='Комментарий',
         dm='СВ факт, %', moisture='Влажность, %', delta='Откл., п.п.', factor='Коэф. массы',
         new_kg='Новая загрузка, кг', op_status='Решение по миксеру',
-        psu_norm='Норма Penn State', norm_status='По норме Penn State', check='Проверка'
+        psu_norm='Норма Penn State', norm_status='По норме Penn State', check='Проверка',
+        harvest_year='Год закладки'
     )
     for n in DMC:
         ws.write(2, DMI[n], dmh[n], F(**HDR))
@@ -1027,7 +1218,7 @@ def build(path, demo=False, src=None):
         tare=F(align='center', **INP), wet=F(align='center', **INP), dry=F(align='center', **INP),
         direct_dm=F(num_format='0.0', align='center', **INP), ration_dm=F(num_format='0.0', align='center', **INP),
         batch_kg=F(num_format='0', align='center', **INP), applied=F(align='center', **INP),
-        tags=F(**INP), comment=F(**INP)
+        tags=F(**INP), comment=F(**INP), harvest_year=F(num_format='0', align='center', **INP)
     )
     dm_dev = F(num_format='+0.0;-0.0;0.0', align='center', **CALC)
     dm_fac = F(num_format='0.000', align='center', **CALC)
@@ -1094,6 +1285,9 @@ def build(path, demo=False, src=None):
         'validate': 'list', 'source': ['Траншея / курган', 'Рукав', 'Рулоны в плёнке'],
         'error_title': 'Хранение', 'error_message': 'Выберите тип хранения.'})
     ws.data_validation(*dmrng('applied'), {'validate': 'list', 'source': ['Да', 'Нет']})
+    ws.data_validation(*dmrng('harvest_year'), {
+        'validate': 'integer', 'criteria': 'between', 'minimum': 2000, 'maximum': 2100,
+        'error_title': 'Год закладки', 'error_message': 'Укажите год закладки от 2000 до 2100.'})
     opc = f"${L(DMI['op_status'])}{DM0}"
     ws.conditional_format(*dmrng('op_status'), {'type': 'formula', 'criteria': f'=OR({opc}="В допуске",{opc}="Скорректировано")', 'format': good})
     ws.conditional_format(*dmrng('op_status'), {'type': 'formula', 'criteria': f'={opc}="Нужна корректировка"', 'format': bad})
@@ -1103,7 +1297,7 @@ def build(path, demo=False, src=None):
     cc = f"${L(DMI['check'])}{DM0}"
     ws.conditional_format(*dmrng('check'), {'type': 'formula', 'criteria': f'={cc}="ОК"', 'format': good})
     ws.conditional_format(*dmrng('check'), {'type': 'formula', 'criteria': f'=AND({cc}<>"",{cc}<>"ОК")', 'format': bad})
-    ws.autofilter(2, 0, DM1 - 1, DMI['check'])
+    ws.autofilter(2, 0, DM1 - 1, DMI['harvest_year'])
     ws.protect('', dict(PROT, autofilter=True))
 
     # ======================================================================
@@ -1808,8 +2002,8 @@ def build(path, demo=False, src=None):
     gr = F(text_wrap=True, valign='top', bg_color='#F2F2F2', border=1, border_color='#BFBFBF')
     lines = [
         (h1, 'Анализ кормления — Пенсильванское сито 19 / 8 / 4 мм' + (' (ДЕМО-ДАННЫЕ)' if demo else '')),
-        (hint, 'Версия 1.5 от 29.11.2026. Заменяет файл «Пенсельванское сито.xlsx»: те же расчёты Penn State, '
-               'плюс журнал, однородность смешивания, сортировка, потребление, промывка навоза и контроль СВ кормов.'),
+        (hint, 'Версия 1.9 от 30.11.2026. Заменяет файл «Пенсельванское сито.xlsx»: те же расчёты Penn State, '
+               'плюс журнал, однородность смешивания, сортировка, потребление, обход группы (жвачка и навоз 1–5), промывка навоза и контроль СВ кормов.'),
         (None, ''),
         (h2, 'ЦВЕТА'),
         (yl, 'Жёлтые ячейки — заполняете вы.'),
@@ -1819,6 +2013,7 @@ def build(path, demo=False, src=None):
         (h2, 'ЛИСТЫ'),
         (tx, 'Журнал — ввод просевов: одна строка = одна проба.'),
         (tx, 'Потребление — ввод суточного потребления: одна строка = одна группа за сутки. Считает сухое вещество на голову и остатки.'),
+        (tx, 'Обход группы — подсчёт жвачки у лежащих коров (%) и оценка консистенции навоза целыми баллами 1–5 за один проход по секции.'),
         (tx, 'Навоз — промывка навоза через три сита: одна строка = одна сборная проба группы. Считает доли остатка и сравнивает с нормами в шапке листа.'),
         (tx, 'СВ кормов — контроль сухого вещества кукурузного силоса, сенажа и TMR (сушка или готовый %): отклонение от рациона, поправка навески в миксере и нормы Penn State Extension.'),
         (tx, 'Отчёт — результат по одному замесу: нормы, однородность, сортировка, графики. По умолчанию показан последний внесённый замес.'),

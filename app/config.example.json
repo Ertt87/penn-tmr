@@ -1,7 +1,12 @@
 {
   "port": 8090,
+  "backup_dir": "",
   "telegram": {
     "token": "СЮДА_КЛЮЧ_БОТА_ОТ_BotFather",
     "chat_id": "СЮДА_НОМЕР_ЧАТА"
+  },
+  "kepler": {
+    "url": "https://farm.gstar.su",
+    "token": ""
   }
 }

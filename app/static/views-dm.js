@@ -1,0 +1,554 @@
+/* Экран контроля сухого вещества (СВ) кормов. */
+(function (root) {
+  'use strict';
+  var T = root.TMR, Ch = root.Charts, S = root.Store, U = root.UI, V = root.Views, C = V._;
+  var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show, pad2 = U.pad2;
+  var todayIso = U.todayIso, shortDate = U.shortDate, uid = U.uid, nbsp = U.nbsp;
+  var cls = U.cls, tag = U.tag, cvClass = U.cvClass, options = U.options, bindSelect = U.bindSelect;
+  var trays = U.trays, manureTrays = U.manureTrays, sessionItem = U.sessionItem;
+
+  var dmEdit = null, dmLimit = 60;
+  C.onReset(function () { dmEdit = null; });
+
+  function viewDm() {
+    if (C.pendingEdit.kind === 'dm') { dmEdit = C.pendingEdit.id; C.pendingEdit = { kind: '', id: '' }; }
+    var st = S.settings(), recs = S.dms(), today = todayIso(), workDmDate = C.getWorkDate('dm'), vEl = C.getView();
+    if (dmEdit && (!S.state.recs[dmEdit] || S.state.recs[dmEdit].deleted)) dmEdit = null;
+    var board = T.dmBoard(recs, st, today);
+    var isTmrFeed = function (name) { return /^TMR\s*[·—-]/i.test(String(name || '')); };
+    var isTmrEntry = function (obj) { return Boolean(obj && (obj.crop === 'Готовый TMR' || isTmrFeed(obj.feed || obj.name))); };
+    var tmrGroupFromName = function (name) {
+      var m = String(name || '').match(/^TMR\s*[·—-]\s*(.+)$/i);
+      return m ? m[1].trim() : '';
+    };
+    var forageFeedsSeen = [];
+    st.feeds.forEach(function (f) { if (!isTmrEntry(f) && forageFeedsSeen.indexOf(f.name) < 0) forageFeedsSeen.push(f.name); });
+    recs.forEach(function (r) { if (r.data.feed && !isTmrEntry(r.data) && forageFeedsSeen.indexOf(r.data.feed) < 0) forageFeedsSeen.push(r.data.feed); });
+    var allFilterFeeds = forageFeedsSeen.slice();
+    st.feeds.forEach(function (f) { if (allFilterFeeds.indexOf(f.name) < 0) allFilterFeeds.push(f.name); });
+    recs.forEach(function (r) { if (r.data.feed && allFilterFeeds.indexOf(r.data.feed) < 0) allFilterFeeds.push(r.data.feed); });
+    if (C.filters.dm && allFilterFeeds.indexOf(C.filters.dm) < 0) C.filters.dm = '';
+
+    var cur;
+    if (dmEdit) {
+      cur = JSON.parse(JSON.stringify(S.state.recs[dmEdit].data));
+      cur.method = cur.method === 'direct' ? 'direct' : 'dry';
+      cur.crop = cur.crop || 'Кукурузный силос';
+      cur.group = cur.group || '';
+      if (cur.crop === 'Готовый TMR') {
+        if (!cur.group && isTmrFeed(cur.feed)) cur.group = tmrGroupFromName(cur.feed);
+        cur.storage = '';
+        cur.feed = cur.group ? ('TMR · ' + cur.group) : (isTmrFeed(cur.feed) ? cur.feed : '');
+      } else {
+        cur.storage = cur.storage || 'bunker';
+      }
+      cur.reps = Array.isArray(cur.reps) && cur.reps.length ? cur.reps : [{ tare: null, wet: null, dry: null }];
+      cur.tags = cur.tags || {};
+    } else {
+      var fCfg = C.filters.dm ? S.findFeed(C.filters.dm) : null;
+      var fLast = C.filters.dm ? recs.filter(function (r) { return r.data.feed === C.filters.dm; })[0] : null;
+      var startTmr = Boolean(C.filters.dm && ((fCfg && fCfg.crop === 'Готовый TMR') || (fLast && fLast.data.crop === 'Готовый TMR') || isTmrFeed(C.filters.dm)));
+      var defTare = T.isNum(S.state.lastTare) && S.state.lastTare > 0 ? S.state.lastTare : null;
+      if (startTmr) {
+        var initGrp = (fCfg && fCfg.group) || (fLast && fLast.data.group) || tmrGroupFromName(C.filters.dm) || S.state.lastGroup || st.groups[0] || '';
+        var tmrName = initGrp ? ('TMR · ' + initGrp) : '';
+        var tmrCfg = S.findFeed(C.filters.dm) || (tmrName ? S.findFeed(tmrName) : null);
+        var tmrLast = fLast || (tmrName ? recs.filter(function (r) { return r.data.feed === tmrName; })[0] : null);
+        cur = {
+          date: workDmDate,
+          feed: tmrName,
+          crop: 'Готовый TMR',
+          storage: '',
+          group: initGrp,
+          method: 'dry',
+          reps: [{ tare: defTare, wet: null, dry: null }],
+          dm: null,
+          rationDm: (tmrCfg && T.isNum(tmrCfg.rationDm)) ? tmrCfg.rationDm : (tmrLast && T.isNum(tmrLast.data.rationDm) ? tmrLast.data.rationDm : null),
+          applied: false,
+          tags: {},
+          comment: ''
+        };
+      } else {
+        var initFeed = C.filters.dm || (S.state.lastFeed && forageFeedsSeen.indexOf(S.state.lastFeed) >= 0 ? S.state.lastFeed : (forageFeedsSeen[0] || ''));
+        var initCfg = S.findFeed(initFeed);
+        var initLast = initFeed ? recs.filter(function (r) { return r.data.feed === initFeed; })[0] : null;
+        cur = {
+          date: workDmDate,
+          feed: initFeed,
+          crop: (initCfg && initCfg.crop !== 'Готовый TMR' && initCfg.crop) || (initLast && initLast.data.crop !== 'Готовый TMR' && initLast.data.crop) || 'Кукурузный силос',
+          storage: (initCfg && initCfg.storage) || (initLast && initLast.data.storage) || 'bunker',
+          group: '',
+          method: 'dry',
+          reps: [{ tare: defTare, wet: null, dry: null }],
+          dm: null,
+          rationDm: (initCfg && T.isNum(initCfg.rationDm)) ? initCfg.rationDm : (initLast && T.isNum(initLast.data.rationDm) ? initLast.data.rationDm : null),
+          applied: false,
+          tags: {},
+          comment: ''
+        };
+      }
+    }
+    C.dirtyForm = false;
+
+    var storageOptionsHtml = function (crop, val) {
+      var list = T.dmStoragesForCrop(crop);
+      if (!list.length) return '<option value="bunker">—</option>';
+      return list.map(function (pair) {
+        return '<option value="' + esc(pair[0]) + '"' + (pair[0] === val ? ' selected' : '') + '>' + esc(pair[1]) + '</option>';
+      }).join('');
+    };
+
+    var repRowHtml = function (rep, idx, total) {
+      return '<div class="dm-rep" data-rep="' + idx + '">' +
+        '<div class="sample-head"><span class="pt">Повторность ' + (idx + 1) + '</span><span class="spacer"></span><span class="dm-rep-pct"></span>' +
+        (total > 1 ? '<button class="x" type="button" data-rdel="' + idx + '" aria-label="Убрать повторность">×</button>' : '') + '</div>' +
+        '<div class="dm-rep-grid">' +
+        '<label class="field"><span>Тара, г</span><input type="text" inputmode="decimal" data-rf="tare" value="' + show(rep.tare) + '" placeholder="0"></label>' +
+        '<label class="field"><span>Сырая, г</span><input type="text" inputmode="decimal" data-rf="wet" value="' + show(rep.wet) + '" placeholder="100"></label>' +
+        '<label class="field"><span>Сухая, г</span><input type="text" inputmode="decimal" data-rf="dry" value="' + show(rep.dry) + '" placeholder="34,5"></label>' +
+        '</div></div>';
+    };
+
+    var summaryDate = recs.length ? recs[0].data.date : today;
+    var dayItems = recs.filter(function (r) { return r.data.date === summaryDate; }).map(function (r) {
+      return { data: r.data, calc: T.dmCalc(r.data, st, S.findFeed(r.data.feed)) };
+    }).filter(function (x) { return x.calc.valid; });
+
+    vEl.innerHTML = '<div class="fade-in"><div class="page-head"><div><h1>СВ кормов</h1><p>Кукурузный силос, сенаж и готовый TMR: расчёт по сушке или готовый %, контроль СВ для Kepler. Нормы — Penn State Extension.</p></div>' +
+      ((dayItems.length || recs.length) ? '<div class="actions no-print">' +
+        (recs.length ? '<button class="btn btn-sm only-phone" type="button" id="dm-jump">К записям ↓</button>' : '') +
+        (dayItems.length ? '<button class="btn" type="button" id="dm-copy">Сводка за ' + esc(T.ruDate(summaryDate)) + '</button>' +
+          (S.state.info.telegram ? '<button class="btn btn-corn" type="button" id="dm-tg">В чат фермы</button>' : '<button class="btn btn-primary" type="button" id="dm-share">В Telegram</button>') : '') + '</div>' : '') +
+      '</div>' +
+      '<div class="grid cols"><div><div class="card"><h2>' + (dmEdit ? 'Правка замера' : 'Новый замер СВ') + '</h2><div class="fields">' +
+      '<label class="field"><span>Дата</span><input type="date" id="dm-date" value="' + esc(cur.date) + '"></label>' +
+      '<label class="field"><span>Вид корма</span><select id="dm-crop">' + T.DM_CROPS.map(function (c) { return '<option' + (c === cur.crop ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select></label>' +
+      '<label class="field" id="dm-feed-wrap"' + (cur.crop === 'Готовый TMR' ? ' hidden' : '') + '><span>Корм / траншея</span><select id="dm-feed">' + C.feedSelectHtml(forageFeedsSeen, isTmrFeed(cur.feed) ? '' : cur.feed, '— выберите корм —', 'новый корм / траншея', st) + '</select></label>' +
+      '<label class="field" id="dm-storage-wrap"' + ((cur.crop === 'Готовый TMR' || cur.crop === 'Дроблёная солома') ? ' hidden' : '') + '><span>Хранение (Penn State)</span><select id="dm-storage">' + storageOptionsHtml(cur.crop, cur.storage) + '</select></label>' +
+      '<label class="field" id="dm-group-wrap"' + (cur.crop !== 'Готовый TMR' ? ' hidden' : '') + '><span>Группа коров</span><select id="dm-group">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></label>' +
+      '<div class="field wide"><span>Способ замера</span><div class="seg" id="dm-mode">' +
+      '<button type="button" data-mode="dry"' + (cur.method === 'dry' ? ' class="is-on" aria-pressed="true"' : ' aria-pressed="false"') + '>Сушка (весы)</button>' +
+      '<button type="button" data-mode="direct"' + (cur.method === 'direct' ? ' class="is-on" aria-pressed="true"' : ' aria-pressed="false"') + '>Готовый % (БИК / лаб)</button></div></div>' +
+      '</div>' +
+      '<div id="dm-dry-box" style="margin-top:12px"' + (cur.method !== 'dry' ? ' hidden' : '') + '>' +
+      '<div id="dm-reps">' + cur.reps.map(function (rep, idx) { return repRowHtml(rep, idx, cur.reps.length); }).join('') + '</div>' +
+      '<div class="actions"><button class="btn btn-sm btn-ghost" type="button" id="dm-add-rep">＋ 2-я повторность</button></div>' +
+      '<p class="small muted" style="margin:6px 0 0">Если весы обнулены с тарой — оставьте «Тара» пустой (0). Если сушили с лотком — впишите массу пустого лотка и массы брутто.</p></div>' +
+      '<div id="dm-direct-box" class="fields" style="margin-top:12px"' + (cur.method !== 'direct' ? ' hidden' : '') + '>' +
+      '<label class="field"><span>Сухое вещество, %</span><input type="text" inputmode="decimal" id="dm-direct" value="' + show(cur.dm) + '" placeholder="34,5"></label></div>' +
+      '<div class="fields" style="margin-top:12px">' +
+      '<label class="field wide"><span>СВ в рационе (Kepler), %</span><input type="text" inputmode="decimal" id="dm-ration" value="' + show(cur.rationDm) + '" placeholder="текущий % в Kepler"></label></div>' +
+      '<div class="field" style="margin-top:10px"><span>Условия / пометки</span><div class="marks">' + T.DM_TAGS.map(function (t) {
+        var hideTag = (cur.crop === 'Готовый TMR' && (t[0] === 'layer' || t[0] === 'heating' || t[0] === 'newPit')) ||
+          (cur.crop === 'Дроблёная солома' && (t[0] === 'layer' || t[0] === 'newPit'));
+        return '<label class="mark' + (cur.tags[t[0]] ? ' is-on' : '') + '"' + (hideTag ? ' hidden' : '') + '><input type="checkbox" data-dmtag="' + t[0] + '"' + (cur.tags[t[0]] ? ' checked' : '') + '>' + esc(t[1]) + '</label>';
+      }).join('') + '</div></div>' +
+      '<label class="field" style="margin-top:10px"><span>Комментарий</span><input type="text" id="dm-comment" value="' + esc(cur.comment || '') + '"></label>' +
+      '<div class="actions" style="margin-top:14px"><button class="btn btn-primary" type="button" id="dm-save">Сохранить</button>' +
+      '<button class="btn btn-corn" type="button" id="dm-save-apply">Сохранить и обновить в Kepler</button>' +
+      (dmEdit ? '<button class="btn" type="button" id="dm-cancel">Отмена</button><button class="btn btn-danger" type="button" id="dm-del">Удалить</button>' : '') + '</div></div></div>' +
+      '<aside><div class="card live"><h2>Получается</h2><div id="dm-live"></div></div></aside></div>' +
+      '<div id="dm-board"></div><div id="dm-chart-card"></div><div class="card" id="dm-list-card"></div></div>';
+
+    var redrawReps = function () {
+      var box = $('#dm-reps');
+      if (!box) return;
+      box.innerHTML = cur.reps.map(function (rep, idx) { return repRowHtml(rep, idx, cur.reps.length); }).join('');
+      var addBtn = $('#dm-add-rep');
+      if (addBtn) {
+        addBtn.hidden = cur.reps.length >= 4;
+        addBtn.textContent = '＋ ' + (cur.reps.length + 1) + '-я повторность';
+      }
+      live();
+    };
+
+    var syncCropControls = function (cropChanged) {
+      var isTmr = cur.crop === 'Готовый TMR';
+      var isStraw = cur.crop === 'Дроблёная солома';
+      var noStorage = isTmr || isStraw;
+      $('#dm-feed-wrap').hidden = isTmr;
+      $('#dm-storage-wrap').hidden = noStorage;
+      $('#dm-group-wrap').hidden = !isTmr;
+      $$('[data-dmtag]', vEl).forEach(function (inp) {
+        var k = inp.dataset.dmtag;
+        var hide = (isTmr && (k === 'layer' || k === 'heating' || k === 'newPit')) ||
+          (isStraw && (k === 'layer' || k === 'newPit'));
+        var lbl = inp.closest('.mark');
+        if (lbl) lbl.hidden = hide;
+        if (hide && cur.tags[k]) {
+          cur.tags[k] = false;
+          inp.checked = false;
+          if (lbl) lbl.classList.remove('is-on');
+        }
+      });
+      if (isTmr) {
+        cur.storage = '';
+        if (!cur.group) {
+          cur.group = (S.state.lastGroup && st.groups.indexOf(S.state.lastGroup) >= 0) ? S.state.lastGroup : (st.groups[0] || '');
+        }
+        if ($('#dm-group')) $('#dm-group').value = cur.group;
+        cur.feed = cur.group ? ('TMR · ' + cur.group) : '';
+        if (cropChanged && cur.feed) {
+          var tmrCfg = S.findFeed(cur.feed);
+          if (tmrCfg && T.isNum(tmrCfg.rationDm)) {
+            cur.rationDm = tmrCfg.rationDm;
+            $('#dm-ration').value = show(cur.rationDm);
+          }
+        }
+      } else {
+        if (cropChanged) {
+          cur.group = '';
+          cur.feed = ($('#dm-feed') && $('#dm-feed').value) || '';
+        }
+        if (isStraw) {
+          cur.storage = '';
+        } else {
+          var stList = T.dmStoragesForCrop(cur.crop);
+          if (stList.length && !stList.some(function (x) { return x[0] === cur.storage; })) {
+            cur.storage = stList[0][0];
+          }
+        }
+        $('#dm-storage').innerHTML = storageOptionsHtml(cur.crop, cur.storage);
+      }
+    };
+
+    var live = function () {
+      var cfg = S.findFeed(cur.feed);
+      var c = T.dmCalc(cur, st, cfg);
+      if (cur.method === 'dry') {
+        $$('.dm-rep', vEl).forEach(function (el) {
+          var rc = T.dmRepCalc(cur.reps[+el.dataset.rep]);
+          var pEl = $('.dm-rep-pct', el);
+          if (pEl) {
+            pEl.textContent = rc && rc.valid ? T.fix(rc.dm, 1) + '\u00A0%' : (rc && rc.error ? '!' : '');
+            pEl.className = 'dm-rep-pct' + (rc && !rc.valid ? ' t-bad' : '');
+          }
+        });
+      }
+      var el = $('#dm-live');
+      if (!c.valid) {
+        var hasInput = cur.method === 'direct' ? T.isNum(cur.dm) : cur.reps.some(function (x) { return T.isNum(x.wet) || T.isNum(x.dry); });
+        el.innerHTML = '<p class="' + (hasInput && c.check ? 't-bad' : 'muted') + '" style="margin:0">' +
+          esc(hasInput && c.check ? c.check : ('Выберите ' + (cur.crop === 'Готовый TMR' ? 'группу коров' : 'корм') + ' и введите массы сушки (или готовый % СВ) — здесь появится расчёт СВ и проверка отклонения от рациона.')) + '</p>';
+        return;
+      }
+      var h = '<div class="dm-big"><b>' + T.fix(c.dm, 1) + '\u00A0%</b><small>влажность ' + T.fix(c.moisture, 1) + '\u00A0%</small></div>';
+      h += '<div class="live-row"><span>Статус для Kepler</span>' + C.dmOpTag(c, cur) + '</div>';
+      if (T.isNum(c.rationDm)) {
+        h += '<div class="live-row"><span>СВ в рационе (Kepler)</span><b>' + T.fix(c.rationDm, 1) + '\u00A0%</b></div>' +
+          '<div class="live-row"><span>Отклонение</span><b class="t-' + (c.needsAdj ? 'bad' : 'good') + '">' + T.signed(c.delta, 1) + '\u00A0п.п.</b></div>';
+        if (c.needsAdj && !cur.applied) {
+          h += '<p class="small t-bad" style="margin:6px 0 0">Отклонение больше ±' + T.fmt(st.dm.adjThr, 1) + '\u00A0п.п. — внесите ' + T.fix(c.dm, 1) + '\u00A0% в Kepler и нажмите «Сохранить и обновить в Kepler».</p>';
+        }
+      }
+      if (c.repWarn) {
+        h += '<div class="warn-inline" style="margin-top:8px">Разброс между повторностями ' + T.fix(c.spread, 1) + '\u00A0п.п. (выше ' + T.fmt(st.dm.repDiffMax, 1) + '\u00A0п.п.) — проверьте отбор со среза.</div>';
+      }
+      if (c.norm && (T.isNum(c.norm.lo) || T.isNum(c.norm.hi))) {
+        var normRng = (T.isNum(c.norm.lo) ? T.fmt(c.norm.lo, 0) : '…') + '–' + (T.isNum(c.norm.hi) ? T.fmt(c.norm.hi, 0) : '…') + '\u00A0%';
+        h += '<div class="live-row" style="margin-top:4px"><span>Ориентир (' + esc(normRng) + ')</span>' + tag(c.normStatus) + '</div>';
+        if (c.riskHint) h += '<p class="small t-warn" style="margin:8px 0 0">' + esc(c.riskHint) + '</p>';
+        if (c.norm.source) h += '<p class="small muted" style="margin:6px 0 0">Источник: ' + esc(c.norm.source) + '.</p>';
+      }
+      el.innerHTML = h;
+    };
+
+    var renderBoardAndChart = function () {
+      var bEl = $('#dm-board'), chEl = $('#dm-chart-card');
+      if (board.length) {
+        bEl.innerHTML = '<h2 style="margin:6px 0 10px">Корма и группы <small class="muted" style="font:400 13px var(--body)">нажмите — отфильтрует график и таблицу</small></h2><div class="dm-cards">' +
+          board.map(function (it) {
+            var level = it.needsAdj ? 'bad' : (it.stale ? 'warn' : (it.last ? 'good' : ''));
+            var on = C.filters.dm === it.name ? ' is-on' : '';
+            var stTxt = it.crop === 'Готовый TMR' ? 'TMR' : (it.crop + (it.storage ? ' · ' + (T.DM_STORAGE_LABEL[it.storage] || it.storage) : '') + (it.harvestYear ? ' · закл. ' + it.harvestYear + '\u00A0г.' : ''));
+            var ago = it.daysAgo === null ? 'ещё не замеряли' : (it.daysAgo === 0 ? 'сегодня' : it.daysAgo === 1 ? 'вчера' : it.daysAgo + '\u00A0дн. назад');
+            var rightTag = it.last ? C.dmOpTag(it.last.calc, it.last.data) : '<span class="tag">нет замеров</span>';
+            var sift = it.crop !== 'Готовый TMR' ? S.latestFeedSift(it.name, it.crop) : null;
+            var siftKind = it.crop !== 'Готовый TMR' ? (sift ? sift.kind : T.kindForCrop(it.crop)) : null;
+            var siftLine = '';
+            if (it.crop !== 'Готовый TMR' && (sift || siftKind)) {
+              siftLine = '<div class="dm-card-links">';
+              if (sift) {
+                siftLine += '<a class="link-pill" href="#/s/' + esc(encodeURIComponent(sift.id)) + '">Просев ' + shortDate(sift.date) + ': ' + esc(sift.calc.struct) + ' · &gt;4\u00A0мм ' + T.fix(sift.calc.pef, 0) + '\u00A0%</a>';
+              }
+              if (siftKind) {
+                siftLine += '<a class="link-pill" href="#/new/' + encodeURIComponent(siftKind) + '/' + encodeURIComponent(it.name) + '">＋ Просеять' + (sift ? '' : ' яму') + '</a>';
+              }
+              siftLine += '</div>';
+            }
+            return '<div role="button" tabindex="0" class="dm-card ' + level + on + '" data-dmcard="' + esc(it.name) + '">' +
+              '<div class="dm-card-head"><b>' + esc(it.name) + '</b><span class="dm-card-val">' + (it.last ? T.fix(it.last.calc.dm, 1) + '\u00A0%' : '—') + '</span></div>' +
+              '<div class="dm-card-meta">' + esc(stTxt) + '</div>' +
+              '<div class="dm-card-meta">' + esc(ago) + (it.stale && it.last ? ' — пора замерить' : '') + (T.isNum(it.rationDm) ? ' · в рационе ' + T.fix(it.rationDm, 1) + '\u00A0%' : '') + '</div>' +
+              '<div class="item-tags" style="margin-top:4px">' + rightTag + (it.last && it.last.calc.normStatus !== '—' ? tag(it.last.calc.normStatus) : '') + '</div>' +
+              siftLine + '</div>';
+          }).join('') + '</div>';
+        $$('[data-dmcard]', bEl).forEach(function (card) {
+          var toggle = function () {
+            C.filters.dm = C.filters.dm === card.dataset.dmcard ? '' : card.dataset.dmcard;
+            dmLimit = 60;
+            renderBoardAndChart();
+            renderList();
+          };
+          card.onclick = function (e) { if (e.target && e.target.closest && e.target.closest('a,button')) return; toggle(); };
+          card.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+        });
+      } else {
+        bEl.innerHTML = '';
+      }
+
+      var chartFeed = C.filters.dm || (board.filter(function (x) { return x.last; })[0] ? board.filter(function (x) { return x.last; })[0].name : '');
+      var seriesRecs = chartFeed ? recs.filter(function (r) { return r.data.feed === chartFeed; }).map(function (r) {
+        return { data: r.data, calc: T.dmCalc(r.data, st, S.findFeed(chartFeed)) };
+      }).filter(function (x) { return x.calc.valid; }).reverse().slice(-30) : [];
+      if (seriesRecs.length >= 2) {
+        var cfg = S.findFeed(chartFeed);
+        var lastC = seriesRecs[seriesRecs.length - 1].calc;
+        var norm = T.dmNormFor(lastC.crop, lastC.storage, cfg);
+        var ratVal = cfg && T.isNum(cfg.rationDm) ? cfg.rationDm : lastC.rationDm;
+        var bands = (T.isNum(norm.lo) && T.isNum(norm.hi)) ? [{ from: norm.lo, to: norm.hi }] : [];
+        var lines = T.isNum(ratVal) ? [{ name: 'в рационе ' + T.fmt(ratVal, 1) + ' %', val: ratVal, color: Ch.C.corn }] : [];
+        chEl.innerHTML = '<div class="card">' + Ch.line({
+          title: 'Динамика СВ: ' + chartFeed + ', %',
+          unit: '%',
+          labels: seriesRecs.map(function (x) { return shortDate(x.data.date); }),
+          bands: bands,
+          lines: lines,
+          series: [{ name: 'СВ факт', color: Ch.C.green, vals: seriesRecs.map(function (x) { return x.calc.dm; }) }]
+        }) + '</div>';
+        U.bindChartTips(chEl);
+      } else {
+        chEl.innerHTML = '';
+      }
+    };
+
+    var renderList = function () {
+      var listCard = $('#dm-list-card');
+      if (!listCard) return;
+      var filtered = C.filters.dm ? recs.filter(function (r) { return r.data.feed === C.filters.dm; }) : recs;
+      var shown = filtered.slice(0, dmLimit);
+      listCard.innerHTML = '<div class="card-head"><h2>История замеров СВ <small>показано ' + shown.length + ' из ' + filtered.length + '</small></h2>' +
+        '<select id="dm-ffeed" aria-label="Фильтр по корму">' + options(allFilterFeeds, C.filters.dm, 'все корма') + '</select></div>' +
+        (shown.length ? '<div class="tbl-wrap"><table><thead><tr><th>Дата</th><th class="l">Корм / группа</th><th>СВ, %</th><th>В рационе</th><th>Откл., п.п.</th><th class="l">В Kepler</th><th class="l">Норма Penn State</th><th class="l">Пометки</th><th></th></tr></thead><tbody>' +
+          shown.map(function (r) {
+            var c = T.dmCalc(r.data, st, S.findFeed(r.data.feed));
+            return '<tr><td>' + esc(T.ruDate(r.data.date)) + '</td><td class="l"><b>' + esc(r.data.feed) + '</b><br><span class="muted small">' + esc(c.crop) + '</span></td>' +
+              '<td><b>' + (c.valid ? T.fix(c.dm, 1) : '—') + '</b></td>' +
+              '<td>' + (T.isNum(c.rationDm) ? T.fix(c.rationDm, 1) : '') + '</td>' +
+              '<td class="' + (c.needsAdj ? 'bad' : '') + '">' + T.signed(c.delta, 1) + '</td>' +
+              '<td class="l">' + (c.valid ? C.dmOpTag(c, r.data) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td>' +
+              '<td class="l">' + (c.valid && c.normStatus !== '—' ? tag(c.normStatus) : '') + '</td>' +
+              '<td class="l small">' + esc(c.tags.join(', ')) + '</td>' +
+              '<td><button class="btn btn-sm" type="button" data-edit="' + esc(r.id) + '">Изменить</button></td></tr>';
+          }).join('') + '</tbody></table></div>' +
+          (filtered.length > shown.length ? '<button class="btn btn-block" type="button" id="dm-more" style="margin-top:10px">Показать ещё (+60, осталось ' + (filtered.length - shown.length) + ')</button>' : '')
+          : '<div class="empty"><b>Замеров СВ пока нет</b>Добавьте траншею силоса или сенажа и внесите первый замер — приложение посчитает СВ и подскажет, когда обновить его в Kepler.</div>');
+      $('#dm-ffeed').onchange = function (e) { C.filters.dm = e.target.value; dmLimit = 60; renderBoardAndChart(); renderList(); };
+      if ($('#dm-more')) $('#dm-more').onclick = function () { dmLimit += 60; renderList(); };
+      $$('[data-edit]', listCard).forEach(function (b) {
+        b.onclick = function () {
+          if (C.dirtyForm && !confirm('Есть несохранённые изменения. Перейти к другой записи без сохранения?')) return;
+          dmEdit = b.dataset.edit;
+          viewDm();
+          root.scrollTo(0, 0);
+        };
+      });
+    };
+
+    var submitDm = function (applyToRation) {
+      if (cur.crop === 'Готовый TMR') {
+        if (!cur.group) { S.toast('Выберите группу коров для TMR'); return; }
+        cur.feed = 'TMR · ' + cur.group;
+        cur.storage = '';
+      }
+      var cfg = S.findFeed(cur.feed);
+      var c = T.dmCalc(cur, st, cfg);
+      if (!c.valid) { S.toast(c.check); return; }
+      var recData = {
+        date: cur.date,
+        feed: cur.feed,
+        crop: cur.crop,
+        storage: (cur.crop === 'Готовый TMR' || cur.crop === 'Дроблёная солома') ? '' : cur.storage,
+        group: cur.crop === 'Готовый TMR' ? (cur.group || '') : '',
+        method: cur.method,
+        dm: Math.round(c.dm * 100) / 100,
+        rationDm: T.isNum(cur.rationDm) ? cur.rationDm : null,
+        batchKg: (dmEdit && T.isNum(cur.batchKg)) ? cur.batchKg : null,
+        applied: Boolean(applyToRation || cur.applied),
+        tags: cur.tags || {},
+        comment: cur.comment || ''
+      };
+      if (cur.method === 'dry') {
+        recData.reps = cur.reps.filter(function (rep) { return T.isNum(rep.wet) && T.isNum(rep.dry); }).map(function (rep) {
+          return { tare: T.isNum(rep.tare) ? rep.tare : 0, wet: rep.wet, dry: rep.dry };
+        });
+        var t0 = recData.reps[0] ? recData.reps[0].tare : null;
+        S.state.lastTare = t0 && t0 > 0 ? t0 : null;
+        S.LS.set('tmr.lastTare', S.state.lastTare);
+      }
+      var id = dmEdit || uid();
+      if (!dmEdit && cur.date) C.setWorkDate('dm', cur.date);
+      S.save({ id: id, kind: 'dm', data: recData });
+      if (cur.crop !== 'Готовый TMR') {
+        S.state.lastFeed = cur.feed;
+        S.LS.set('tmr.lastFeed', cur.feed);
+      }
+      if (applyToRation) {
+        S.updateFeedRationDm(cur.feed, c.dm, cur.crop, recData.storage, recData.group, null, c.rationDm);
+      } else if (!S.findFeed(cur.feed)) {
+        S.upsertFeed({ name: cur.feed, crop: cur.crop, storage: recData.storage, rationDm: recData.rationDm, group: recData.group });
+      }
+      dmEdit = null;
+      C.dirtyForm = false;
+      S.toast(applyToRation ? 'Замер сохранён · СВ для Kepler обновлено (' + T.fix(c.dm, 1) + ' %)' : 'Замер СВ сохранён');
+      viewDm();
+    };
+
+    $('#dm-date').onchange = function (e) { cur.date = e.target.value; if (!dmEdit && cur.date) C.setWorkDate('dm', cur.date); C.dirtyForm = true; live(); };
+    $('#dm-feed').onchange = function () {
+      var sel = $('#dm-feed');
+      if (sel.value === '__add') {
+        var name = (prompt('Название корма / траншеи (например: Траншея 2 — кук. силос):') || '').trim();
+        if (name) {
+          var yrStr = cur.crop !== 'Готовый TMR' ? (prompt('Год закладки (урожая, необязательно):', String(new Date().getFullYear())) || '').trim() : '';
+          var yrNum = num(yrStr);
+          var yrVal = (yrNum !== null && yrNum >= 2000 && yrNum <= 2100) ? Math.round(yrNum) : null;
+          S.upsertFeed({ name: name, crop: cur.crop, storage: cur.storage, rationDm: cur.rationDm, harvestYear: yrVal, group: cur.group });
+          st = S.settings();
+          var exists = Array.prototype.some.call(sel.options, function (o) { return o.value !== '__add' && o.value === name; });
+          if (!exists) {
+            var o = document.createElement('option');
+            o.value = name;
+            o.textContent = C.feedLabel(name, st);
+            sel.insertBefore(o, sel.lastElementChild);
+          }
+          sel.value = name;
+        } else {
+          sel.value = cur.feed || '';
+          return;
+        }
+      }
+      cur.feed = sel.value;
+      S.state.lastFeed = cur.feed;
+      S.LS.set('tmr.lastFeed', cur.feed);
+      var cfg = S.findFeed(cur.feed);
+      if (cfg) {
+        cur.crop = cfg.crop;
+        cur.storage = cfg.storage;
+        cur.group = cfg.group || '';
+        $('#dm-crop').value = cur.crop;
+        syncCropControls(false);
+        if ($('#dm-group')) $('#dm-group').value = cur.group;
+        if (T.isNum(cfg.rationDm)) {
+          cur.rationDm = cfg.rationDm;
+          $('#dm-ration').value = show(cur.rationDm);
+        }
+      }
+      C.dirtyForm = true;
+      live();
+    };
+    $('#dm-crop').onchange = function (e) { cur.crop = e.target.value; syncCropControls(true); C.dirtyForm = true; live(); };
+    $('#dm-storage').onchange = function (e) { cur.storage = e.target.value; C.dirtyForm = true; live(); };
+    bindSelect($('#dm-group'), 'groups', function (v) {
+      cur.group = v;
+      S.state.lastGroup = v;
+      S.LS.set('tmr.lastGroup', v);
+      if (cur.crop === 'Готовый TMR') {
+        cur.feed = v ? ('TMR · ' + v) : '';
+        var cfg = cur.feed ? S.findFeed(cur.feed) : null;
+        if (cfg && T.isNum(cfg.rationDm)) {
+          cur.rationDm = cfg.rationDm;
+          $('#dm-ration').value = show(cur.rationDm);
+        }
+      }
+      C.dirtyForm = true;
+      live();
+    });
+    $$('#dm-mode button').forEach(function (b) {
+      b.onclick = function () {
+        cur.method = b.dataset.mode;
+        $$('#dm-mode button').forEach(function (x) {
+          var on = x === b;
+          x.classList.toggle('is-on', on);
+          x.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        $('#dm-dry-box').hidden = cur.method !== 'dry';
+        $('#dm-direct-box').hidden = cur.method !== 'direct';
+        live();
+      };
+    });
+    $('#dm-reps').oninput = function (e) {
+      var inp = e.target, box = inp.closest && inp.closest('.dm-rep');
+      if (!box || !inp.dataset.rf) return;
+      cur.reps[+box.dataset.rep][inp.dataset.rf] = num(inp.value);
+      C.dirtyForm = true;
+      live();
+    };
+    $('#dm-reps').onclick = function (e) {
+      var btn = e.target.closest && e.target.closest('[data-rdel]');
+      if (!btn || cur.reps.length <= 1) return;
+      cur.reps.splice(+btn.dataset.rdel, 1);
+      C.dirtyForm = true;
+      redrawReps();
+    };
+    $('#dm-add-rep').onclick = function () {
+      if (cur.reps.length >= 4) return;
+      var prevTare = cur.reps[cur.reps.length - 1] ? cur.reps[cur.reps.length - 1].tare : null;
+      cur.reps.push({ tare: prevTare, wet: null, dry: null });
+      C.dirtyForm = true;
+      redrawReps();
+    };
+    $('#dm-direct').oninput = function (e) { cur.dm = num(e.target.value); C.dirtyForm = true; live(); };
+    $('#dm-ration').oninput = function (e) { cur.rationDm = num(e.target.value); C.dirtyForm = true; live(); };
+    $('#dm-comment').oninput = function (e) { cur.comment = e.target.value; C.dirtyForm = true; };
+    $$('[data-dmtag]', vEl).forEach(function (cb) {
+      cb.onchange = function () { cur.tags[cb.dataset.dmtag] = cb.checked; cb.parentNode.classList.toggle('is-on', cb.checked); C.dirtyForm = true; live(); };
+    });
+    $('#dm-save').onclick = function () { submitDm(false); };
+    $('#dm-save-apply').onclick = function () { submitDm(true); };
+    if ($('#dm-cancel')) $('#dm-cancel').onclick = function () { dmEdit = null; C.dirtyForm = false; viewDm(); };
+    if ($('#dm-del')) $('#dm-del').onclick = function () {
+      if (!confirm('Удалить замер СВ?')) return;
+      var r = S.state.recs[dmEdit]; r.deleted = true; S.save(r);
+      dmEdit = null; C.dirtyForm = false; viewDm();
+    };
+
+    if (dayItems.length) {
+      var sumTxt = T.dmSummaryText(summaryDate, dayItems, st);
+      var copySum = function () {
+        var fallback = function () {
+          var ta = document.createElement('textarea');
+          ta.value = sumTxt; ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.select();
+          try { document.execCommand('copy'); S.toast('Сводка скопирована'); } catch (e) { S.toast('Не удалось скопировать'); }
+          document.body.removeChild(ta);
+        };
+        if (navigator.clipboard && root.isSecureContext) {
+          navigator.clipboard.writeText(sumTxt).then(function () { S.toast('Сводка скопирована'); }, fallback);
+        } else {
+          fallback();
+        }
+      };
+      if ($('#dm-copy')) $('#dm-copy').onclick = copySum;
+      if ($('#dm-share')) $('#dm-share').onclick = function () {
+        if (navigator.share) { navigator.share({ text: sumTxt }).catch(function () {}); return; }
+        copySum();
+        location.href = 'tg://msg?text=' + encodeURIComponent(sumTxt);
+      };
+      if ($('#dm-tg')) $('#dm-tg').onclick = function () {
+        var b = $('#dm-tg'); b.disabled = true; b.textContent = 'Отправляю…';
+        S.api('/api/telegram', { text: sumTxt })
+          .then(function () { S.toast('Сводка СВ отправлена в чат фермы'); })
+          .catch(function (e) { S.toast('Не отправилось: ' + e.message); })
+          .then(function () { b.disabled = false; b.textContent = 'В чат фермы'; });
+      };
+    }
+
+    if ($('#dm-jump')) $('#dm-jump').onclick = function () { var c = $('#dm-board'); if (c && c.innerHTML) c.scrollIntoView({ behavior: 'smooth' }); else if ($('#dm-list-card')) $('#dm-list-card').scrollIntoView({ behavior: 'smooth' }); };
+    renderBoardAndChart();
+    renderList();
+    live();
+  }
+
+  V.viewDm = viewDm;
+})(window);

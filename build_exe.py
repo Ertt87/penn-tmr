@@ -69,6 +69,7 @@ def main():
             '--add-data', os.path.join(APP_DIR, 'static') + sep + 'static',
             '--hidden-import', 'build_journal',
             '--hidden-import', 'tray',
+            '--collect-submodules', 'srv',
             '--collect-submodules', 'xlsxwriter',
             '--hidden-import', 'openpyxl',
             '--collect-submodules', 'openpyxl',

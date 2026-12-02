@@ -10,6 +10,7 @@
     'trends': ['group', V.viewTrends],
     'group': ['group', V.viewTrends],
     'intake': ['intake', V.viewIntake],
+    'walk': ['walk', V.viewWalk],
     'manure': ['manure', V.viewManure],
     'dm': ['dm', V.viewDm],
     'add': ['add', V.viewAdd],
@@ -29,6 +30,7 @@
     add: 'Что внести — Анализ кормления',
     edit: 'Просев корма — Анализ кормления',
     intake: 'Потребление — Анализ кормления',
+    walk: 'Обход группы — Анализ кормления',
     manure: 'Промывка навоза — Анализ кормления',
     dm: 'СВ кормов — Анализ кормления',
     group: 'Группы — Анализ кормления',
@@ -46,18 +48,23 @@
     var phone = root.innerWidth < 900;
     U.$$('#nav a').forEach(function (a) {
       var k = a.dataset.nav;
-      var on = k === navKey || (phone && k === 'add' && /^(edit|intake|manure|dm)$/.test(navKey)) ||
+      var on = k === navKey || (phone && k === 'add' && /^(edit|intake|manure|dm|walk)$/.test(navKey)) ||
         (phone && k === 'history' && navKey === 'summary');
       a.classList.toggle('is-on', on);
       if (on) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
     });
+    var helpMap = { edit: '#/help/sift', dm: '#/help/dm', intake: '#/help/intake', walk: '#/help/walk', manure: '#/help/manure' };
+    var helpHref = helpMap[navKey] || '#/help';
     var helpBtn = document.getElementById('top-help');
     if (helpBtn) {
+      helpBtn.setAttribute('href', helpHref);
       helpBtn.classList.toggle('is-on', navKey === 'help');
       if (navKey === 'help') helpBtn.setAttribute('aria-current', 'page');
       else helpBtn.removeAttribute('aria-current');
     }
+    var helpNav = U.$('#nav a[data-nav="help"]');
+    if (helpNav) helpNav.setAttribute('href', helpHref);
   }
 
   function render(fromRemote) {
@@ -95,8 +102,14 @@
       if (key === 'dm' && parts[1]) {
         try { V.setDmFeed(decodeURIComponent(parts.slice(1).join('/'))); } catch (e) { /* испорченный адрес */ }
       }
+      if (key === 'walk' && parts[1] && V.setWalkGroup) {
+        try { V.setWalkGroup(decodeURIComponent(parts.slice(1).join('/'))); } catch (e) { /* испорченный адрес */ }
+      }
       if (key === 'history' && parts[1] && V.setHistoryTab) {
         V.setHistoryTab(decodeId(parts[1]));
+      }
+      if (key === 'help' && parts[1] && V.setHelpTab) {
+        V.setHelpTab(decodeId(parts[1]));
       }
       var r = routes[key] || routes[''];
       navKey = r[0];
@@ -204,7 +217,7 @@
   S.api('/api/info').then(function (i) {
     S.state.info = i;
     S.paintSync();
-    if (/^#\/(s|settings)/.test(location.hash)) render(true);
+    if (/^#\/(s|settings|intake)(\/|$)/.test(location.hash) && !isEditingInView() && !V.isDirty()) render(true);
   }).catch(function () { /* нет связи — обойдёмся */ });
 
   if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {

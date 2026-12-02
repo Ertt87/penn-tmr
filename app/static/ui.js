@@ -25,13 +25,13 @@
     return Array.prototype.map.call(a, function (b) { return pad2(b.toString(16)); }).join('');
   };
   var nbsp = function (str) {
-    return String(str === null || str === undefined ? '' : str).replace(/(\d)\s+(%|кг|г|мм|п\.п\.|мин|дн\.|шт\.)/g, '$1\u00A0$2');
+    return String(str === null || str === undefined ? '' : str).replace(/(\d)\s+(%|кг|г|мм|п\.п\.|мин|дн\.|шт\.|гол\.|б\.|ч)/g, '$1\u00A0$2');
   };
 
   function cls(text) {
     if (!text || text === '—') return '';
-    if (/^(В норме|Однородно|Нет сортировки|ОК|В допуске|Скорректировано)/.test(text)) return 'good';
-    if (/^(Допустимо|Мало|Много|Нет остатков|Ниже нормы|Выше нормы|СВ рациона не задано)/.test(text)) return 'warn';
+    if (/^(В норме|Однородно|Нет сортировки|ОК|В допуске|Скорректировано|Обновлено в Kepler)/.test(text)) return 'good';
+    if (/^(Допустимо|Мало|Много|Нет остатков|Ниже нормы|Выше нормы|Ниже цели|Разброс баллов|СВ рациона не задано)/.test(text)) return 'warn';
     return 'bad';
   }
   function tag(text) {

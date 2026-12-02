@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Тег релиза (например v1.5; оставьте пустым — только сборка артефакта)'
+        description: 'Тег релиза (например v1.9; оставьте пустым — только сборка артефакта)'
         required: false
         default: ''
         type: string
@@ -95,7 +95,9 @@ jobs:
                           break
                   except Exception:
                       time.sleep(0.25)
-              assert info and info["version"] == "1.5", info
+              import re
+              expected_ver = re.search(r"VERSION\s*=\s*'([^']+)'", open("app/srv/state.py", encoding="utf-8").read()).group(1)
+              assert info and info["version"] == expected_ver, info
               with opener.open(base + "/", timeout=5) as r:
                   assert r.status == 200
                   assert r.headers.get("X-Content-Type-Options") == "nosniff"
@@ -104,11 +106,12 @@ jobs:
                   data=json.dumps({"records": [
                       {"id": "ci1", "kind": "session", "data": {"date": "2026-11-28", "group": "Г1", "samples": [{"type": "fresh", "point": 1, "w": [25, 210, 70, 180]}]}},
                       {"id": "cidm1", "kind": "dm", "data": {"date": "2026-11-28", "feed": "Траншея 1", "crop": "Кукурузный силос", "storage": "bunker", "method": "dry", "reps": [{"tare": 0, "wet": 100, "dry": 33.5}], "dm": 33.5, "rationDm": 35.0}},
+                      {"id": "ciw1", "kind": "walk", "data": {"date": "2026-11-28", "group": "Г1", "stage": "lact", "chewing": 21, "resting": 9, "scores": [0, 2, 14, 4, 0]}},
                   ]}).encode("utf-8"),
                   headers={"Content-Type": "application/json"},
               )
               with opener.open(req, timeout=10) as r:
-                  assert json.loads(r.read().decode("utf-8"))["rev"] == 2
+                  assert json.loads(r.read().decode("utf-8"))["rev"] == 3
               with opener.open(base + "/api/export.xlsx", timeout=90) as r:
                   assert r.status == 200 and len(r.read()) > 5000
           finally:
@@ -118,6 +121,14 @@ jobs:
                       proc.wait(timeout=5)
                   except subprocess.TimeoutExpired:
                       proc.kill()
+
+          if not os.path.exists(demo_xlsx):
+              import sys
+              sys.path.insert(0, os.path.join("app", "vendor"))
+              sys.path.insert(0, "app")
+              import build_journal as bj
+              demo_xlsx = os.path.join(test_dir, "demo.xlsx")
+              bj.build(demo_xlsx, True)
 
           imp = subprocess.run([exe_copy, "--data", imp_dir, "--import", demo_xlsx], cwd=test_dir, env=env, timeout=60)
           assert imp.returncode == 0, imp.returncode

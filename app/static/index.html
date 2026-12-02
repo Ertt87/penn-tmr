@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#1F4D3A">
 <title>Анализ кормления</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231F4D3A'/%3E%3Cg fill='%23E3A72F'%3E%3Ccircle cx='10' cy='10' r='3.2'/%3E%3Ccircle cx='22' cy='10' r='3.2'/%3E%3Ccircle cx='10' cy='22' r='3.2'/%3E%3Ccircle cx='22' cy='22' r='3.2'/%3E%3C/g%3E%3C/svg%3E">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2.1.2">
 </head>
 <body>
 <header class="top">
@@ -28,6 +28,7 @@
   <a href="#/new" data-nav="edit" class="only-wide"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1"/><circle cx="15.5" cy="9.5" r="1"/><circle cx="8.5" cy="14.5" r="1"/><circle cx="15.5" cy="14.5" r="1"/></svg><span>Просев корма</span></a>
   <a href="#/dm" data-nav="dm" class="only-wide"><svg viewBox="0 0 24 24"><path d="M12 3.5C12 3.5 6 10.2 6 14.5a6 6 0 0 0 12 0C18 10.2 12 3.5 12 3.5z"/><path d="M9.5 15.2a2.6 2.6 0 0 0 2.5 2"/></svg><span>СВ кормов</span></a>
   <a href="#/intake" data-nav="intake" class="only-wide"><svg viewBox="0 0 24 24"><path d="M5 8h14l-1.5 11h-11zM9 8a3 3 0 0 1 6 0"/></svg><span>Потребление</span></a>
+  <a href="#/walk" data-nav="walk" class="only-wide"><svg viewBox="0 0 24 24"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>Обход группы</span></a>
   <a href="#/manure" data-nav="manure" class="only-wide"><svg viewBox="0 0 24 24"><path d="M4 7h16M6 12h12M8 17h8"/><circle cx="6" cy="7" r=".6"/><circle cx="18" cy="12" r=".6"/></svg><span>Промывка навоза</span></a>
   <span class="nav-sec only-wide" aria-hidden="true">Аналитика</span>
   <a href="#/group" data-nav="group"><svg viewBox="0 0 24 24"><path d="M4 19V5M4 19h16M8 15l4-5 3 3 5-7"/></svg><span>Группы</span></a>
@@ -42,11 +43,19 @@
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <div class="chart-tip" id="chart-tip" role="tooltip" hidden></div>
 
-<script src="core.js"></script>
-<script src="charts.js"></script>
-<script src="store.js"></script>
-<script src="ui.js"></script>
-<script src="views.js"></script>
-<script src="app.js"></script>
+<script src="core.js?v=2.1.2"></script>
+<script src="charts.js?v=2.1.2"></script>
+<script src="store.js?v=2.1.2"></script>
+<script src="ui.js?v=2.1.2"></script>
+<script src="views-common.js?v=2.1.2"></script>
+<script src="views-home.js?v=2.1.2"></script>
+<script src="views-sift.js?v=2.1.2"></script>
+<script src="views-analytics.js?v=2.1.2"></script>
+<script src="views-intake.js?v=2.1.2"></script>
+<script src="views-dm.js?v=2.1.2"></script>
+<script src="views-walk.js?v=2.1.2"></script>
+<script src="views-settings.js?v=2.1.2"></script>
+<script src="views-help.js?v=2.1.2"></script>
+<script src="app.js?v=2.1.2"></script>
 </body>
 </html>

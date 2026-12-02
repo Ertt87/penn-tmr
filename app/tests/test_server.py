@@ -33,9 +33,13 @@ class ServerTestBase(unittest.TestCase):
         self.orig_db = server.DB_PATH
         self.orig_cfg = dict(server.CONFIG)
         self.orig_tg = dict(server.CONFIG.get('telegram') or {})
+        self.orig_kp = dict(server.CONFIG.get('kepler') or {})
+        self.orig_cfg_path = os.environ.get('TMR_CONFIG_PATH')
+        os.environ['TMR_CONFIG_PATH'] = os.path.join(self.tmp, 'config.json')
         server.DATA = self.tmp
         server.DB_PATH = os.path.join(self.tmp, 'tmr.sqlite')
         server.CONFIG['telegram'] = {}
+        server.CONFIG['kepler'] = {'url': 'https://farm.gstar.su', 'token': ''}
         server.init_db()
         self.httpd = server.Server(('127.0.0.1', 0), server.Handler)
         self.port = self.httpd.server_address[1]
@@ -54,6 +58,11 @@ class ServerTestBase(unittest.TestCase):
             server.CONFIG.clear()
             server.CONFIG.update(self.orig_cfg)
             server.CONFIG['telegram'] = self.orig_tg
+            server.CONFIG['kepler'] = self.orig_kp
+            if self.orig_cfg_path is None:
+                os.environ.pop('TMR_CONFIG_PATH', None)
+            else:
+                os.environ['TMR_CONFIG_PATH'] = self.orig_cfg_path
             shutil.rmtree(self.tmp, ignore_errors=True)
 
     def req(self, path, data=None, headers=None, method=None):
@@ -94,11 +103,22 @@ class TestStaticAndSecurity(ServerTestBase):
     def test_static_traversal_and_security_headers(self):
         body, hdrs = self.get_bytes('/')
         self.assertIn(b'core.js', body)
+        self.assertIn(b'views-common.js', body)
         self.assertEqual(hdrs.get('X-Content-Type-Options'), 'nosniff')
         self.assertEqual(hdrs.get('X-Frame-Options'), 'DENY')
         csp = hdrs.get('Content-Security-Policy') or ''
         self.assertIn("script-src 'self'", csp)
         self.assertNotIn("'unsafe-inline'; style", csp)  # unsafe-inline только для style-src
+
+        import re
+        html_text = body.decode('utf-8')
+        refs = re.findall(r'(?:src|href)="([^"?#]+\.(?:js|css))(?:\?[^"]*)?"', html_text)
+        self.assertGreaterEqual(len(refs), 10)
+        for asset in refs:
+            asset_body, asset_hdrs = self.get_bytes('/' + asset.lstrip('/'))
+            self.assertGreater(len(asset_body), 20, asset)
+            self.assertEqual(asset_hdrs.get('X-Content-Type-Options'), 'nosniff')
+            self.assertEqual(asset_hdrs.get('Cache-Control'), 'no-store')
 
         js_body, js_hdrs = self.get_bytes('/core.js')
         self.assertIn(b'sessionCalc', js_body)
@@ -149,6 +169,20 @@ class TestStaticAndSecurity(ServerTestBase):
         self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'dm2', 'kind': 'dm', 'data': {'date': '2026-11-28', 'feed': 'Т1', 'storage': 'tower'}}]})
         self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'dm3', 'kind': 'dm', 'data': {'date': '2026-11-28', 'feed': 'Т1', 'dm': 120}}]})
         self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'dm4', 'kind': 'dm', 'data': {'date': '2026-11-28', 'feed': 'Т1', 'reps': [{'tare': -5, 'wet': 100, 'dry': 30}]}}]})
+        # Валидация kind=walk
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'w1', 'kind': 'walk', 'data': {'date': '2026-11-30', 'group': 'Г1', 'stage': 'bad'}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'w2', 'kind': 'walk', 'data': {'date': '2026-11-30', 'group': 'Г1', 'chewing': -1}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'w3', 'kind': 'walk', 'data': {'date': '2026-11-30', 'group': 'Г1', 'resting': 1.5}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'w4', 'kind': 'walk', 'data': {'date': '2026-11-30', 'group': 'Г1', 'scores': [1, 2]}}]})
+        # Валидация v1.8 и v1.9: refdm, stage, targetDmKg, groupTypes, harvestYear
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 's4', 'kind': 'session', 'data': {'samples': [{'type': 'ref', 'w': [10, 10, 10, 10], 'refdm': 120}]}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 's5', 'kind': 'session', 'data': {'samples': [{'type': 'ref', 'w': [10, 10, 10, 10], 'refdm': 0}]}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'i2', 'kind': 'intake', 'data': {'date': '2026-11-30', 'group': 'Г1', 'stage': 'bad'}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'w5', 'kind': 'walk', 'data': {'date': '2026-11-30', 'group': 'Г1', 'stage': 'bad2'}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'settings', 'kind': 'settings', 'data': {'feeds': [{'name': 'Т1', 'targetDmKg': -10}]}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'settings', 'kind': 'settings', 'data': {'groupTypes': {'Г1': 'wrong'}}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'settings', 'kind': 'settings', 'data': {'feeds': [{'name': 'Т1', 'harvestYear': 1800}]}}]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': 'settings', 'kind': 'settings', 'data': {'feeds': [{'name': 'Т1', 'harvestYear': 2025.5}]}}]})
         # Смена kind у существующей записи запрещена
         self.post_json('/api/push', {'records': [{'id': 'k1', 'kind': 'session', 'data': {'date': '2026-11-24'}}]})
         self.assertHttpError(400, self.post_json, '/api/push', {'records': [{'id': 'k1', 'kind': 'intake', 'data': {'date': '2026-11-24'}}]})
@@ -392,19 +426,30 @@ class TestExcelTelegramAndImport(ServerTestBase):
                 'date': '2026-11-28', 'feed': 'Солома ячменная', 'crop': 'Дроблёная солома', 'storage': '',
                 'method': 'direct', 'dm': 87.5,
             }},
+            {'id': 'w1', 'kind': 'walk', 'data': {
+                'date': '2026-11-28', 'group': 'ВР гр 6', 'stage': 'lact', 'afterFeedHours': 2.0,
+                'chewing': 21, 'resting': 9, 'chewsPerBolus': 62, 'scores': [0, 2, 15, 3, 0], 'comment': '=1+1',
+            }},
+            {'id': 'w2', 'kind': 'walk', 'data': {
+                'date': '2026-11-29', 'group': 'Сухостой 1', 'stage': 'dry',
+                'scores': [0, 1, 9, 10, 0],
+            }},
             {'id': 'settings', 'kind': 'settings', 'data': {
                 'groups': ['ВР гр 6'], 'mixers': ['Миксер 1'], 'opers': [],
-                'activeNorm': 'TMR — Miner Institute', 'p': {'cvTarget': 3}, 'dm': {'adjThr': 1.5},
+                'groupTypes': {'ВР гр 6': 'lact', 'Сухостой 1': 'dry1'},
+                'feeds': [{'name': 'Траншея 1 (кук. силос)', 'crop': 'Кукурузный силос', 'storage': 'bunker', 'harvestYear': 2025}],
+                'activeNorm': 'TMR — Miner Institute', 'p': {'cvTarget': 3}, 'dm': {'adjThr': 1.5}, 'w': {'rumTarget': 62},
             }},
         ]})
 
         raw_xlsx, _ = self.get_bytes('/api/export.xlsx')
         wb = openpyxl.load_workbook(io.BytesIO(raw_xlsx))
 
-        # СВ кормов (Penn State Extension)
+        # СВ кормов (Penn State Extension) + год закладки (столбец 24)
         Dm = wb['СВ кормов']
         self.assertEqual(Dm['C2'].value, 1.5)
         self.assertEqual(Dm.cell(4, 2).value, 'Траншея 1 (кук. силос)')
+        self.assertEqual(Dm.cell(4, 24).value, 2025)
         self.assertEqual(Dm.cell(4, 3).value, 'Кукурузный силос')
         self.assertEqual(Dm.cell(4, 4).value, 'Траншея / курган')
         self.assertEqual([Dm.cell(4, 6).value, Dm.cell(4, 7).value, Dm.cell(4, 8).value], [140, 240, 171.8])
@@ -414,7 +459,19 @@ class TestExcelTelegramAndImport(ServerTestBase):
         self.assertEqual(Dm.cell(5, 12).value, 'Да')
         self.assertIn('Рулоны в плёнке', str(Dm.cell(4, 21).value))
 
-        # Проверка roundtrip: экспорт -> импорт -> повторный импорт без дубликатов СВ кормов
+        # Обход группы (жвачка + балл навоза 1–5)
+        Wk = wb['Обход группы']
+        self.assertEqual(Wk['C2'].value, 62)
+        self.assertEqual(Wk.cell(4, 2).value, 'ВР гр 6')
+        self.assertEqual(Wk.cell(4, 3).value, 'Дойные')
+        self.assertEqual([Wk.cell(4, 5).value, Wk.cell(4, 6).value, Wk.cell(4, 7).value], [21, 9, 62])
+        self.assertEqual([Wk.cell(4, c).value for c in range(8, 13)], [0, 2, 15, 3, 0])
+        self.assertEqual(Wk.cell(4, 13).value, '=1+1')
+        self.assertEqual(Wk.cell(4, 13).data_type, 's')
+        self.assertEqual(Wk.cell(5, 2).value, 'Сухостой 1')
+        self.assertEqual(Wk.cell(5, 3).value, 'Сухостой')
+
+        # Проверка roundtrip: экспорт -> импорт -> повторный импорт без дубликатов СВ кормов и Обхода группы
         rt_dir = tempfile.mkdtemp(prefix='tmr-rt-')
         self.addCleanup(lambda: shutil.rmtree(rt_dir, ignore_errors=True))
         rt_xlsx = os.path.join(rt_dir, 'out.xlsx')
@@ -436,8 +493,19 @@ class TestExcelTelegramAndImport(ServerTestBase):
             self.assertEqual(dms1[3]['data']['feed'], 'Солома ячменная')
             self.assertEqual(dms1[3]['data']['crop'], 'Дроблёная солома')
             self.assertEqual(dms1[3]['data']['storage'], '')
+            walks1 = server.all_records('walk')
+            self.assertEqual(len(walks1), 2)
+            self.assertEqual(walks1[0]['data']['stage'], 'lact')
+            self.assertEqual(walks1[0]['data']['chewing'], 21)
+            self.assertEqual(walks1[0]['data']['scores'], [0, 2, 15, 3, 0])
+            self.assertEqual(walks1[1]['data']['stage'], 'dry')
+            self.assertEqual(walks1[1]['data']['scores'], [0, 1, 9, 10, 0])
+            rt_st = server.all_records('settings')[0]['data']
+            self.assertEqual(rt_st.get('w', {}).get('rumTarget'), 62)
+            self.assertEqual(next(f for f in rt_st.get('feeds', []) if f['name'] == 'Траншея 1 (кук. силос)').get('harvestYear'), 2025)
             server.import_book(rt_xlsx, force=True)
             self.assertEqual(len(server.all_records('dm')), 4)
+            self.assertEqual(len(server.all_records('walk')), 2)
         finally:
             server.DATA, server.DB_PATH = orig_data, orig_db
 
@@ -477,9 +545,24 @@ class TestExcelTelegramAndImport(ServerTestBase):
         self.assertEqual(N['B11'].value, 'TMR — Miner Institute')
         self.assertEqual(N['B21'].value, 3)
 
-        # Preflight лимита групп (>30) должен давать 422
+        # Фильтрованная выгрузка Excel (только TMR и Потребление за 24–25.11.2026)
+        flt_xlsx, _ = self.get_bytes('/api/export.xlsx?from=2026-11-24&to=2026-11-25&sections=tmr,intake&filterGroups=1&g=' + urllib.parse.quote('ВР гр 6'))
+        fwb = openpyxl.load_workbook(io.BytesIO(flt_xlsx))
+        self.assertEqual(fwb['Журнал'].cell(4, 2).value, 'ВР гр 6')
+        self.assertIsNone(fwb['Навоз'].cell(4, 1).value)
+        self.assertIsNone(fwb['СВ кормов'].cell(4, 1).value)
+        self.assertIsNone(fwb['Обход группы'].cell(4, 1).value)
+
+        # Регрессия «33 при 30 группах»: 30 групп + ямы силоса/сенажа/соломы должны успешно выгружаться, и до 120 групп тоже
         self.post_json('/api/push', {'records': [
-            {'id': 'settings', 'kind': 'settings', 'data': {'groups': ['Г%d' % i for i in range(31)]}},
+            {'id': 'settings', 'kind': 'settings', 'data': {'groups': ['Г%d' % i for i in range(30)]}},
+        ]})
+        ok30_xlsx, _ = self.get_bytes('/api/export.xlsx')
+        self.assertGreater(len(ok30_xlsx), 5000)
+
+        # Preflight лимита групп (>120) должен давать 422
+        self.post_json('/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {'groups': ['Г%d' % i for i in range(121)]}},
         ]})
         self.assertHttpError(422, self.get_bytes, '/api/export.xlsx')
 
@@ -540,7 +623,12 @@ class TestExcelTelegramAndImport(ServerTestBase):
                 self.assertEqual(f1.read(), f2.read(), 'app/build_journal.py отличается от ../build_journal.py')
 
     def test_import_book_is_idempotent(self):
-        server.import_book(DEMO_BOOK)
+        demo_path = DEMO_BOOK
+        if not os.path.exists(demo_path):
+            import build_journal as bj
+            demo_path = os.path.join(self.tmp, 'demo.xlsx')
+            bj.build(demo_path, True)
+        server.import_book(demo_path)
         ss = server.all_records('session')
         self.assertEqual(len(ss), 15)
         self.assertEqual(len(server.all_records('intake')), 122)
@@ -559,7 +647,7 @@ class TestExcelTelegramAndImport(ServerTestBase):
 
         rev_after_first = self.get_json('/api/sync?since=0')['rev']
         # Повторный импорт с force=True не должен плодить дубликаты и лишние ревизии
-        server.import_book(DEMO_BOOK, force=True)
+        server.import_book(demo_path, force=True)
         self.assertEqual(len(server.all_records('session')), 15)
         self.assertEqual(len(server.all_records('intake')), 122)
         self.assertEqual(len(server.all_records('manure')), 3)
@@ -578,6 +666,249 @@ class TestExcelTelegramAndImport(ServerTestBase):
         c_addrs, c_vpn = server.get_cached_phone_addresses()
         self.assertIsInstance(c_addrs, list)
         self.assertIsInstance(c_vpn, bool)
+
+
+    def test_v20_validation_and_heifer_excel(self):
+        import io
+        import openpyxl
+
+        self.post_json('/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {
+                'groups': ['Телята 1', 'Дойная 1'],
+                'groupTypes': {'Телята 1': 'heif_3_6', 'Дойная 1': 'lact'},
+                'mixers': ['Миксер 1'],
+                'mixerSpecs': {'Миксер 1': {'volumeM3': 24.5}},
+            }},
+            {'id': 'w-heif', 'kind': 'walk', 'data': {
+                'date': '2026-11-30', 'group': 'Телята 1', 'stage': 'heif_3_6',
+                'chewing': 13, 'resting': 12, 'scores': [0, 2, 14, 4, 0],
+            }},
+            {'id': 'int-heif', 'kind': 'intake', 'data': {
+                'date': '2026-11-30', 'group': 'Телята 1', 'stage': 'heif_9_12',
+                'heads': 40, 'fed': 800, 'dm': 50, 'ref': 16,
+            }},
+        ]})
+
+        # Некорректный объём миксера (<= 0 или > 200) должен отклоняться с 422
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {'mixerSpecs': {'Миксер 1': {'volumeM3': -5}}}},
+        ]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {'groupTypes': {'Г1': 'invalid_stage'}}},
+        ]})
+
+        raw_xlsx, _ = self.get_bytes('/api/export.xlsx')
+        wb = openpyxl.load_workbook(io.BytesIO(raw_xlsx))
+        N = wb['Настройки']
+        self.assertEqual(N.cell(42, 3).value, 'Миксер 1')
+        self.assertEqual(N.cell(42, 4).value, 24.5)
+        Wk = wb['Обход группы']
+        self.assertEqual(Wk.cell(4, 3).value, 'Телята 3–6 мес.')
+
+        rt_dir = tempfile.mkdtemp(prefix='tmr-v20-rt-')
+        self.addCleanup(lambda: shutil.rmtree(rt_dir, ignore_errors=True))
+        rt_xlsx = os.path.join(rt_dir, 'book.xlsx')
+        with open(rt_xlsx, 'wb') as f:
+            f.write(raw_xlsx)
+        orig_data, orig_db = server.DATA, server.DB_PATH
+        try:
+            server.DATA, server.DB_PATH = rt_dir, os.path.join(rt_dir, 'tmr.sqlite')
+            server.init_db()
+            server.import_book(rt_xlsx)
+            imp_w = server.all_records('walk')
+            self.assertEqual(imp_w[0]['data']['stage'], 'heif_3_6')
+            imp_st = server.all_records('settings')[0]['data']
+            self.assertEqual(imp_st.get('mixerSpecs', {}).get('Миксер 1', {}).get('volumeM3'), 24.5)
+        finally:
+            server.DATA, server.DB_PATH = orig_data, orig_db
+
+    def test_v20_backups_external_dir_and_restore(self):
+        orig_root = server.ROOT
+        orig_cfg = dict(server.CONFIG)
+        orig_ext = dict(server.EXT_BACKUP_STATUS)
+        root_tmp = tempfile.mkdtemp(prefix='tmr-cfg-')
+        ext_dir = tempfile.mkdtemp(prefix='tmr-extbk-')
+        self.addCleanup(lambda: (
+            setattr(server, 'ROOT', orig_root),
+            server.CONFIG.clear(),
+            server.CONFIG.update(orig_cfg),
+            server.EXT_BACKUP_STATUS.clear(),
+            server.EXT_BACKUP_STATUS.update(orig_ext),
+            shutil.rmtree(root_tmp, ignore_errors=True),
+            shutil.rmtree(ext_dir, ignore_errors=True),
+        ))
+        server.ROOT = root_tmp
+
+        # Исходная запись №1
+        self.post_json('/api/push', {'records': [
+            {'id': 's-before', 'kind': 'session', 'data': {'date': '2026-11-29', 'group': 'Г1', 'kind': 'TMR', 'samples': []}},
+        ]})
+
+        # Подключаем внешнюю папку и проверяем зеркалирование
+        cfg_res = self.post_json('/api/backup/config', {'extraDir': ext_dir})
+        self.assertEqual(cfg_res['extraDir'], os.path.normpath(ext_dir))
+        self.assertTrue(cfg_res['extraOk'])
+        self.assertTrue(any(b['inExtra'] for b in cfg_res['backups']))
+
+        # Ошибка на выбор папки внутри каталога данных
+        self.assertHttpError(422, self.post_json, '/api/backup/config', {'extraDir': os.path.join(self.tmp, 'backup')})
+
+        # Создаём ручную точку восстановления
+        cr_res = self.post_json('/api/backup/create', {})
+        snap_name = cr_res['created']
+        self.assertTrue(snap_name.startswith('tmr-manual-'))
+        self.assertTrue(os.path.isfile(os.path.join(ext_dir, snap_name)))
+
+        # Добавляем запись №2 уже ПОСЛЕ снимка
+        push2 = self.post_json('/api/push', {'records': [
+            {'id': 's-after', 'kind': 'session', 'data': {'date': '2026-11-30', 'group': 'Г1', 'kind': 'TMR', 'samples': []}},
+        ]})
+        old_epoch = push2['epoch']
+
+        # Скачивание текущей базы и архивной копии + защита от path traversal
+        cur_bytes, _ = self.get_bytes('/api/backup/download?current=1')
+        self.assertTrue(cur_bytes.startswith(b'SQLite format 3\x00'))
+        snap_bytes, _ = self.get_bytes('/api/backup/download?name=' + urllib.parse.quote(snap_name))
+        self.assertTrue(snap_bytes.startswith(b'SQLite format 3\x00'))
+        self.assertHttpError(400, self.get_bytes, '/api/backup/download?name=../tmr.sqlite')
+
+        # Откат на снимок snap_name: запись s-after исчезает, создаётся tmr-prerestore, epoch растёт
+        rest = self.post_json('/api/backup/restore', {'name': snap_name})
+        self.assertTrue(rest['ok'])
+        self.assertTrue(rest['preRestore'].startswith('tmr-prerestore-'))
+        self.assertNotEqual(str(rest['epoch']), str(old_epoch))
+
+        ids_after = {r['id'] for r in self.get_json('/api/sync?since=0')['records']}
+        self.assertIn('s-before', ids_after)
+        self.assertNotIn('s-after', ids_after)
+
+        # Пуш со старым epoch от несинхронизированного телефона должен вернуть 409 Conflict
+        self.assertHttpError(409, self.post_json, '/api/push', {
+            'expectedEpoch': old_epoch,
+            'records': [{'id': 's-stale', 'kind': 'session', 'data': {'date': '2026-11-30', 'group': 'Г1', 'samples': []}}],
+        })
+
+    def test_kepler_integration_stub_and_pagination(self):
+        # Сначала Kepler не настроен
+        info0 = self.get_json('/api/info')
+        self.assertFalse(info0['kepler'])
+        self.assertHttpError(400, self.get_json, '/api/kepler/groups')
+
+        req_log = []
+        valid_secret = '2|KP-TEST-99'
+
+        class KeplerStub(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                auth = self.headers.get('Authorization') or ''
+                req_log.append((self.path, auth))
+                if auth != 'Bearer ' + valid_secret:
+                    body = b'{"message": "Unauthenticated"}'
+                    self.send_response(401)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                parsed = urllib.parse.urlparse(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                if parsed.path == '/api/external/v1/feeding-references/groups':
+                    payload = {
+                        'success': True,
+                        'data': [
+                            {'id': 2070, 'name': 'гр 2 ВР', 'bodies': 102, 'norma': 52, 'archived': False},
+                            {'id': 2099, 'name': 'ВР Склад', 'bodies': 0, 'norma': None, 'archived': False},
+                            {'id': 2082, 'name': 'Гр 25 телки (8-9)', 'bodies': 64, 'norma': 18, 'archived': False},
+                        ],
+                        'meta': {'per_page': 200, 'count': 3, 'next_cursor': None, 'has_more': False},
+                    }
+                elif parsed.path == '/api/external/v1/unloads':
+                    cur = qs.get('cursor', [''])[0]
+                    if not cur:
+                        payload = {
+                            'success': True,
+                            'data': [
+                                {'id': 1, 'group_id': 2070, 'weight': 2534.4, 'occurred_at': '2026-11-29T08:15:00Z', 'data_issues': []},
+                                {'id': 2, 'group_id': 2099, 'weight': 900, 'occurred_at': '2026-11-29T09:00:00Z', 'data_issues': []},
+                                {'id': 3, 'group_id': 2070, 'weight': 1000, 'occurred_at': '2026-11-28T23:50:00Z', 'data_issues': []},  # чужая дата
+                            ],
+                            'meta': {'per_page': 200, 'count': 3, 'next_cursor': 'p2', 'has_more': True},
+                        }
+                    else:
+                        payload = {
+                            'success': True,
+                            'data': [
+                                {'id': 4, 'group_id': 2070, 'weight': 1500.6, 'occurred_at': '2026-11-29T16:20:00Z', 'data_issues': []},
+                                {'id': 5, 'group_id': 2082, 'weight': 1152, 'occurred_at': '2026-11-29T10:10:00Z', 'data_issues': ['late']},
+                            ],
+                            'meta': {'per_page': 200, 'count': 2, 'next_cursor': None, 'has_more': False},
+                        }
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        stub = ThreadingHTTPServer(('127.0.0.1', 0), KeplerStub)
+        threading.Thread(target=stub.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (stub.shutdown(), stub.server_close()))
+        stub_admin_url = 'http://127.0.0.1:%d/admin/api-tokens' % stub.server_address[1]
+
+        # Сохранение конфига: нормализация URL + маскирование токена (сырой токен не утекает!)
+        cfg_res = self.post_json('/api/kepler/config', {'url': stub_admin_url, 'token': 'Bearer ' + valid_secret})
+        self.assertTrue(cfg_res['configured'])
+        self.assertEqual(cfg_res['url'], 'http://127.0.0.1:%d' % stub.server_address[1])
+        self.assertNotIn(valid_secret, json.dumps(cfg_res))
+        self.assertEqual(self.get_json('/api/kepler/config')['tokenMask'], '…EST-99')
+        self.assertTrue(self.get_json('/api/info')['kepler'])
+
+        # Загрузка справочника групп Kepler
+        grps = self.get_json('/api/kepler/groups')['groups']
+        self.assertEqual([g['id'] for g in grps], ['2070', '2099', '2082'])
+        self.assertEqual(grps[0]['bodies'], 102)
+
+        # Двухстраничная загрузка суточных раздач + агрегация (без чужих дат и без сдвига Z)
+        unloads = self.get_json('/api/kepler/unloads?date=2026-11-29')
+        self.assertEqual(unloads['date'], '2026-11-29')
+        self.assertEqual(unloads['totalUnloads'], 4)
+        by_id = {it['groupId']: it for it in unloads['items']}
+        self.assertEqual(by_id['2070']['fedKg'], 4035.0)
+        self.assertEqual(by_id['2070']['unloadCount'], 2)
+        self.assertEqual(by_id['2070']['firstAt'], '08:15')
+        self.assertEqual(by_id['2070']['lastAt'], '16:20')
+        self.assertEqual(by_id['2082']['issuesCount'], 1)
+        self.assertHttpError(422, self.get_json, '/api/kepler/unloads?date=29.11.2026')
+
+        # Валидация settings.keplerGroups при /api/push
+        ok_push = self.post_json('/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {
+                'groups': ['гр 2 ВР'],
+                'keplerGroups': {'2070': {'name': 'гр 2 ВР', 'localGroup': 'гр 2 ВР', 'enabled': True}},
+            }},
+        ]})
+        self.assertEqual(len(ok_push['saved']), 1)
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {
+                'keplerGroups': {'2070': {'enabled': 'yes'}},
+            }},
+        ]})
+
+        # Обработка 401 от Kepler -> 502 для клиента
+        self.post_json('/api/kepler/config', {'url': stub_admin_url, 'token': 'bad-secret'})
+        err_401 = self.assertHttpError(502, self.get_json, '/api/kepler/groups')
+        self.assertIn('отклонил API-ключ', json.loads(err_401)['error'])
+
+        # Отключение ключа
+        cleared = self.post_json('/api/kepler/config', {'url': stub_admin_url, 'clear': True})
+        self.assertFalse(cleared['configured'])
+        self.assertFalse(self.get_json('/api/info')['kepler'])
 
 
 if __name__ == '__main__':

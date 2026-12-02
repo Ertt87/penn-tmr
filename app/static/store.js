@@ -21,7 +21,7 @@
     }
   };
 
-  var NEED_SERVER = '1.5';
+  var NEED_SERVER = '2.1.2';
   var state = {
     recs: LS.get('tmr.recs', {}),
     outbox: LS.get('tmr.outbox', []),
@@ -273,17 +273,51 @@
     out.forage = Object.assign({}, d.forage, s.forage || {});
     out.m = Object.assign({}, d.m, s.m || {});
     out.dm = Object.assign({}, d.dm, s.dm || {});
+    out.w = Object.assign({}, d.w, s.w || {});
     out.feeds = Array.isArray(s.feeds) ? s.feeds.filter(function (f) { return f && f.name; }).map(function (f) {
+      var crop = String(f.crop || 'Кукурузный силос');
       return {
         name: String(f.name),
-        crop: String(f.crop || 'Кукурузный силос'),
+        crop: crop,
         storage: String(f.storage || 'bunker'),
         rationDm: T.isNum(f.rationDm) ? f.rationDm : null,
+        targetDmKg: T.isNum(f.targetDmKg) && f.targetDmKg > 0 ? Math.round(f.targetDmKg * 10) / 10 : null,
+        harvestYear: (crop !== 'Готовый TMR' && T.isNum(f.harvestYear) && f.harvestYear >= 2000 && f.harvestYear <= 2100) ? Math.round(f.harvestYear) : null,
         minDm: T.isNum(f.minDm) ? f.minDm : null,
         maxDm: T.isNum(f.maxDm) ? f.maxDm : null,
         group: f.group ? String(f.group) : ''
       };
     }) : [];
+    out.groupTypes = {};
+    if (s.groupTypes && typeof s.groupTypes === 'object') {
+      Object.keys(s.groupTypes).forEach(function (g) {
+        var t = s.groupTypes[g] === 'dry' ? 'dry1' : s.groupTypes[g];
+        if (T.GROUP_TYPE_LABEL[t]) out.groupTypes[String(g)] = t;
+      });
+    }
+    out.mixerSpecs = {};
+    if (s.mixerSpecs && typeof s.mixerSpecs === 'object') {
+      Object.keys(s.mixerSpecs).forEach(function (m) {
+        var raw = s.mixerSpecs[m];
+        var v = (raw && typeof raw === 'object') ? raw.volumeM3 : raw;
+        if (T.isNum(v) && v > 0 && v <= 200) {
+          out.mixerSpecs[String(m)] = { volumeM3: Math.round(v * 10) / 10 };
+        }
+      });
+    }
+    out.keplerGroups = {};
+    if (s.keplerGroups && typeof s.keplerGroups === 'object') {
+      Object.keys(s.keplerGroups).forEach(function (id) {
+        var m = s.keplerGroups[id];
+        var k = String(id || '').trim();
+        if (!k || !m || typeof m !== 'object') return;
+        out.keplerGroups[k] = {
+          name: String(m.name || ''),
+          localGroup: String(m.localGroup || '').trim(),
+          enabled: m.enabled !== false
+        };
+      });
+    }
     ['groups', 'mixers', 'opers', 'users'].forEach(function (k) { out[k] = (s[k] || []).map(String); });
     return out;
   }
@@ -307,6 +341,12 @@
       return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.group || '').localeCompare(b.data.group || '');
     });
   }
+  function walks() {
+    return list('walk').sort(function (a, b) {
+      return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.group || '').localeCompare(b.data.group || '') ||
+        String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    });
+  }
   function dms() {
     return list('dm').sort(function (a, b) {
       return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.feed || '').localeCompare(b.data.feed || '') ||
@@ -325,12 +365,19 @@
     if (!name) return;
     var idx = -1;
     for (var i = 0; i < st.feeds.length; i++) if (st.feeds[i].name === name) { idx = i; break; }
-    var noStorage = feedObj.crop === 'Готовый TMR' || feedObj.crop === 'Дроблёная солома';
+    var crop = String(feedObj.crop || 'Кукурузный силос');
+    var noStorage = crop === 'Готовый TMR' || crop === 'Дроблёная солома';
+    var prevYear = idx >= 0 ? st.feeds[idx].harvestYear : null;
+    var yr = crop === 'Готовый TMR'
+      ? null
+      : (feedObj.harvestYear === undefined ? prevYear : (T.isNum(feedObj.harvestYear) && feedObj.harvestYear >= 2000 && feedObj.harvestYear <= 2100 ? Math.round(feedObj.harvestYear) : null));
     var clean = {
       name: name,
-      crop: String(feedObj.crop || 'Кукурузный силос'),
+      crop: crop,
       storage: noStorage ? '' : String(feedObj.storage || 'bunker'),
       rationDm: T.isNum(feedObj.rationDm) ? feedObj.rationDm : null,
+      targetDmKg: T.isNum(feedObj.targetDmKg) && feedObj.targetDmKg > 0 ? Math.round(feedObj.targetDmKg * 10) / 10 : null,
+      harvestYear: yr,
       minDm: T.isNum(feedObj.minDm) ? feedObj.minDm : null,
       maxDm: T.isNum(feedObj.maxDm) ? feedObj.maxDm : null,
       group: feedObj.group ? String(feedObj.group) : ''
@@ -339,16 +386,21 @@
     else st.feeds.push(clean);
     saveSettings(st);
   }
-  function updateFeedRationDm(feedName, newDm, crop, storage, group) {
+  function updateFeedRationDm(feedName, newDm, crop, storage, group, batchKg, prevRationDm) {
     if (!feedName || !T.isNum(newDm)) return;
     var st = settings(), rounded = Math.round(newDm * 10) / 10;
     var existing = null;
     for (var i = 0; i < st.feeds.length; i++) if (st.feeds[i].name === feedName) { existing = st.feeds[i]; break; }
+    var baseDm = T.isNum(prevRationDm) && prevRationDm > 0 ? prevRationDm : (existing && T.isNum(existing.rationDm) ? existing.rationDm : null);
+    var autoTarget = (!existing || !T.isNum(existing.targetDmKg)) && T.isNum(batchKg) && batchKg > 0 && baseDm
+      ? Math.round(batchKg * baseDm / 100 * 10) / 10 : null;
     if (existing) {
+      if (!T.isNum(existing.targetDmKg) && autoTarget) existing.targetDmKg = autoTarget;
       existing.rationDm = rounded;
       if (crop) existing.crop = crop;
       if (existing.crop === 'Готовый TMR' || existing.crop === 'Дроблёная солома') existing.storage = '';
       else if (storage) existing.storage = storage;
+      if (existing.crop === 'Готовый TMR') existing.harvestYear = null;
       if (group !== undefined) existing.group = group || '';
     } else {
       var noStorage = crop === 'Готовый TMR' || crop === 'Дроблёная солома';
@@ -357,6 +409,8 @@
         crop: String(crop || 'Кукурузный силос'),
         storage: noStorage ? '' : String(storage || 'bunker'),
         rationDm: rounded,
+        targetDmKg: autoTarget,
+        harvestYear: null,
         minDm: null,
         maxDm: null,
         group: group ? String(group) : ''
@@ -441,11 +495,12 @@
                  day: day, onOrBefore: onOrBefore, updated: uStr };
       }
     });
+    var yr = cfg && T.isNum(cfg.harvestYear) ? cfg.harvestYear : null;
     if (best) {
-      return { dm: best.dm, date: best.date, rationDm: best.rationDm, crop: best.crop, storage: best.storage, hasMeas: true };
+      return { dm: best.dm, date: best.date, rationDm: best.rationDm, crop: best.crop, storage: best.storage, harvestYear: yr, hasMeas: true };
     }
     if (cfg && cfg.crop !== 'Готовый TMR') {
-      return { dm: null, date: '', rationDm: T.isNum(cfg.rationDm) ? cfg.rationDm : null, crop: cfg.crop, storage: cfg.storage || '', hasMeas: false };
+      return { dm: null, date: '', rationDm: T.isNum(cfg.rationDm) ? cfg.rationDm : null, crop: cfg.crop, storage: cfg.storage || '', harvestYear: yr, hasMeas: false };
     }
     return null;
   }
@@ -489,8 +544,24 @@
     return {
       sessions: list('session').map(function (r) { return r.data; }),
       intakes: list('intake').map(function (r) { return r.data; }),
-      manures: list('manure').map(function (r) { return r.data; })
+      walks: list('walk').map(function (r) { return r.data; }),
+      manures: list('manure').map(function (r) { return r.data; }),
+      dms: list('dm').map(function (r) { return r.data; })
     };
+  }
+  function walkAfter(date, group, maxDays) {
+    if (!date || !group) return null;
+    var st = settings(), targetD = T.dayNum(date), lim = T.isNum(maxDays) ? maxDays : 2;
+    if (!T.isNum(targetD)) return null;
+    var hits = walks().filter(function (r) {
+      if (r.data.group !== group || !r.data.date) return false;
+      var diff = T.dayNum(r.data.date) - targetD;
+      if (diff < 0 || diff > lim) return false;
+      return T.walkCalc(r.data, st).valid;
+    });
+    if (!hits.length) return null;
+    var r = hits[0];
+    return { rec: r, calc: T.walkCalc(r.data, st) };
   }
   function getRec(id) {
     return state.recs[id] && !state.recs[id].deleted ? state.recs[id] : (state.draft && state.draft.id === id ? state.draft : null);
@@ -500,10 +571,218 @@
     for (var i = 0; i < all.length; i++) if (all[i].row.date === date && all[i].row.group === group) return all[i];
     return null;
   }
-  function ensureInList(key, value) {
+  function ensureInList(key, value, extra) {
     if (!value) return;
+    var st = settings(), val = String(value).trim();
+    if (!val) return;
+    var changed = false;
+    if (st[key].indexOf(val) < 0) { st[key].push(val); changed = true; }
+    if (key === 'groups' && (extra || !st.groupTypes[val])) {
+      var gt = extra === 'dry' ? 'dry1' : extra;
+      st.groupTypes[val] = (gt && T.GROUP_TYPE_LABEL[gt]) ? gt : T.groupTypeFor(val, st);
+      changed = true;
+    }
+    if (key === 'mixers' && T.isNum(extra) && extra > 0 && extra <= 200) {
+      st.mixerSpecs[val] = { volumeM3: Math.round(extra * 10) / 10 };
+      changed = true;
+    }
+    if (changed) saveSettings(st);
+  }
+  function setGroupType(group, type) {
+    if (!group) return;
     var st = settings();
-    if (st[key].indexOf(String(value)) < 0) { st[key].push(String(value)); saveSettings(st); }
+    var norm = type === 'dry' ? 'dry1' : type;
+    if (!T.GROUP_TYPE_LABEL[norm]) return;
+    st.groupTypes[String(group)] = norm;
+    saveSettings(st);
+  }
+  function setMixerVolume(mixer, vol) {
+    if (!mixer) return;
+    var st = settings(), key = String(mixer);
+    if (vol === null || vol === undefined || vol === '') {
+      if (st.mixerSpecs[key]) {
+        delete st.mixerSpecs[key];
+        saveSettings(st);
+      }
+      return;
+    }
+    if (!T.isNum(vol) || vol <= 0 || vol > 200) return;
+    st.mixerSpecs[key] = { volumeM3: Math.round(vol * 10) / 10 };
+    saveSettings(st);
+  }
+  function _cloneRec(r) {
+    return {
+      id: r.id,
+      kind: r.kind,
+      data: JSON.parse(JSON.stringify(r.data || {})),
+      deleted: !!r.deleted,
+      updatedAt: new Date().toISOString(),
+      author: state.user || r.author || ''
+    };
+  }
+  function renameGroup(oldName, newName, newType) {
+    var oldN = String(oldName || '').trim(), newN = String(newName || '').trim();
+    if (!oldN || !newN) return { ok: false, error: 'Введите название группы' };
+    var st = settings(), idx = st.groups.indexOf(oldN);
+    if (idx < 0) return { ok: false, error: 'Группа не найдена' };
+    if (newN !== oldN && st.groups.indexOf(newN) >= 0) return { ok: false, error: 'Группа «' + newN + '» уже есть в списке' };
+    var normT = newType ? (newType === 'dry' ? 'dry1' : newType) : T.groupTypeFor(oldN, st);
+    if (!T.GROUP_TYPE_LABEL[normT]) normT = T.groupTypeFor(oldN, st);
+    st.groups[idx] = newN;
+    if (st.groupTypes[oldN]) delete st.groupTypes[oldN];
+    st.groupTypes[newN] = normT;
+    var changed = [];
+    if (newN !== oldN) {
+      Object.keys(st.keplerGroups).forEach(function (kid) {
+        if (st.keplerGroups[kid] && st.keplerGroups[kid].localGroup === oldN) {
+          st.keplerGroups[kid].localGroup = newN;
+        }
+      });
+      var oldTmr = 'TMR · ' + oldN, newTmr = 'TMR · ' + newN;
+      var hasNewTmrFeed = st.feeds.some(function (f) { return f && f.name === newTmr; });
+      st.feeds.forEach(function (f) {
+        if (!f || f.crop !== 'Готовый TMR') return;
+        if (f.group === oldN || f.name === oldTmr) {
+          f.group = newN;
+          if (!hasNewTmrFeed && (f.name === oldTmr || !f.name)) f.name = newTmr;
+        }
+      });
+      list('session').forEach(function (r) {
+        var d = r.data || {};
+        if ((d.kind || 'TMR') === 'TMR' && d.group === oldN) {
+          var c = _cloneRec(r);
+          c.data.group = newN;
+          changed.push(c);
+        }
+      });
+      ['intake', 'walk', 'manure'].forEach(function (kind) {
+        list(kind).forEach(function (r) {
+          if ((r.data || {}).group === oldN) {
+            var c = _cloneRec(r);
+            c.data.group = newN;
+            if (kind === 'intake' || kind === 'walk') c.data.stage = normT;
+            changed.push(c);
+          }
+        });
+      });
+      list('dm').forEach(function (r) {
+        var d = r.data || {};
+        if (d.crop === 'Готовый TMR' && (d.group === oldN || d.feed === oldTmr)) {
+          var c = _cloneRec(r);
+          c.data.group = newN;
+          c.data.feed = newTmr;
+          changed.push(c);
+        }
+      });
+      if (state.lastGroup === oldN) {
+        state.lastGroup = newN;
+        LS.set('tmr.lastGroup', newN);
+      }
+    } else {
+      ['intake', 'walk'].forEach(function (kind) {
+        list(kind).forEach(function (r) {
+          if ((r.data || {}).group === oldN && (r.data || {}).stage !== normT) {
+            var c = _cloneRec(r);
+            c.data.stage = normT;
+            changed.push(c);
+          }
+        });
+      });
+    }
+    changed.unshift({ id: 'settings', kind: 'settings', data: st, updatedAt: new Date().toISOString(), author: state.user || '' });
+    saveBatch(changed);
+    return { ok: true, moved: Math.max(0, changed.length - 1) };
+  }
+  function updateMixer(oldName, newName, volumeM3) {
+    var oldN = String(oldName || '').trim(), newN = String(newName || '').trim();
+    if (!oldN || !newN) return { ok: false, error: 'Введите название миксера' };
+    var st = settings(), idx = st.mixers.indexOf(oldN);
+    if (idx < 0) return { ok: false, error: 'Миксер не найден' };
+    if (newN !== oldN && st.mixers.indexOf(newN) >= 0) return { ok: false, error: 'Миксер «' + newN + '» уже есть в списке' };
+    if (volumeM3 !== null && volumeM3 !== undefined && (!T.isNum(volumeM3) || volumeM3 <= 0 || volumeM3 > 200)) {
+      return { ok: false, error: 'Объём миксера должен быть от 0,1 до 200 м³' };
+    }
+    st.mixers[idx] = newN;
+    if (oldN !== newN && st.mixerSpecs[oldN]) delete st.mixerSpecs[oldN];
+    if (T.isNum(volumeM3) && volumeM3 > 0) st.mixerSpecs[newN] = { volumeM3: Math.round(volumeM3 * 10) / 10 };
+    else delete st.mixerSpecs[newN];
+    var changed = [];
+    if (newN !== oldN) {
+      list('session').forEach(function (r) {
+        if ((r.data || {}).mixer === oldN) {
+          var c = _cloneRec(r);
+          c.data.mixer = newN;
+          changed.push(c);
+        }
+      });
+    }
+    changed.unshift({ id: 'settings', kind: 'settings', data: st, updatedAt: new Date().toISOString(), author: state.user || '' });
+    saveBatch(changed);
+    return { ok: true, moved: Math.max(0, changed.length - 1) };
+  }
+  function updateFeedAt(idx, patch) {
+    var st = settings();
+    if (idx < 0 || idx >= st.feeds.length) return { ok: false, error: 'Корм не найден' };
+    var oldFeed = st.feeds[idx], p = patch || {};
+    var crop = String(p.crop || oldFeed.crop || 'Кукурузный силос');
+    var isTmr = crop === 'Готовый TMR';
+    var noStorage = isTmr || crop === 'Дроблёная солома';
+    var grp = isTmr ? String(p.group !== undefined ? p.group : (oldFeed.group || '')).trim() : '';
+    var newName = isTmr ? (grp ? 'TMR · ' + grp : '') : String(p.name !== undefined ? p.name : oldFeed.name).trim();
+    if (!newName) return { ok: false, error: isTmr ? 'Выберите группу коров' : 'Введите название корма / траншеи' };
+    var dup = st.feeds.some(function (f, i) { return i !== idx && f && f.name === newName; });
+    if (dup) return { ok: false, error: 'Корм «' + newName + '» уже есть в списке' };
+    var rat = p.rationDm === null ? null : (T.isNum(p.rationDm) ? p.rationDm : null);
+    var targetDmKg = null;
+    if (T.isNum(p.targetDmKg) && p.targetDmKg > 0) targetDmKg = Math.round(p.targetDmKg * 10) / 10;
+    else if (T.isNum(p.batchKg) && p.batchKg > 0 && T.isNum(rat) && rat > 0) targetDmKg = Math.round(p.batchKg * rat) / 100;
+    var yr = isTmr ? null : (T.isNum(p.harvestYear) && p.harvestYear >= 2000 && p.harvestYear <= 2100 ? Math.round(p.harvestYear) : null);
+    var clean = {
+      name: newName,
+      crop: crop,
+      storage: noStorage ? '' : String(p.storage || oldFeed.storage || 'bunker'),
+      rationDm: rat,
+      targetDmKg: targetDmKg,
+      harvestYear: yr,
+      minDm: T.isNum(p.minDm) ? p.minDm : null,
+      maxDm: T.isNum(p.maxDm) ? p.maxDm : null,
+      group: grp
+    };
+    st.feeds[idx] = clean;
+    var changed = [];
+    var newKind = !isTmr ? T.kindForCrop(crop) : null;
+    list('dm').forEach(function (r) {
+      var d = r.data || {};
+      if (d.feed === oldFeed.name) {
+        var c = _cloneRec(r);
+        c.data.feed = newName;
+        c.data.crop = crop;
+        c.data.storage = clean.storage;
+        c.data.group = clean.group;
+        changed.push(c);
+      }
+    });
+    if (!isTmr) {
+      list('session').forEach(function (r) {
+        var d = r.data || {};
+        if ((d.kind || 'TMR') !== 'TMR' && d.group === oldFeed.name) {
+          var needUpd = (newName !== oldFeed.name) || (oldFeed.crop !== crop && newKind && d.kind !== newKind);
+          if (needUpd) {
+            var c = _cloneRec(r);
+            c.data.group = newName;
+            if (oldFeed.crop !== crop && newKind) c.data.kind = newKind;
+            changed.push(c);
+          }
+        }
+      });
+      if (state.lastFeed === oldFeed.name) {
+        state.lastFeed = newName;
+        LS.set('tmr.lastFeed', newName);
+      }
+    }
+    changed.unshift({ id: 'settings', kind: 'settings', data: st, updatedAt: new Date().toISOString(), author: state.user || '' });
+    saveBatch(changed);
+    return { ok: true, moved: Math.max(0, changed.length - 1), feed: clean };
   }
   function nextLoadNo(date, group, kind, excludeId) {
     var maxLoad = 0;
@@ -528,6 +807,34 @@
     });
   }
 
+  function saveKeplerMapping(mappingObj, createMissingGroups) {
+    var st = settings();
+    var nextMap = {};
+    var addedCount = 0;
+    var mappedCount = 0;
+    Object.keys(mappingObj || {}).forEach(function (id) {
+      var k = String(id || '').trim();
+      var entry = mappingObj[id];
+      if (!k || !entry || typeof entry !== 'object') return;
+      var kName = String(entry.name || '').trim();
+      var enabled = entry.enabled !== false;
+      var lg = String(entry.localGroup || '').trim();
+      if (lg === '__self' || (createMissingGroups && enabled && !lg)) {
+        lg = kName;
+      }
+      if (lg && lg !== '__self' && st.groups.indexOf(lg) < 0) {
+        st.groups.push(lg);
+        st.groupTypes[lg] = T.groupTypeFor(lg, st);
+        addedCount++;
+      }
+      if (enabled && lg) mappedCount++;
+      nextMap[k] = { name: kName, localGroup: lg, enabled: enabled };
+    });
+    st.keplerGroups = nextMap;
+    saveSettings(st);
+    return { addedGroups: addedCount, mappedCount: mappedCount };
+  }
+
   root.Store = {
     NEED_SERVER: NEED_SERVER,
     LS: LS,
@@ -548,6 +855,7 @@
     list: list,
     sessions: sessions,
     intakes: intakes,
+    walks: walks,
     manures: manures,
     dms: dms,
     findFeed: findFeed,
@@ -559,9 +867,16 @@
     latestFeedDm: latestFeedDm,
     latestFeedSift: latestFeedSift,
     allData: allData,
+    walkAfter: walkAfter,
     getRec: getRec,
     intakeFor: intakeFor,
     ensureInList: ensureInList,
+    setGroupType: setGroupType,
+    setMixerVolume: setMixerVolume,
+    renameGroup: renameGroup,
+    updateMixer: updateMixer,
+    updateFeedAt: updateFeedAt,
+    saveKeplerMapping: saveKeplerMapping,
     nextLoadNo: nextLoadNo,
     hasLoadConflict: hasLoadConflict
   };

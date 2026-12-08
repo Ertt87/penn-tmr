@@ -95,6 +95,13 @@ def validate_record(r):
             _check_num(data.get('dm'), 'dm', gt=0, hi=100)
             _check_num(data.get('ref'), 'ref', lo=0, hi=100000000)
             _check_num(data.get('refdm'), 'refdm', gt=0, hi=100)
+            if data.get('mixer') not in (None, '') and (not isinstance(data.get('mixer'), str) or len(data['mixer']) > 200):
+                raise state.HttpError('Некорректное название миксера', 422)
+            _check_num(data.get('batchKg'), 'batchKg', gt=0, hi=1000000)
+            _check_num(data.get('mixerFillPct'), 'mixerFillPct', gt=0, hi=300)
+            _check_num(data.get('mixerFillMinPct'), 'mixerFillMinPct', gt=0, hi=300)
+            _check_num(data.get('mixerFillMaxPct'), 'mixerFillMaxPct', gt=0, hi=300)
+            _check_num(data.get('batchCount'), 'batchCount', gt=0, hi=100, integer=True)
         elif kind == 'manure':
             if data.get('date') not in (None, ''):
                 _check_iso_date(data['date'])
@@ -167,8 +174,11 @@ def validate_record(r):
                 for mk, mv in mspecs.items():
                     if not isinstance(mk, str):
                         raise state.HttpError('Некорректное название миксера', 422)
-                    vol_val = mv.get('volumeM3') if isinstance(mv, dict) else mv
-                    _check_num(vol_val, 'объём миксера %s' % mk, gt=0, hi=200)
+                    if isinstance(mv, dict):
+                        _check_num(mv.get('volumeM3'), 'объём миксера %s' % mk, gt=0, hi=200)
+                        _check_num(mv.get('maxKg'), 'макс. загрузка миксера %s' % mk, gt=0, hi=100000)
+                    else:
+                        _check_num(mv, 'объём миксера %s' % mk, gt=0, hi=200)
             feeds = data.get('feeds')
             if feeds is not None:
                 if not isinstance(feeds, list) or len(feeds) > 200:

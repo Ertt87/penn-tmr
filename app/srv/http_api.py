@@ -178,6 +178,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(kepler.kepler_config_public())
             if url.path == '/api/kepler/groups':
                 return self.send_json(kepler.kepler_fetch_groups())
+            if url.path == '/api/kepler/mixers':
+                return self.send_json(kepler.kepler_fetch_mixers())
             if url.path == '/api/kepler/unloads':
                 qs = urllib.parse.parse_qs(url.query)
                 qdate = qs.get('date', [''])[0].strip()

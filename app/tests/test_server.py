@@ -514,6 +514,14 @@ class TestExcelTelegramAndImport(ServerTestBase):
         self.assertEqual([Mn.cell(4, c).value for c in (2, 3, 4, 5, 6, 7, 8)], ['ВР гр 6', 30, 50, 120, 4.2, 'целое зерно, слизь', 12])
         self.assertIsNone(Mn.cell(5, 2).value)
         self.assertEqual([Mn['C2'].value, Mn['E2'].value, Mn['G2'].value, Mn['I2'].value], [10, 20, 50, 3])
+        self.assertIn('4,76 / 3,18 / 1,59 мм', str(Mn['J2'].value))
+
+        # Проверка обновлённых формул v2.1.3 в Excel (рулоны 40-55, солома 84-92, Новотел в обходе, DM_MIN только для TMR)
+        self.assertIn('55', str(Dm.cell(4, 21).value))
+        self.assertIn('92', str(Dm.cell(4, 21).value))
+        self.assertIn('Новотел', str(Wk.cell(4, 16).value))
+        self.assertIn('Новотел', str(Wk.cell(4, 21).value))
+        self.assertIn('$X$3=1', str(wb['Отчёт']['X6'].value))
 
         # Журнал + защита от формул из пользовательских строк
         J = wb['Журнал']
@@ -824,15 +832,33 @@ class TestExcelTelegramAndImport(ServerTestBase):
                         ],
                         'meta': {'per_page': 200, 'count': 3, 'next_cursor': None, 'has_more': False},
                     }
+                elif parsed.path == '/api/external/v1/feeding-references/feed-mixers':
+                    payload = {
+                        'success': True,
+                        'data': [
+                            {'id': 189, 'name': 'Koblik 18', 'payload': 6000, 'archived': False},
+                        ],
+                        'meta': {'per_page': 200, 'count': 1, 'next_cursor': None, 'has_more': False},
+                    }
+                elif parsed.path == '/api/external/v1/loads':
+                    payload = {
+                        'success': True,
+                        'data': [
+                            {'id': 10, 'process_id': 'p-shared', 'feed_mixer_id': 189, 'weight': 3000, 'occurred_at': '2026-11-29T08:00:00Z'},
+                            {'id': 11, 'process_id': 'p-shared', 'feed_mixer_id': 189, 'weight': 1800, 'occurred_at': '2026-11-29T08:05:00Z'},
+                            {'id': 12, 'process_id': 'p-single', 'feed_mixer_id': 189, 'weight': 1500, 'occurred_at': '2026-11-29T16:00:00Z'},
+                        ],
+                        'meta': {'per_page': 200, 'count': 3, 'next_cursor': None, 'has_more': False},
+                    }
                 elif parsed.path == '/api/external/v1/unloads':
                     cur = qs.get('cursor', [''])[0]
                     if not cur:
                         payload = {
                             'success': True,
                             'data': [
-                                {'id': 1, 'group_id': 2070, 'weight': 2534.4, 'occurred_at': '2026-11-29T08:15:00Z', 'data_issues': []},
-                                {'id': 2, 'group_id': 2099, 'weight': 900, 'occurred_at': '2026-11-29T09:00:00Z', 'data_issues': []},
-                                {'id': 3, 'group_id': 2070, 'weight': 1000, 'occurred_at': '2026-11-28T23:50:00Z', 'data_issues': []},  # чужая дата
+                                {'id': 1, 'process_id': 'p-shared', 'feed_mixer_id': 189, 'group_id': 2070, 'weight': 2534.4, 'occurred_at': '2026-11-29T08:15:00Z', 'data_issues': []},
+                                {'id': 2, 'process_id': 'p-wh', 'feed_mixer_id': 189, 'group_id': 2099, 'weight': 900, 'occurred_at': '2026-11-29T09:00:00Z', 'data_issues': []},
+                                {'id': 3, 'process_id': 'p-old', 'feed_mixer_id': 189, 'group_id': 2070, 'weight': 1000, 'occurred_at': '2026-11-28T23:50:00Z', 'data_issues': []},  # чужая дата
                             ],
                             'meta': {'per_page': 200, 'count': 3, 'next_cursor': 'p2', 'has_more': True},
                         }
@@ -840,8 +866,8 @@ class TestExcelTelegramAndImport(ServerTestBase):
                         payload = {
                             'success': True,
                             'data': [
-                                {'id': 4, 'group_id': 2070, 'weight': 1500.6, 'occurred_at': '2026-11-29T16:20:00Z', 'data_issues': []},
-                                {'id': 5, 'group_id': 2082, 'weight': 1152, 'occurred_at': '2026-11-29T10:10:00Z', 'data_issues': ['late']},
+                                {'id': 4, 'process_id': 'p-single', 'feed_mixer_id': 189, 'group_id': 2070, 'weight': 1500.6, 'occurred_at': '2026-11-29T16:20:00Z', 'data_issues': []},
+                                {'id': 5, 'process_id': 'p-shared', 'feed_mixer_id': 189, 'group_id': 2082, 'weight': 1152, 'occurred_at': '2026-11-29T08:20:00Z', 'data_issues': ['late']},
                             ],
                             'meta': {'per_page': 200, 'count': 2, 'next_cursor': None, 'has_more': False},
                         }
@@ -869,22 +895,61 @@ class TestExcelTelegramAndImport(ServerTestBase):
         self.assertEqual(self.get_json('/api/kepler/config')['tokenMask'], '…EST-99')
         self.assertTrue(self.get_json('/api/info')['kepler'])
 
-        # Загрузка справочника групп Kepler
+        # Загрузка справочника групп и миксеров Kepler
         grps = self.get_json('/api/kepler/groups')['groups']
         self.assertEqual([g['id'] for g in grps], ['2070', '2099', '2082'])
         self.assertEqual(grps[0]['bodies'], 102)
+        mxs = self.get_json('/api/kepler/mixers')['mixers']
+        self.assertEqual(len(mxs), 1)
+        self.assertEqual(mxs[0]['name'], 'Koblik 18')
+        self.assertEqual(mxs[0]['payload'], 6000.0)
 
-        # Двухстраничная загрузка суточных раздач + агрегация (без чужих дат и без сдвига Z)
+        # Двухстраничная загрузка суточных раздач + агрегация замесов и % загрузки миксеров
         unloads = self.get_json('/api/kepler/unloads?date=2026-11-29')
         self.assertEqual(unloads['date'], '2026-11-29')
         self.assertEqual(unloads['totalUnloads'], 4)
+        self.assertEqual(len(unloads['mixers']), 1)
+        batches_by_pid = {b['processId']: b for b in unloads['batches']}
+        self.assertEqual(batches_by_pid['p-shared']['batchKg'], 4800.0)
+        self.assertEqual(batches_by_pid['p-shared']['fillPct'], 80.0)
+        self.assertEqual(batches_by_pid['p-shared']['groupsCount'], 2)
         by_id = {it['groupId']: it for it in unloads['items']}
         self.assertEqual(by_id['2070']['fedKg'], 4035.0)
         self.assertEqual(by_id['2070']['unloadCount'], 2)
+        self.assertEqual(by_id['2070']['batchCount'], 2)
+        self.assertEqual(by_id['2070']['mixer'], 'Koblik 18')
+        self.assertEqual(by_id['2070']['mixerFillPct'], 52.5)
+        self.assertEqual(by_id['2070']['mixerFillMinPct'], 25.0)
+        self.assertEqual(by_id['2070']['mixerFillMaxPct'], 80.0)
+        self.assertEqual(by_id['2082']['mixerFillPct'], 80.0)
+        self.assertEqual(by_id['2082']['batchKg'], 4800.0)
         self.assertEqual(by_id['2070']['firstAt'], '08:15')
         self.assertEqual(by_id['2070']['lastAt'], '16:20')
         self.assertEqual(by_id['2082']['issuesCount'], 1)
         self.assertHttpError(422, self.get_json, '/api/kepler/unloads?date=29.11.2026')
+
+        # Валидация settings.mixerSpecs (maxKg) и intake.mixerFillPct при /api/push
+        ok_mx_push = self.post_json('/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {
+                'groups': ['гр 2 ВР'],
+                'mixers': ['Koblik 18'],
+                'mixerSpecs': {'Koblik 18': {'volumeM3': 18, 'maxKg': 6000}},
+                'keplerGroups': {'2070': {'name': 'гр 2 ВР', 'localGroup': 'гр 2 ВР', 'enabled': True}},
+            }},
+            {'id': 'int-mx-1', 'kind': 'intake', 'data': {
+                'date': '2026-11-29', 'group': 'гр 2 ВР', 'heads': 102, 'fed': 4035, 'dm': 48,
+                'mixer': 'Koblik 18', 'batchKg': 4800, 'mixerFillPct': 80, 'batchCount': 1,
+            }},
+        ]})
+        self.assertEqual(len(ok_mx_push['saved']), 2)
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {'mixerSpecs': {'Koblik 18': {'maxKg': -10}}}},
+        ]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+            {'id': 'int-bad-mx', 'kind': 'intake', 'data': {
+                'date': '2026-11-29', 'group': 'гр 2 ВР', 'heads': 102, 'fed': 4035, 'dm': 48, 'mixerFillPct': 500,
+            }},
+        ]})
 
         # Валидация settings.keplerGroups при /api/push
         ok_push = self.post_json('/api/push', {'records': [

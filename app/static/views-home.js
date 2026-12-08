@@ -5,6 +5,8 @@
   var $ = U.$, $$ = U.$$, esc = U.esc, show = U.show, todayIso = U.todayIso, shortDate = U.shortDate;
   var nbsp = U.nbsp, cls = U.cls, tag = U.tag, cvClass = U.cvClass;
 
+  var alertsExpanded = false;
+
   function viewWho() {
     var st = S.settings(), vEl = C.getView(), hasUsers = st.users.length > 0;
     vEl.innerHTML = '<div class="fade-in"><div class="hero"><h1>Здравствуйте!</h1><p>' +
@@ -125,21 +127,33 @@
 
     var alerts = [];
     var adjItems = dmItems.filter(function (x) { return x.needsAdj; });
-    if (adjItems.length) {
+    adjItems.forEach(function (x) {
+      var lc = x.last.calc, ld = x.last.data;
       alerts.push({
         cls: 'bad',
-        href: '#/dm/' + encodeURIComponent(adjItems[0].name),
-        text: 'Пора обновить СВ в Kepler: ' + adjItems.map(function (x) { return x.name + ' (' + T.signed(x.last.calc.delta, 1) + '\u00A0п.п.)'; }).join(', '),
-        act: 'В СВ кормов →'
+        day: T.dayNum(ld.date),
+        href: '#/dm/' + encodeURIComponent(x.name),
+        text: x.name + ': обновить СВ в Kepler · ' + T.fix(lc.dm, 1) + ' vs ' + T.fix(lc.rationDm, 1) + '\u00A0% (' + T.signed(lc.delta, 1) + '\u00A0п.п.) · ' + agoLabel(ld.date),
+        act: 'В СВ →'
       });
-    }
+    });
     allGroups.forEach(function (g) {
       var tm = tmrByGroup[g];
       if (tm) {
         var dTm = T.dayNum(today) - T.dayNum(tm.rec.data.date);
         if (dTm <= 14 && (tm.calc.unif === 'Неоднородно' || (tm.calc.sort && /^Сортировка/.test(tm.calc.sort)))) {
-          var why = tm.calc.unif === 'Неоднородно' ? 'смешивание неоднородно' : 'сортировка корма';
-          alerts.push({ cls: 'bad', href: '#/group/' + encodeURIComponent(g), text: g + ': ' + why + ' (' + agoLabel(tm.rec.data.date) + ')', act: 'Группа →' });
+          var isUnifBad = tm.calc.unif === 'Неоднородно';
+          var tDet = [];
+          if (isUnifBad && T.isNum(tm.calc.worst)) tDet.push('CV\u00A0' + T.fix(tm.calc.worst, 1) + '\u00A0% (> ' + T.fmt(st.p.cvLimit, 0) + ')');
+          if (tm.rec.data.mixer) tDet.push(tm.rec.data.mixer + (tm.calc.mixerFill ? ' (' + T.fmt(tm.calc.mixerFill.fillPct, 0) + '\u00A0%)' : ''));
+          if (tm.calc.sort && /^Сортировка/.test(tm.calc.sort)) tDet.push(tm.calc.sort.replace(/^Сортировка:\s*/, ''));
+          alerts.push({
+            cls: 'bad',
+            day: T.dayNum(tm.rec.data.date),
+            href: '#/group/' + encodeURIComponent(g),
+            text: g + ': ' + (isUnifBad ? 'смешивание неоднородно' : 'сортировка корма') + (tDet.length ? ' · ' + tDet.join(' · ') : '') + ' · ' + agoLabel(tm.rec.data.date),
+            act: 'Группа →'
+          });
         }
       }
       var wk = walkByGroup[g];
@@ -147,13 +161,18 @@
         var dWk = T.dayNum(today) - T.dayNum(wk.rec.data.date);
         if (dWk <= 7 && (wk.calc.level === 'bad' || wk.calc.varied)) {
           var wParts = [];
-          if (wk.calc.hasRum && wk.calc.rumVerdict !== 'В норме') wParts.push('жвачка ' + T.fmt(wk.calc.rumPct, 0) + '\u00A0%');
-          if (wk.calc.hasScore && (wk.calc.varied || wk.calc.scoreVerdict !== 'В норме')) wParts.push('навоз ' + T.fmt(wk.calc.scoreAvg, 1) + '\u00A0б.' + (wk.calc.varied ? ' (разброс)' : ''));
+          if (wk.calc.hasRum && wk.calc.rumVerdict !== 'В норме') wParts.push('жвачка ' + T.fmt(wk.calc.rumPct, 0) + '\u00A0% (≥\u00A0' + T.fmt(wk.calc.rumTarget, 0) + ')');
+          if (wk.calc.bolusFl === -2) wParts.push('жеваний ' + T.fmt(wk.calc.chewsPerBolus, 0) + ' (<\u00A0' + T.fmt(wk.calc.bolusWarn, 0) + ')');
+          if (wk.calc.hasScore && (wk.calc.varied || wk.calc.scoreVerdict !== 'В норме')) {
+            wParts.push('навоз ' + T.fmt(wk.calc.scoreAvg, 1) + '\u00A0б. (' + T.fmt(wk.calc.scoreNorm[0], 1) + '–' + T.fmt(wk.calc.scoreNorm[1], 1) +
+              (wk.calc.varied ? '; разброс' : (T.isNum(wk.calc.loosePct) && wk.calc.loosePct >= 20 ? '; 1–2\u00A0б. ' + T.fmt(wk.calc.loosePct, 0) + '\u00A0%' : '')) + ')');
+          }
           if (wParts.length) {
             alerts.push({
               cls: wk.calc.level === 'bad' ? 'bad' : 'warn',
+              day: T.dayNum(wk.rec.data.date),
               href: '#/group/' + encodeURIComponent(g),
-              text: g + ': обход — ' + wParts.join(', ') + ' (' + agoLabel(wk.rec.data.date) + ')',
+              text: g + ': обход — ' + wParts.join(', ') + ' · ' + agoLabel(wk.rec.data.date),
               act: 'Группа →'
             });
           }
@@ -163,42 +182,104 @@
       if (mn) {
         var dMn = T.dayNum(today) - T.dayNum(mn.rec.data.date);
         if (dMn <= 14 && (cls(mn.calc.verdict) === 'bad' || mn.calc.starchHigh)) {
+          var mnParts = [], mnN = mn.calc.norms || [st.m.topMax, st.m.midMax, st.m.botMin];
+          if (mn.calc.fl[0]) mnParts.push('верх ' + T.fmt(mn.calc.p[0], 1) + '\u00A0% (>\u00A0' + T.fmt(mnN[0], 0) + ')');
+          if (mn.calc.fl[1]) mnParts.push('сред ' + T.fmt(mn.calc.p[1], 1) + '\u00A0% (>\u00A0' + T.fmt(mnN[1], 0) + ')');
+          if (mn.calc.fl[2]) mnParts.push('низ ' + T.fmt(mn.calc.p[2], 1) + '\u00A0% (<\u00A0' + T.fmt(mnN[2], 0) + ')');
+          if (mn.calc.starchHigh) mnParts.push('крахмал ' + T.fmt(mn.rec.data.starch, 1) + '\u00A0% (>\u00A0' + T.fmt(st.m.starchMax, 0) + ')');
+          if (mn.calc.marks && mn.calc.marks.length) mnParts.push(mn.calc.marks.slice(0, 2).join(', '));
           alerts.push({
             cls: 'bad',
+            day: T.dayNum(mn.rec.data.date),
             href: '#/group/' + encodeURIComponent(g),
-            text: g + ': навоз — ' + (mn.calc.starchHigh ? 'крахмал выше нормы' : mn.calc.verdict.toLowerCase()) + ' (' + agoLabel(mn.rec.data.date) + ')',
+            text: g + ': навоз — ' + (mnParts.length ? mnParts.join(', ') : mn.calc.verdict.toLowerCase()) + ' · ' + agoLabel(mn.rec.data.date),
             act: 'Группа →'
           });
         }
       }
       var ic = intakeMap[g];
       var icDev = ic ? (T.isNum(ic.effDev) ? ic.effDev : ic.dev) : null;
+      var icBase = ic ? (ic.prevCnt >= 2 ? ic.prevAvg7 : ic.avg7) : null;
       if (ic && T.isNum(icDev) && icDev < -5 && T.dayNum(today) - T.dayNum(ic.row.date) <= 7) {
+        var icDet = T.signed(icDev, 1) + '\u00A0%';
+        if (T.isNum(ic.dmi) && T.isNum(icBase)) icDet += ' (' + T.fix(ic.dmi, 1) + ' vs ' + T.fix(icBase, 1) + '\u00A0кг СВ)';
+        if (T.isNum(ic.refpct)) icDet += ' · ост. ' + T.fix(ic.refpct, 1) + '\u00A0%';
         alerts.push({
           cls: 'warn',
+          day: T.dayNum(ic.row.date),
           href: '#/group/' + encodeURIComponent(g),
-          text: g + ': потребление СВ ниже среднего (' + T.signed(icDev, 1) + '\u00A0%, ' + agoLabel(ic.row.date) + ')',
+          text: g + ': потребление ' + icDet + ' · ' + agoLabel(ic.row.date),
           act: 'Группа →'
         });
       }
     });
+    var badMixers = {};
+    intakeAll.forEach(function (c) {
+      var mf = c.mixerFill;
+      if (!mf || mf.level !== 'bad' || !c.row.date) return;
+      var age = T.dayNum(today) - T.dayNum(c.row.date);
+      if (!T.isNum(age) || age < 0 || age > 3) return;
+      var mx = mf.mixer || 'Миксер';
+      var key = c.row.date + '|' + mx;
+      if (!badMixers[key]) {
+        badMixers[key] = { date: c.row.date, mixer: mx, pct: mf.pct, batchKg: mf.batchKg, label: mf.label, groups: [] };
+      }
+      if (c.row.group && badMixers[key].groups.indexOf(c.row.group) < 0) badMixers[key].groups.push(c.row.group);
+    });
+    Object.keys(badMixers).forEach(function (k) {
+      var bm = badMixers[k];
+      var grpTxt = bm.groups.slice(0, 2).join(', ') + (bm.groups.length > 2 ? ' +' + (bm.groups.length - 2) : '');
+      alerts.push({
+        cls: 'bad',
+        day: T.dayNum(bm.date),
+        href: '#/intake',
+        text: bm.mixer + ': ' + bm.label.toLowerCase() + ' ' + T.fmt(bm.pct, 0) + '\u00A0%' +
+          (bm.batchKg ? ' (' + T.fmt(bm.batchKg, 0) + '\u00A0кг' + (grpTxt ? ', ' + grpTxt : '') + ')' : '') + ' · ' + agoLabel(bm.date),
+        act: 'В ведомость →'
+      });
+    });
     var staleItems = dmItems.filter(function (x) { return !x.needsAdj && x.stale; });
     if (staleItems.length) {
+      var stPreview = staleItems.slice(0, 4).map(function (x) {
+        return x.name + (x.daysAgo !== null ? ' (' + x.daysAgo + '\u00A0дн.)' : ' (нет зам.)');
+      }).join(', ') + (staleItems.length > 4 ? ' и ещё ' + (staleItems.length - 4) : '');
       alerts.push({
         cls: 'warn',
+        day: -1,
         href: '#/dm/' + encodeURIComponent(staleItems[0].name),
-        text: 'Пора обновить замер СВ (> ' + st.dm.remindDays + '\u00A0дн.): ' + staleItems.map(function (x) { return x.name; }).join(', '),
+        text: 'Замер СВ (> ' + st.dm.remindDays + '\u00A0дн.): ' + stPreview,
         act: 'Замерить →'
       });
     }
     if (intakeRecs.length && !hasIntakeToday) {
-      alerts.push({ cls: 'warn', href: '#/intake', text: 'Потребление корма за сегодня ещё не внесено', act: 'Внести →' });
+      var lastIDate = intakeRecs[0] && intakeRecs[0].data ? intakeRecs[0].data.date : '';
+      alerts.push({
+        cls: 'warn',
+        day: -2,
+        href: '#/intake',
+        text: 'Потребление корма за сегодня не внесено' + (lastIDate ? ' (посл. ' + agoLabel(lastIDate) + ')' : ''),
+        act: 'Внести →'
+      });
     }
     if (alerts.length) {
-      html += '<div class="card"><h2>Требует внимания <small>' + alerts.length + '</small></h2><div class="alert-list">' +
-        alerts.slice(0, 6).map(function (a) {
-          return '<a class="alert-row ' + a.cls + '" href="' + a.href + '"><span>' + esc(a.text) + '</span><span>' + esc(a.act) + '</span></a>';
-        }).join('') + '</div></div>';
+      alerts.sort(function (a, b) {
+        var wa = a.cls === 'bad' ? 0 : 1, wb = b.cls === 'bad' ? 0 : 1;
+        if (wa !== wb) return wa - wb;
+        return (b.day || 0) - (a.day || 0);
+      });
+      var badCnt = alerts.filter(function (a) { return a.cls === 'bad'; }).length;
+      var warnCnt = alerts.length - badCnt;
+      var countParts = [];
+      if (badCnt) countParts.push(badCnt + '\u00A0крит.');
+      if (warnCnt) countParts.push(warnCnt + '\u00A0пров.');
+      var visibleAlerts = alertsExpanded ? alerts : alerts.slice(0, 6);
+      html += '<div class="card"><h2>Требует внимания <small>' + alerts.length + (countParts.length ? ' (' + countParts.join(' · ') + ')' : '') + '</small></h2><div class="alert-list">' +
+        visibleAlerts.map(function (a) {
+          return '<a class="alert-row ' + a.cls + '" href="' + a.href + '"><span class="alert-txt">' + esc(a.text) + '</span><span>' + esc(a.act) + '</span></a>';
+        }).join('') + '</div>' +
+        (alerts.length > 6 ? '<button class="btn btn-sm btn-block alert-toggle" type="button" id="alerts-toggle">' +
+          (alertsExpanded ? 'Свернуть до 6' : 'Показать все (ещё ' + (alerts.length - 6) + ')') + '</button>' : '') +
+        '</div>';
     }
 
     if (allGroups.length) {
@@ -210,7 +291,7 @@
         var tmrDm = S.latestTmrDm ? S.latestTmrDm(g, today) : null;
 
         var intakeMain = ic && T.isNum(ic.dmi) ? T.fix(ic.dmi, 1) + '\u00A0кг СВ' : (ic && T.isNum(ic.feddm) ? 'роздано ' + T.fix(ic.feddm, 1) + '\u00A0кг' : '—');
-        var intakeSub = ic ? ((T.isNum(ic.refpct) ? 'ост. ' + T.fix(ic.refpct, 1) + '\u00A0% · ' : '') + agoLabel(ic.row.date)) : 'не вносили';
+        var intakeSub = ic ? ((T.isNum(ic.refpct) ? 'ост. ' + T.fix(ic.refpct, 1) + '\u00A0% · ' : '') + (ic.mixerFill ? 'микс. ' + T.fmt(ic.mixerFill.pct, 0) + '\u00A0% · ' : '') + agoLabel(ic.row.date)) : 'не вносили';
 
         var dmMain = tmrDm ? T.fix(tmrDm.dm, 1) + '\u00A0%' : '—';
         var dmSub = tmrDm ? (tmrDm.source === 'СВ кормов' ? 'СВ кормов · ' : 'из просева · ') + agoLabel(tmrDm.date) : 'не мерили';
@@ -347,6 +428,9 @@
         '<div class="actions" style="margin-top:12px"><a class="btn btn-ghost" href="#/history">Весь журнал</a><a class="btn btn-ghost" href="#/summary">Сводка за период</a></div>';
     }
     vEl.innerHTML = html + '</div>';
+    if ($('#alerts-toggle')) {
+      $('#alerts-toggle').onclick = function () { alertsExpanded = !alertsExpanded; viewHome(); };
+    }
   }
 
   function viewAdd() {

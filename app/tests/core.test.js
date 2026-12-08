@@ -278,9 +278,14 @@ test('СВ кормов: нормы Penn State Extension (табл. 4 + TMR)', (
   assert.deepStrictEqual([T.dmNormFor('Кукурузный силос', 'bag').lo, T.dmNormFor('Кукурузный силос', 'bag').hi], [30, 40]);
   assert.deepStrictEqual([T.dmNormFor('Сенаж (люцерна / бобовые)', 'bunker').lo, T.dmNormFor('Сенаж (люцерна / бобовые)', 'bunker').hi], [30, 35]);
   assert.deepStrictEqual([T.dmNormFor('Сенаж (люцерна / бобовые)', 'bag').lo, T.dmNormFor('Сенаж (люцерна / бобовые)', 'bag').hi], [30, 40]);
-  assert.deepStrictEqual([T.dmNormFor('Сенаж (люцерна / бобовые)', 'balage').lo, T.dmNormFor('Сенаж (люцерна / бобовые)', 'balage').hi], [40, 50]);
+  assert.deepStrictEqual([T.dmNormFor('Сенаж (люцерна / бобовые)', 'balage').lo, T.dmNormFor('Сенаж (люцерна / бобовые)', 'balage').hi], [40, 55]);
   assert.deepStrictEqual([T.dmNormFor('Зерносенаж (однолетние)', 'bunker').lo, T.dmNormFor('Зерносенаж (однолетние)', 'bunker').hi], [30, 40]);
+  assert.deepStrictEqual([T.dmNormFor('Зерносенаж (однолетние)', 'balage').lo, T.dmNormFor('Зерносенаж (однолетние)', 'balage').hi], [40, 55]);
+  assert.deepStrictEqual([T.dmNormFor('Дроблёная солома', '').lo, T.dmNormFor('Дроблёная солома', '').hi], [84, 92]);
   assert.deepStrictEqual([T.dmNormFor('Готовый TMR', 'bunker').lo, T.dmNormFor('Готовый TMR', 'bunker').hi], [45, 55]);
+  const stTmrH = T.defaults();
+  assert.deepStrictEqual([T.dmNormFor('Готовый TMR', '', null, 'Телята 3–6 мес.', stTmrH).lo, T.dmNormFor('Готовый TMR', '', null, 'Телята 3–6 мес.', stTmrH).hi], [50, 85]);
+  assert.deepStrictEqual([T.dmNormFor('Готовый TMR', '', null, 'Молодняк 6–9 мес.', stTmrH).lo, T.dmNormFor('Готовый TMR', '', null, 'Молодняк 6–9 мес.', stTmrH).hi], [45, 65]);
   // Свои границы перекрывают Penn State
   const custom = T.dmNormFor('Кукурузный силос', 'bunker', { minDm: 32, maxDm: 38 });
   assert.strictEqual(custom.lo, 32);
@@ -316,7 +321,7 @@ test('СВ кормов: сушка (с тарой и без), повторно�
   assert.strictEqual(c2.repWarn, true);
   assert.strictEqual(c2.opStatus, 'В допуске');
   assert.strictEqual(c2.normStatus, 'Выше нормы (сухой)');
-  assert.match(c2.riskHint, /Penn State/);
+  assert.match(c2.riskHint, /35 %/);
 
   // Готовый % (БИК / лаб) для TMR ниже 45 %
   const c3 = T.dmCalc({
@@ -406,9 +411,9 @@ test('Рекомендуемые навески пробы, связка кул�
   assert.strictEqual(T.kindForCrop('Другой корм'), null);
   assert.deepStrictEqual(T.cropsForKind('Кукурузный силос'), ['Кукурузный силос']);
 
-  // СВ дроблёной соломы 84–90 % и отсутствие ложного stale без замеров
+  // СВ дроблёной соломы 84–92 % и отсутствие ложного stale без замеров
   assert.ok(T.DM_CROPS.includes('Дроблёная солома'));
-  const strawDm = T.dmCalc({ date: '2026-11-28', feed: 'Солома 1', crop: 'Дроблёная солома', storage: '', method: 'direct', dm: 87.5 }, st);
+  const strawDm = T.dmCalc({ date: '2026-11-28', feed: 'Солома 1', crop: 'Дроблёная солома', storage: '', method: 'direct', dm: 91.0 }, st);
   assert.strictEqual(strawDm.valid, true);
   assert.strictEqual(strawDm.normStatus, 'В норме');
   const strawWet = T.dmCalc({ date: '2026-11-28', feed: 'Солома 1', crop: 'Дроблёная солома', storage: '', method: 'direct', dm: 79.0 }, st);
@@ -429,7 +434,7 @@ test('Обход группы: расчёт жвачки, балла навоз�
   // Автоопределение стадии
   assert.strictEqual(T.walkDefaultStage('Дойная 1'), 'lact');
   assert.strictEqual(T.walkDefaultStage('Сухостой 2'), 'dry2');
-  assert.strictEqual(T.walkDefaultStage('Нетели перед отёлом'), 'dry1');
+  assert.strictEqual(T.walkDefaultStage('Нетели перед отёлом'), 'dry2');
 
   // Только жвачка: 21/30 = 70 %, 62 жевания -> В норме
   const rumOnly = T.walkCalc({ date: '2026-11-30', group: 'Д1', chewing: 21, resting: 9, chewsPerBolus: 62 }, st);
@@ -756,7 +761,9 @@ test('v2.0: 4 возраста молодняка (нормы сит, остат
   assert.strictEqual(T.groupTypeFor('Молодняк 6-9', null), 'heif_6_9');
   assert.strictEqual(T.groupTypeFor('Тёлки 9–12 мес.', null), 'heif_9_12');
   assert.strictEqual(T.groupTypeFor('Старшие тёлки > 12', null), 'heif_12');
-  assert.strictEqual(T.groupTypeFor('Нетели перед отёлом', null), 'dry1');
+  assert.strictEqual(T.groupTypeFor('Нетели', null), 'heif_12');
+  assert.strictEqual(T.groupTypeFor('Нетели перед отёлом', null), 'dry2');
+  assert.strictEqual(T.groupTypeFor('Секция 14-1', null), 'lact');
 
   st.groupTypes = { 'Гр Т1': 'heif_3_6', 'Гр Т2': 'heif_6_9', 'Гр Т3': 'heif_9_12', 'Гр Т4': 'heif_12' };
 
@@ -838,7 +845,9 @@ test('v2.1: распознавание возрастов групп Kepler, ф�
   assert.strictEqual(T.groupTypeFor('гр 22 телки (10-11)', null), 'heif_9_12');
   assert.strictEqual(T.groupTypeFor('Гр 27 телки (9-12)', null), 'heif_9_12');
   assert.strictEqual(T.groupTypeFor('Гр 30 Нетели (18-21)', null), 'heif_12');
-  assert.strictEqual(T.groupTypeFor('Нетели перед отёлом', null), 'dry1');
+  assert.strictEqual(T.groupTypeFor('Нетели перед отёлом', null), 'dry2');
+  assert.strictEqual(T.groupTypeFor('Нетели', null), 'heif_12');
+  assert.strictEqual(T.groupTypeFor('Секция 14-1', null), 'lact');
 
   assert.strictEqual(T.isKeplerWarehouseName('ВР Склад'), true);
   assert.strictEqual(T.isKeplerWarehouseName('Сух 1 Склад'), true);
@@ -861,4 +870,140 @@ test('v2.1.1: сводка dmSummaryText без пересчёта килогр�
   assert.ok(!/к массе/.test(txt), 'не должно выводить пересчёт процентов массы');
   assert.ok(!/→/.test(txt), 'не должно выводить пересчёт килограммов навески');
   assert.match(txt, /Kepler/);
+});
+
+test('v2.1.3: аудит норм для всех 8 типов групп (просевы, СВ, навоз, обход)', () => {
+  const st = T.defaults();
+  st.groupTypes = {
+    'Новотел 1': 'fresh',
+    'Дойная 1': 'lact',
+    'Сух 1': 'dry1',
+    'Сух 2': 'dry2',
+    'Телята 3-6': 'heif_3_6',
+    'Мол 6-9': 'heif_6_9',
+    'Мол 9-12': 'heif_9_12',
+    'Нетели >12': 'heif_12'
+  };
+
+  // 1. Сух 1 и Сух 2: профильные нормы сит TMR, > 4 мм и peNDF
+  const dry1Session = T.sessionCalc({
+    date: '2026-12-07', group: 'Сух 1', kind: 'TMR', ndf: 42,
+    samples: [{ type: 'fresh', point: 1, w: [60, 225, 90, 125] }] // 12 / 45 / 18 / 25 % -> >4мм=75 %, peNDF=31.5 %
+  }, st);
+  assert.strictEqual(dry1Session.fl[0], 0);
+  assert.strictEqual(dry1Session.struct, 'В норме');
+  assert.deepStrictEqual(dry1Session.pefRange, [65, 85]);
+  assert.deepStrictEqual(dry1Session.peNdfRange, [25, 35]);
+
+  const dry2Ok = T.sessionCalc({
+    date: '2026-12-07', group: 'Сух 2', kind: 'TMR', ndf: 38,
+    samples: [{ type: 'fresh', point: 1, w: [40, 225, 110, 125] }] // 8 / 45 / 22 / 25 % -> в норме для Сух 2
+  }, st);
+  assert.strictEqual(dry2Ok.struct, 'В норме');
+  const dry2Coarse = T.sessionCalc({
+    date: '2026-12-07', group: 'Сух 2', kind: 'TMR',
+    samples: [{ type: 'fresh', point: 1, w: [65, 210, 100, 125] }] // 13 % на 19 мм > 10 % для Сух 2
+  }, st);
+  assert.strictEqual(dry2Coarse.fl[0], 1);
+  assert.strictEqual(dry2Coarse.struct, '19 мм ↑');
+
+  // 2. Телята 3-6: 0 % на 19 мм — норма, 30 % на 4 мм не вызывает ложное замечание о зерне, СВ 70 % — норма
+  const calfTmr = T.sessionCalc({
+    date: '2026-12-07', group: 'Телята 3-6', kind: 'TMR', dm: 70, ndf: 30,
+    samples: [{ type: 'fresh', point: 1, w: [0, 150, 150, 200] }] // 0 / 30 / 30 / 40 %
+  }, st);
+  assert.strictEqual(calfTmr.struct, 'В норме');
+  assert.ok(!calfTmr.notes.some(n => /4 мм/.test(n)), 'не должно быть ложного предупреждения про зерно на 4 мм при норме 20–35 %');
+
+  const insCalf = T.groupInsights('Телята 3-6', {
+    sessions: [], intakes: [], walks: [], manures: [],
+    dms: [{ date: '2026-12-07', feed: 'TMR · Телята 3-6', crop: 'Готовый TMR', group: 'Телята 3-6', method: 'direct', dm: 70 }]
+  }, st);
+  assert.ok(!insCalf.items.some(it => /Сухой TMR/.test(it.title)), 'СВ 70 % у телят 3-6 мес. в пределах нормы 50–85 %');
+
+  // 3. Силос/сенаж с СВ 33 % не должны получать предупреждение TMR про < 45 %
+  const silageSession = T.sessionCalc({
+    date: '2026-12-07', group: 'Траншея 1', kind: 'Кукурузный силос', dm: 33,
+    samples: [{ type: 'fresh', point: 1, w: [25, 260, 125, 40] }]
+  }, st);
+  assert.ok(!silageSession.notes.some(n => /СВ ниже 45/.test(n)), 'предупреждение о СВ < 45 % относится только к TMR');
+
+  // 4. Промывка навоза: дифференцированные нормы по типу группы
+  const manFresh = T.manureCalc({ date: '2026-12-07', group: 'Новотел 1', w: [32, 36, 132] }, st); // 16 / 18 / 66 %
+  assert.strictEqual(manFresh.stage, 'fresh');
+  assert.deepStrictEqual(manFresh.norms, [20, 20, 50]);
+  assert.strictEqual(manFresh.verdict, 'В норме');
+
+  const manLact = T.manureCalc({ date: '2026-12-07', group: 'Дойная 1', w: [32, 36, 132] }, st); // 16 / 18 / 66 %
+  assert.strictEqual(manLact.verdict, 'верхнее ↑');
+
+  const manDry1 = T.manureCalc({ date: '2026-12-07', group: 'Сух 1', w: [28, 46, 126] }, st); // 14 / 23 / 63 %
+  assert.deepStrictEqual(manDry1.norms, [15, 25, 50]);
+  assert.strictEqual(manDry1.verdict, 'В норме');
+
+  // 5. Обход группы: новотел (жвачка >= 55 %, навоз 2.2-3.0, 1-2 б. <= 35 %, 1 б. >= 10 % -> bad) и 3-6 мес. (болюс 45-65)
+  const wkFreshOk = T.walkCalc({
+    date: '2026-12-07', group: 'Новотел 1', chewing: 17, resting: 13, // 56.7 % >= 55 %
+    scores: [0, 6, 14, 0, 0] // avg 2.7, 1-2б = 30 % <= 35 %, 1б = 0 %
+  }, st);
+  assert.strictEqual(wkFreshOk.rumVerdict, 'В норме');
+  assert.strictEqual(wkFreshOk.scoreVerdict, 'В норме');
+  assert.strictEqual(wkFreshOk.level, 'good');
+
+  const wkFreshBad = T.walkCalc({
+    date: '2026-12-07', group: 'Новотел 1', scores: [3, 4, 13, 0, 0] // 1б = 15 % >= 10 %
+  }, st);
+  assert.strictEqual(wkFreshBad.scoreVerdict, 'Жидкий навоз');
+
+  const wkCalfBolus = T.walkCalc({
+    date: '2026-12-07', group: 'Телята 3-6', chewing: 16, resting: 14, chewsPerBolus: 48
+  }, st);
+  assert.strictEqual(wkCalfBolus.bolusFl, 0);
+  assert.deepStrictEqual(wkCalfBolus.bolusRange, [45, 65]);
+
+  // 6. dmCalc: riskHint отражает пользовательские границы, а не захардкоженные числа
+  const customDm = T.dmCalc({
+    date: '2026-12-07', feed: 'TMR · Сух 1', crop: 'Готовый TMR', group: 'Сух 1', method: 'direct', dm: 47
+  }, st, { name: 'TMR · Сух 1', crop: 'Готовый TMR', group: 'Сух 1', minDm: 50, maxDm: 56 });
+  assert.strictEqual(customDm.normStatus, 'Ниже нормы (влажный)');
+  assert.match(customDm.riskHint, /50 %/);
+});
+
+test('v2.2.0: нормы % загрузки вертикальных миксеров и общий замес в потреблении', () => {
+  const st = T.defaults();
+  assert.ok(T.VERTICAL_MIXER_FILL_SOURCE && T.VERTICAL_MIXER_FILL_SOURCE.length > 10);
+  st.mixers = ['Хозяин 18', 'Koblik 18'];
+  st.mixerSpecs = {
+    'Хозяин 18': { volumeM3: 18 },
+    'Koblik 18': { volumeM3: 18, maxKg: 6000 }
+  };
+
+  assert.strictEqual(T.mixerMaxKgFor('Хозяин 18', st), 6480); // 18 * 360
+  assert.strictEqual(T.mixerMaxKgFor('Koblik 18', st), 6000);
+
+  // Пороговая шкала вертикальных миксеров: <30 недогруз (bad), 30-40 малый замес (warn), 40-85 норма (good), 85-95 предел (warn), >95 перегруз (bad)
+  assert.deepStrictEqual(T.mixerFillStatus(25, st), { status: 'underload', label: 'Недогруз', level: 'bad' });
+  assert.deepStrictEqual(T.mixerFillStatus(35, st), { status: 'underload', label: 'Малый замес', level: 'warn' });
+  assert.deepStrictEqual(T.mixerFillStatus(78, st), { status: 'ok', label: 'В рабочей зоне', level: 'good' });
+  assert.deepStrictEqual(T.mixerFillStatus(90, st), { status: 'high', label: 'Близко к перегрузу', level: 'warn' });
+  assert.deepStrictEqual(T.mixerFillStatus(98, st), { status: 'overload', label: 'Перегруз бункера', level: 'bad' });
+
+  const fillKoblik = T.mixerFillCalc(5400, 18, 48, 6000, st); // 90 % -> Близко к перегрузу
+  assert.strictEqual(fillKoblik.maxKgSource, 'spec');
+  assert.strictEqual(Math.round(fillKoblik.fillPct), 90);
+  assert.strictEqual(fillKoblik.status, 'high');
+  assert.strictEqual(fillKoblik.level, 'warn');
+
+  // Замес на 2 группы (4800 кг на Koblik 18 = 80 %) даёт одинаковый % обеим группам
+  const i1 = T.intakeCalc({ date: '2026-12-08', group: 'Гр 1', heads: 60, fed: 2800, dm: 48, mixer: 'Koblik 18', batchKg: 4800 }, st);
+  const i2 = T.intakeCalc({ date: '2026-12-08', group: 'Гр 2', heads: 40, fed: 2000, dm: 48, ref: 40, mixer: 'Koblik 18', batchKg: 4800 }, st);
+  assert.ok(i1.mixerFill && i2.mixerFill);
+  assert.strictEqual(i1.mixerFill.pct, 80);
+  assert.strictEqual(i2.mixerFill.pct, 80);
+  assert.strictEqual(i1.mixerFill.level, 'good');
+
+  // Прямое значение mixerFillPct из Kepler (например перегруз 98 %)
+  const iOver = T.intakeCalc({ date: '2026-12-08', group: 'Гр 3', heads: 80, fed: 5880, dm: 48, ref: 100, mixer: 'Koblik 18', batchKg: 5880, mixerFillPct: 98 }, st);
+  assert.strictEqual(iOver.mixerFill.status, 'overload');
+  assert.strictEqual(iOver.mixerFill.level, 'bad');
 });

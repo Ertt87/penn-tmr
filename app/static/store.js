@@ -21,7 +21,7 @@
     }
   };
 
-  var NEED_SERVER = '2.1.2';
+  var NEED_SERVER = '2.2.0';
   var state = {
     recs: LS.get('tmr.recs', {}),
     outbox: LS.get('tmr.outbox', []),
@@ -300,9 +300,11 @@
       Object.keys(s.mixerSpecs).forEach(function (m) {
         var raw = s.mixerSpecs[m];
         var v = (raw && typeof raw === 'object') ? raw.volumeM3 : raw;
-        if (T.isNum(v) && v > 0 && v <= 200) {
-          out.mixerSpecs[String(m)] = { volumeM3: Math.round(v * 10) / 10 };
-        }
+        var mk = (raw && typeof raw === 'object') ? raw.maxKg : null;
+        var entry = {};
+        if (T.isNum(v) && v > 0 && v <= 200) entry.volumeM3 = Math.round(v * 10) / 10;
+        if (T.isNum(mk) && mk > 0 && mk <= 100000) entry.maxKg = Math.round(mk);
+        if (entry.volumeM3 || entry.maxKg) out.mixerSpecs[String(m)] = entry;
       });
     }
     out.keplerGroups = {};
@@ -582,9 +584,16 @@
       st.groupTypes[val] = (gt && T.GROUP_TYPE_LABEL[gt]) ? gt : T.groupTypeFor(val, st);
       changed = true;
     }
-    if (key === 'mixers' && T.isNum(extra) && extra > 0 && extra <= 200) {
-      st.mixerSpecs[val] = { volumeM3: Math.round(extra * 10) / 10 };
-      changed = true;
+    if (key === 'mixers' && extra) {
+      var vol = (typeof extra === 'object') ? extra.volumeM3 : extra;
+      var maxKg = (typeof extra === 'object') ? extra.maxKg : null;
+      var mEntry = {};
+      if (T.isNum(vol) && vol > 0 && vol <= 200) mEntry.volumeM3 = Math.round(vol * 10) / 10;
+      if (T.isNum(maxKg) && maxKg > 0 && maxKg <= 100000) mEntry.maxKg = Math.round(maxKg);
+      if (mEntry.volumeM3 || mEntry.maxKg) {
+        st.mixerSpecs[val] = mEntry;
+        changed = true;
+      }
     }
     if (changed) saveSettings(st);
   }
@@ -596,19 +605,54 @@
     st.groupTypes[String(group)] = norm;
     saveSettings(st);
   }
-  function setMixerVolume(mixer, vol) {
-    if (!mixer) return;
+  function setMixerSpec(mixer, patch) {
+    if (!mixer || !patch || typeof patch !== 'object') return;
     var st = settings(), key = String(mixer);
-    if (vol === null || vol === undefined || vol === '') {
-      if (st.mixerSpecs[key]) {
-        delete st.mixerSpecs[key];
-        saveSettings(st);
-      }
-      return;
+    var cur = st.mixerSpecs[key] ? Object.assign({}, st.mixerSpecs[key]) : {};
+    if (Object.prototype.hasOwnProperty.call(patch, 'volumeM3')) {
+      var vol = patch.volumeM3;
+      if (vol === null || vol === undefined || vol === '') delete cur.volumeM3;
+      else if (T.isNum(vol) && vol > 0 && vol <= 200) cur.volumeM3 = Math.round(vol * 10) / 10;
+      else return;
     }
-    if (!T.isNum(vol) || vol <= 0 || vol > 200) return;
-    st.mixerSpecs[key] = { volumeM3: Math.round(vol * 10) / 10 };
+    if (Object.prototype.hasOwnProperty.call(patch, 'maxKg')) {
+      var mk = patch.maxKg;
+      if (mk === null || mk === undefined || mk === '') delete cur.maxKg;
+      else if (T.isNum(mk) && mk > 0 && mk <= 100000) cur.maxKg = Math.round(mk);
+      else return;
+    }
+    if (cur.volumeM3 || cur.maxKg) st.mixerSpecs[key] = cur;
+    else delete st.mixerSpecs[key];
     saveSettings(st);
+  }
+  function setMixerVolume(mixer, vol) {
+    setMixerSpec(mixer, { volumeM3: vol });
+  }
+  function syncKeplerMixers(keplerMixers) {
+    if (!Array.isArray(keplerMixers) || !keplerMixers.length) return { added: 0, updated: 0 };
+    var st = settings(), added = 0, updated = 0, changed = false;
+    keplerMixers.forEach(function (km) {
+      if (!km || km.archived) return;
+      var name = String(km.name || '').trim();
+      if (!name) return;
+      if (st.mixers.indexOf(name) < 0) {
+        st.mixers.push(name);
+        added++;
+        changed = true;
+      }
+      var payload = km.payload;
+      if (T.isNum(payload) && payload > 0 && payload <= 100000) {
+        var cur = st.mixerSpecs[name] ? Object.assign({}, st.mixerSpecs[name]) : {};
+        if (!T.isNum(cur.maxKg) || cur.maxKg <= 0) {
+          cur.maxKg = Math.round(payload);
+          st.mixerSpecs[name] = cur;
+          updated++;
+          changed = true;
+        }
+      }
+    });
+    if (changed) saveSettings(st);
+    return { added: added, updated: updated };
   }
   function _cloneRec(r) {
     return {
@@ -693,7 +737,7 @@
     saveBatch(changed);
     return { ok: true, moved: Math.max(0, changed.length - 1) };
   }
-  function updateMixer(oldName, newName, volumeM3) {
+  function updateMixer(oldName, newName, volumeM3, maxKg) {
     var oldN = String(oldName || '').trim(), newN = String(newName || '').trim();
     if (!oldN || !newN) return { ok: false, error: 'Введите название миксера' };
     var st = settings(), idx = st.mixers.indexOf(oldN);
@@ -702,18 +746,29 @@
     if (volumeM3 !== null && volumeM3 !== undefined && (!T.isNum(volumeM3) || volumeM3 <= 0 || volumeM3 > 200)) {
       return { ok: false, error: 'Объём миксера должен быть от 0,1 до 200 м³' };
     }
+    if (maxKg !== null && maxKg !== undefined && (!T.isNum(maxKg) || maxKg <= 0 || maxKg > 100000)) {
+      return { ok: false, error: 'Макс. загрузка должна быть от 1 до 100 000 кг' };
+    }
+    var prevSpec = st.mixerSpecs[oldN] ? Object.assign({}, st.mixerSpecs[oldN]) : {};
     st.mixers[idx] = newN;
     if (oldN !== newN && st.mixerSpecs[oldN]) delete st.mixerSpecs[oldN];
-    if (T.isNum(volumeM3) && volumeM3 > 0) st.mixerSpecs[newN] = { volumeM3: Math.round(volumeM3 * 10) / 10 };
+    var nextSpec = {};
+    var nextVol = volumeM3 === undefined ? prevSpec.volumeM3 : volumeM3;
+    var nextMax = maxKg === undefined ? prevSpec.maxKg : maxKg;
+    if (T.isNum(nextVol) && nextVol > 0) nextSpec.volumeM3 = Math.round(nextVol * 10) / 10;
+    if (T.isNum(nextMax) && nextMax > 0) nextSpec.maxKg = Math.round(nextMax);
+    if (nextSpec.volumeM3 || nextSpec.maxKg) st.mixerSpecs[newN] = nextSpec;
     else delete st.mixerSpecs[newN];
     var changed = [];
     if (newN !== oldN) {
-      list('session').forEach(function (r) {
-        if ((r.data || {}).mixer === oldN) {
-          var c = _cloneRec(r);
-          c.data.mixer = newN;
-          changed.push(c);
-        }
+      ['session', 'intake'].forEach(function (k) {
+        list(k).forEach(function (r) {
+          if ((r.data || {}).mixer === oldN) {
+            var c = _cloneRec(r);
+            c.data.mixer = newN;
+            changed.push(c);
+          }
+        });
       });
     }
     changed.unshift({ id: 'settings', kind: 'settings', data: st, updatedAt: new Date().toISOString(), author: state.user || '' });
@@ -872,7 +927,9 @@
     intakeFor: intakeFor,
     ensureInList: ensureInList,
     setGroupType: setGroupType,
+    setMixerSpec: setMixerSpec,
     setMixerVolume: setMixerVolume,
+    syncKeplerMixers: syncKeplerMixers,
     renameGroup: renameGroup,
     updateMixer: updateMixer,
     updateFeedAt: updateFeedAt,

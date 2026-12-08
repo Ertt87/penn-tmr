@@ -47,29 +47,37 @@
     };
     var mixersCardHtml = function () {
       var specs = st.mixerSpecs || {};
-      return '<div class="card"><h2>Миксеры <small>' + st.mixers.length + '</small></h2>' +
+      return '<div class="card"><h2>Миксеры <small>' + st.mixers.length + ' · вертикальные</small></h2>' +
         (st.mixers.length ? '<div class="group-cfg-grid">' + st.mixers.map(function (m, i) {
           var sp = specs[m];
           var vol = sp ? (typeof sp === 'number' ? sp : sp.volumeM3) : null;
+          var maxKg = (sp && typeof sp === 'object') ? sp.maxKg : null;
           if (mixerEditIdx === i) {
             return '<div class="group-cfg-row is-editing"><div class="cfg-edit-row">' +
               '<input type="text" id="me-name" value="' + esc(m) + '" placeholder="Название миксера" aria-label="Название миксера">' +
               '<input type="text" inputmode="decimal" id="me-vol" class="mixer-vol-inp" value="' + show(vol) + '" placeholder="м³" aria-label="Объём в м³">' +
+              '<input type="text" inputmode="numeric" id="me-max" class="mixer-vol-inp" value="' + show(maxKg) + '" placeholder="макс. кг" aria-label="Макс. загрузка в кг">' +
               '<div class="actions"><button class="btn btn-sm btn-primary" type="button" id="me-save">Сохранить</button><button class="btn btn-sm" type="button" id="me-cancel">Отмена</button></div>' +
               '</div></div>';
           }
           return '<div class="group-cfg-row"><span class="group-cfg-name">' + esc(m) + '</span>' +
             '<div class="group-cfg-acts"><label class="mixer-vol-wrap"><input type="text" inputmode="decimal" class="mixer-vol-inp" data-mvol="' + esc(m) + '" value="' + show(vol) + '" placeholder="объём" aria-label="Объём ' + esc(m) + ' в м³"><span class="muted small">м³</span></label>' +
+            '<label class="mixer-vol-wrap"><input type="text" inputmode="numeric" class="mixer-vol-inp" data-mmax="' + esc(m) + '" value="' + show(maxKg) + '" placeholder="макс. кг" aria-label="Макс. загрузка ' + esc(m) + ' в кг"><span class="muted small">кг</span></label>' +
             '<button class="btn btn-sm" type="button" data-editmix="' + i + '">Изм.</button>' +
             '<button class="btn btn-sm btn-danger" type="button" data-rm="mixers:' + i + '" aria-label="Убрать ' + esc(m) + '">×</button></div></div>';
-        }).join('') + '</div>' : '<p class="muted small" style="margin:0 0 10px">Добавьте смесители и их объём в м³ — приложение рассчитает плотность загрузки (кг/м³) и подскажет перегруз.</p>') +
+        }).join('') + '</div>' : '<p class="muted small" style="margin:0 0 10px">Добавьте вертикальные смесители, их объём (м³) и макс. загрузку (кг) — приложение рассчитает % загрузки бункера (макс. масса подтягивается и из Kepler).</p>') +
         '<div class="add-row" style="flex-wrap:wrap"><input type="text" id="m-add-inp" placeholder="Новый миксер…">' +
         '<input type="text" inputmode="decimal" id="m-add-vol" class="mixer-vol-inp" placeholder="Объём, м³" aria-label="Объём нового миксера в м³">' +
-        '<button class="btn" type="button" id="m-add-btn">Добавить</button></div></div>';
+        '<input type="text" inputmode="numeric" id="m-add-max" class="mixer-vol-inp" placeholder="Макс. кг" aria-label="Макс. загрузка нового миксера в кг">' +
+        '<button class="btn" type="button" id="m-add-btn">Добавить</button></div>' +
+        '<p class="small muted" style="margin:8px 0 0">Норма загрузки вертикальных миксеров: <b>40–85 %</b> (оптимум 60–85 %; &lt; 30 % недогруз, 30–40 % малый замес, 85–95 % на пределе, &gt; 95 % перегруз). Источники: ' + esc(T.VERTICAL_MIXER_FILL_SOURCE) + '.</p></div>';
     };
     var P = [['cvTarget', 'Цель CV, не более, %'], ['cvLimit', 'Допустимый CV, не более, %'], ['nMin', 'Минимум проб для оценки'], ['nRec', 'Рекомендуемое число проб'],
       ['sortThr', 'Порог сортировки, п.п.'], ['pefMin', 'Крупнее 4 мм, мин, %'], ['pefMax', 'Крупнее 4 мм, макс, %'], ['peMin', 'peNDF, мин, % СВ'], ['peMax', 'peNDF, макс, % СВ'],
-      ['wMin', 'Навеска пробы, мин, г'], ['wMax', 'Навеска пробы, макс, г'], ['refMin', 'Остатки (дойные), от, %'], ['refMax', 'Остатки (дойные), до, %'],
+      ['wMin', 'Навеска пробы, мин, г'], ['wMax', 'Навеска пробы, макс, г'],
+      ['mixerFillMinBad', 'Верт. миксер: недогруз <, %'], ['mixerFillMinWarn', 'Верт. миксер: малый замес <, %'],
+      ['mixerFillMaxOk', 'Верт. миксер: норма до, %'], ['mixerFillMaxWarn', 'Верт. миксер: перегруз >, %'],
+      ['refMin', 'Остатки (дойные), от, %'], ['refMax', 'Остатки (дойные), до, %'],
       ['refFreshMin', 'Остатки (новотельные), от, %'], ['refFreshMax', 'Остатки (новотельные), до, %'],
       ['refDryMin', 'Остатки (сух 1), от, %'], ['refDryMax', 'Остатки (сух 1), до, %'],
       ['refDry2Min', 'Остатки (сух 2), от, %'], ['refDry2Max', 'Остатки (сух 2), до, %'],
@@ -136,7 +144,7 @@
         return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-dmcfg="' + p[0] + '" value="' + show(st.dm[p[0]]) + '"></label>';
       }).join('') + '</div>' +
       '<div style="margin-top:12px">' + (st.feeds.length ? st.feeds.map(function (f, i) {
-        var norm = T.dmNormFor(f.crop, f.storage, f);
+        var norm = T.dmNormFor(f.crop, f.storage, f, f.group, st);
         var normStr = T.isNum(norm.lo) || T.isNum(norm.hi) ? (T.fmt(norm.lo, 0) + '–' + T.fmt(norm.hi, 0) + '\u00A0%') : '—';
         var isTmrFeed = f.crop === 'Готовый TMR';
         var noSt = isTmrFeed || f.crop === 'Дроблёная солома';
@@ -173,12 +181,12 @@
       '<div class="actions" style="margin-top:10px"><button class="btn btn-primary" type="button" id="nf-add">Добавить корм</button></div></details>' +
       '<details class="more"><summary>Справочная таблица норм СВ (Penn State Extension)</summary><div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th class="l">Корм / культура</th><th>Траншея / курган</th><th>Рукав</th><th>Рулоны в плёнке</th></tr></thead><tbody>' +
       '<tr><td class="l">Кукурузный силос</td><td>30–35\u00A0%</td><td>30–40\u00A0%</td><td>—</td></tr>' +
-      '<tr><td class="l">Сенаж (люцерна / бобовые)</td><td>30–35\u00A0%</td><td>30–40\u00A0%</td><td>40–50\u00A0%</td></tr>' +
-      '<tr><td class="l">Сенаж (злаки / травы)</td><td>30–35\u00A0%</td><td>30–40\u00A0%</td><td>40–50\u00A0%</td></tr>' +
-      '<tr><td class="l">Зерносенаж (однолетние)</td><td>30–40\u00A0%</td><td>30–40\u00A0%</td><td>—</td></tr>' +
-      '<tr><td class="l">Дроблёная солома</td><td colspan="3">84–90\u00A0%</td></tr>' +
-      '<tr><td class="l">Готовый TMR</td><td colspan="3">45–55\u00A0%</td></tr></tbody></table></div>' +
-      '<p class="small muted" style="margin:8px 0 0">Источник: Penn State Extension, «From Harvest to Feed: Understanding Silage Management» (табл. 4, пересчёт из влажности 100 − вл.) и рекомендации Penn State по СВ TMR. Порог корректировки ±2 п.п. — рабочий, его можно менять.</p></details></div>' +
+      '<tr><td class="l">Сенаж (люцерна / бобовые)</td><td>30–35\u00A0%</td><td>30–40\u00A0%</td><td>40–55\u00A0%</td></tr>' +
+      '<tr><td class="l">Сенаж (злаки / травы)</td><td>30–35\u00A0%</td><td>30–40\u00A0%</td><td>40–55\u00A0%</td></tr>' +
+      '<tr><td class="l">Зерносенаж (однолетние)</td><td>30–40\u00A0%</td><td>30–40\u00A0%</td><td>40–55\u00A0%</td></tr>' +
+      '<tr><td class="l">Дроблёная солома</td><td colspan="3">84–92\u00A0%</td></tr>' +
+      '<tr><td class="l">Готовый TMR</td><td colspan="3">45–55\u00A0% (телята 3–6\u00A0мес.: 50–85\u00A0%, мол. 6–9\u00A0мес.: 45–65\u00A0%)</td></tr></tbody></table></div>' +
+      '<p class="small muted" style="margin:8px 0 0">Источник: Penn State Extension («From Harvest to Feed», табл. 4; «Making Quality Baleage»), NASEM (сухая солома 84–92\u00A0%), Penn State (TMR). Порог корректировки ±2 п.п. — рабочий, его можно менять.</p></details></div>' +
       '<div class="card"><h2>Нормы для TMR</h2><label class="field" style="max-width:360px"><span>Действующий набор</span><select id="norm">' + Object.keys(st.normSets).map(function (k) { return '<option' + (k === st.activeNorm ? ' selected' : '') + '>' + esc(k) + '</option>'; }).join('') + '</select></label>' +
       '<div class="tbl-wrap" style="margin-top:12px"><table><thead><tr><th>Набор</th>' + T.SIEVES.map(function (s) { return '<th>' + s + ', %</th>'; }).join('') + '</tr></thead><tbody>' +
       Object.keys(st.normSets).map(function (k) {
@@ -198,30 +206,44 @@
         }).join('') + '</tr>';
       }).join('') + '</tbody></table></div>' +
       '<p class="small muted" style="margin:8px 0 0">Силос и сенаж — Penn State Extension (PSPS). Дроблёная солома — ориентиры Univ. of Guelph (Coon et al., J. Dairy Sci. 2018; Havekes et al., J. Dairy Sci. 2020) и Cornell PRO-DAIRY: 5–25 / 30–50 / 20–35 / ≤ 20\u00A0%.</p></details>' +
-      '<p class="small muted" style="margin:10px 0 0">Penn State — рекомендации университета штата Пенсильвания (2025). Miner Institute — более жёсткие ориентиры Р. Гранта (2022): меньше длинных частиц, больше на сите 8 мм. Для групп молодняка при просеве TMR автоматически применяются возрастные нормы сит Penn State.</p></div>' +
+      '<details class="more"><summary>Профильные нормы TMR для сухостоя и молодняка</summary><div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th class="l">Тип группы</th><th>19 мм, %</th><th>8 мм, %</th><th>4 мм, %</th><th>Поддон, %</th><th>&gt; 4 мм, %</th><th>peNDF, % СВ</th><th>СВ TMR, %</th></tr></thead><tbody>' +
+      ['dry1', 'dry2', 'heif_3_6', 'heif_6_9', 'heif_9_12', 'heif_12'].map(function (gt) {
+        var gPr = T.GROUP_TMR_NORMS[gt], dmPr = T.tmrDmNormFor(gt);
+        return '<tr><td class="l">' + esc(T.GROUP_TYPE_LABEL[gt]) + '</td>' + [0, 1, 2, 3].map(function (i) {
+          return '<td>' + T.fmt(gPr.sieves[2 * i], 0) + '–' + T.fmt(gPr.sieves[2 * i + 1], 0) + '</td>';
+        }).join('') + '<td>' + gPr.pef[0] + '–' + gPr.pef[1] + '</td><td>' + gPr.peNdf[0] + '–' + gPr.peNdf[1] + '</td><td>' + dmPr[0] + '–' + dmPr[1] + '</td></tr>';
+      }).join('') +
+      '</tbody></table></div><p class="small muted" style="margin:8px 0 0">При просеве TMR и контроле СВ эти границы подставляются автоматически по типу группы (если не выбран набор «TMR — свои нормы»).</p></details>' +
+      '<p class="small muted" style="margin:10px 0 0">Penn State — рекомендации университета штата Пенсильвания (2025) для дойных и новотельных. Miner Institute — более жёсткие ориентиры Р. Гранта (2022): меньше длинных частиц, больше на сите 8 мм. Для сухостоя (Сух 1/2) и 4 возрастов молодняка автоматически применяются профильные нормы сит.</p></div>' +
       '<details class="card"><summary class="card-sum">Пороги расчёта TMR</summary><div style="margin-top:12px"><div class="fields">' + P.map(function (p) { return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-p="' + p[0] + '" value="' + show(st.p[p[0]]) + '"></label>'; }).join('') + '</div>' +
-      '<p class="small muted" style="margin:10px 0 0">Цель CV 2,5\u00A0% — из методики TMR Audit (Oelberg, 2016). Допустимый CV 5\u00A0% — рабочий порог, в источниках не задан.</p></div></details>' +
-      '<details class="card"><summary class="card-sum">Пороги промывки навоза</summary><div style="margin-top:12px"><div class="fields">' + [['topMax', 'Верхнее сито, не более, %'], ['midMax', 'Среднее сито, не более, %'], ['botMin', 'Нижнее сито, не менее, %'], ['starchMax', 'Крахмал, ориентир до, %'], ['lagDays', 'Корм за сколько дней']].map(function (p) {
+      '<p class="small muted" style="margin:10px 0 0">Цель CV 2,5\u00A0% — из методики TMR Audit (Oelberg, 2016). Допустимый CV 5\u00A0% — рабочий порог. Пороги загрузки вертикальных шнековых миксеров (30 / 40 / 85 / 95\u00A0%): ' + esc(T.VERTICAL_MIXER_FILL_SOURCE) + '.</p></div></details>' +
+      '<details class="card"><summary class="card-sum">Пороги промывки навоза</summary><div style="margin-top:12px"><div class="fields">' +
+      [['topMax', 'Верхнее (дойные / мол. 3–9), ≤, %'], ['topFreshMax', 'Верхнее (новотел), ≤, %'], ['topDryMax', 'Верхнее (сух / тёлки ≥ 9), ≤, %'],
+        ['midMax', 'Среднее (дойные / новотел), ≤, %'], ['midDryMax', 'Среднее (сух 1 / тёлки ≥ 9), ≤, %'],
+        ['botMin', 'Нижнее сито, ≥, %'], ['starchMax', 'Крахмал, ориентир до, %'], ['lagDays', 'Корм за сколько дней']].map(function (p) {
         return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-m="' + p[0] + '" value="' + show(st.m[p[0]]) + '"></label>';
       }).join('') +
       [0, 1, 2].map(function (i) { return '<label class="field"><span>' + ['Верхнее', 'Среднее', 'Нижнее'][i] + ' сито: подпись</span><input type="text" data-msieve="' + i + '" value="' + esc(st.m.sieves[i] || '') + '"></label>'; }).join('') + '</div>' +
-      '<p class="small muted" style="margin:10px 0 0">Нормы 10 / 20 / 50\u00A0% — распространённые ориентиры для дойных коров; в начале лактации на верхнем сите допускают до 20\u00A0%. Впишите размеры своих сит, если они другие.</p></div></details>' +
+      '<p class="small muted" style="margin:10px 0 0">Стандарт Nasco Digestion Analyzer: 4,76 мм (3/16"), 3,18 мм (1/8"), 1,59 мм (1/16"). Дойные: верх ≤ 10 %, среднее ≤ 20 %, низ ≥ 50 %; новотельные: верх ≤ 20 %; сухостой 1 и тёлки ≥ 9 мес.: верх ≤ 15 %, среднее ≤ 25 %; сухостой 2: верх ≤ 15 %, среднее ≤ 20 %.</p></div></details>' +
       '<details class="card"><summary class="card-sum">Пороги обхода группы (жвачка и балл навоза)</summary><div style="margin-top:12px"><div class="fields">' +
-      [['rumTarget', 'Жвачка, цель не менее, %'], ['rumMin', 'Жвачка, тревога ниже, %'], ['rumCowsMin', 'Мин. коров для жвачки'],
-        ['rumHeif3Target', 'Жвачка (3–6 мес.), цель, %'], ['rumHeif3Min', 'Жвачка (3–6 мес.), тревога <, %'],
-        ['rumHeif6Target', 'Жвачка (6–9 мес.), цель, %'], ['rumHeif6Min', 'Жвачка (6–9 мес.), тревога <, %'],
-        ['bolusMin', 'Жеваний на ком, мин'], ['bolusMax', 'Жеваний на ком, макс'], ['bolusWarn', 'Жеваний на ком, тревога ниже'],
+      [['rumTarget', 'Жвачка (дойные / сух / ≥ 9 м.), ≥, %'], ['rumMin', 'Жвачка (дойные / сух), тревога <, %'], ['rumCowsMin', 'Мин. коров для жвачки'],
+        ['rumFreshTarget', 'Жвачка (новотел), цель ≥, %'], ['rumFreshMin', 'Жвачка (новотел), тревога <, %'],
+        ['rumHeif3Target', 'Жвачка (3–6 мес.), цель ≥, %'], ['rumHeif3Min', 'Жвачка (3–6 мес.), тревога <, %'],
+        ['rumHeif6Target', 'Жвачка (6–9 мес.), цель ≥, %'], ['rumHeif6Min', 'Жвачка (6–9 мес.), тревога <, %'],
+        ['bolusMin', 'Жеваний на ком, мин'], ['bolusMax', 'Жеваний на ком, макс'], ['bolusWarn', 'Жеваний на ком, тревога <'],
         ['scoreMin', 'Балл навоза (дойные), от'], ['scoreMax', 'Балл навоза (дойные), до'],
+        ['scoreFreshMin', 'Балл навоза (новотел), от'], ['scoreFreshMax', 'Балл навоза (новотел), до'],
         ['scoreDryMin', 'Балл навоза (сух 1), от'], ['scoreDryMax', 'Балл навоза (сух 1), до'],
         ['scoreDry2Min', 'Балл навоза (сух 2), от'], ['scoreDry2Max', 'Балл навоза (сух 2), до'],
         ['scoreHeif3Min', 'Навоз (3–6 мес.), от'], ['scoreHeif3Max', 'Навоз (3–6 мес.), до'],
         ['scoreHeif6Min', 'Навоз (6–9 мес.), от'], ['scoreHeif6Max', 'Навоз (6–9 мес.), до'],
         ['scoreHeif9Min', 'Навоз (9–12 мес.), от'], ['scoreHeif9Max', 'Навоз (9–12 мес.), до'],
         ['scoreHeif12Min', 'Навоз (> 12 мес.), от'], ['scoreHeif12Max', 'Навоз (> 12 мес.), до'],
-        ['looseMax', 'Макс. доля жидких (1–2 б.), %'], ['spreadThr', 'Порог разброса (1–2 и 4–5 б.), %'], ['scoreCowsMin', 'Мин. лепёшек для оценки'], ['lagDays', 'Обход: корм за сколько дней']].map(function (p) {
+        ['looseMax', 'Макс. жидких 1–2 б. (дойные), %'], ['looseFreshMax', 'Макс. жидких 1–2 б. (новотел), %'],
+        ['spreadThr', 'Порог разброса (1–2 и 4–5 б.), %'], ['scoreCowsMin', 'Мин. лепёшек для оценки'], ['lagDays', 'Обход: корм за сколько дней']].map(function (p) {
         return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-w="' + p[0] + '" value="' + show(st.w[p[0]]) + '"></label>';
       }).join('') + '</div>' +
-      '<p class="small muted" style="margin:10px 0 0">Индекс жвачки Penn State: ≥ 60\u00A0% лежащих коров, 55–70 жеваний на 1 ком. Шкала навоза 1–5: дойные и телята 3–6 мес. 2,5–3,2; молодняк 6–9 мес. и сух 2 2,8–3,5; старший молодняк и сух 1 3,0–3,8.</p></div></details>' +
+      '<p class="small muted" style="margin:10px 0 0">Индекс жвачки Penn State: дойные и сухостой ≥ 60\u00A0% (тревога < 50\u00A0%), новотельные ≥ 55\u00A0% (< 45\u00A0%), 6–9 мес. ≥ 55\u00A0%, 3–6 мес. ≥ 50\u00A0%; 55–70 жеваний на 1 ком (3–6 мес.: 45–65). Шкала навоза 1–5: новотел 2,2–3,0 (1–2 б. ≤ 35 %); дойные и 3–6 мес. 2,5–3,2; сух 2 и 6–9 мес. 2,8–3,5; сух 1 и ≥ 9 мес. 3,0–3,8.</p></div></details>' +
       '<p class="small muted">Версия приложения ' + esc(S.state.info.version || '—') + ' · записей в памяти устройства: ' + Object.keys(S.state.recs).length + '</p>';
 
     var put = function (fn) { var s2 = S.settings(); fn(s2); S.saveSettings(s2); };
@@ -248,6 +270,9 @@
             nextP.refHeif3Min > nextP.refHeif3Max || nextP.refHeif6Min > nextP.refHeif6Max || nextP.refHeif9Min > nextP.refHeif9Max || nextP.refHeif12Min > nextP.refHeif12Max) {
           S.toast('Минимум не может быть больше максимума'); inp.value = show(curP[key]); return;
         }
+        if (nextP.mixerFillMinBad > nextP.mixerFillMinWarn || nextP.mixerFillMinWarn > nextP.mixerFillMaxOk || nextP.mixerFillMaxOk > nextP.mixerFillMaxWarn || nextP.mixerFillMaxWarn > 200) {
+          S.toast('Проверьте порядок порогов загрузки миксера (%)'); inp.value = show(curP[key]); return;
+        }
         put(function (s2) { s2.p[key] = v; });
         S.toast('Сохранено');
       };
@@ -256,7 +281,7 @@
       inp.onchange = function () {
         var key = inp.dataset.m, v = num(inp.value), curM = S.settings().m;
         if (v === null || v < 0) { S.toast('Нужно число не меньше 0'); inp.value = show(curM[key]); return; }
-        if (/^(topMax|midMax|botMin|starchMax)$/.test(key) && v > 100) { S.toast('Доля не может быть больше 100 %'); inp.value = show(curM[key]); return; }
+        if (/^(topMax|topFreshMax|topDryMax|midMax|midDryMax|botMin|starchMax)$/.test(key) && v > 100) { S.toast('Доля не может быть больше 100 %'); inp.value = show(curM[key]); return; }
         if (key === 'lagDays' && v > 30) { S.toast('Укажите от 0 до 30 дней'); inp.value = show(curM[key]); return; }
         put(function (s2) { s2.m[key] = v; });
         S.toast('Сохранено');
@@ -269,14 +294,14 @@
       inp.onchange = function () {
         var key = inp.dataset.w, v = num(inp.value), curW = S.settings().w;
         if (v === null || v < 0) { S.toast('Нужно число не меньше 0'); inp.value = show(curW[key]); return; }
-        if (/^(rumTarget|rumMin|rumHeif3Target|rumHeif3Min|rumHeif6Target|rumHeif6Min|looseMax|spreadThr)$/.test(key) && v > 100) { S.toast('Процент должен быть от 0 до 100'); inp.value = show(curW[key]); return; }
-        if (/^(scoreMin|scoreMax|scoreDryMin|scoreDryMax|scoreDry2Min|scoreDry2Max|scoreHeif3Min|scoreHeif3Max|scoreHeif6Min|scoreHeif6Max|scoreHeif9Min|scoreHeif9Max|scoreHeif12Min|scoreHeif12Max)$/.test(key) && (v < 1 || v > 5)) { S.toast('Балл должен быть от 1 до 5'); inp.value = show(curW[key]); return; }
+        if (/^(rumTarget|rumMin|rumFreshTarget|rumFreshMin|rumHeif3Target|rumHeif3Min|rumHeif6Target|rumHeif6Min|looseMax|looseFreshMax|spreadThr)$/.test(key) && v > 100) { S.toast('Процент должен быть от 0 до 100'); inp.value = show(curW[key]); return; }
+        if (/^(scoreMin|scoreMax|scoreFreshMin|scoreFreshMax|scoreDryMin|scoreDryMax|scoreDry2Min|scoreDry2Max|scoreHeif3Min|scoreHeif3Max|scoreHeif6Min|scoreHeif6Max|scoreHeif9Min|scoreHeif9Max|scoreHeif12Min|scoreHeif12Max)$/.test(key) && (v < 1 || v > 5)) { S.toast('Балл должен быть от 1 до 5'); inp.value = show(curW[key]); return; }
         if (/^(rumCowsMin|scoreCowsMin|bolusMin|bolusMax|bolusWarn)$/.test(key) && v < 1) { S.toast('Значение должно быть не меньше 1'); inp.value = show(curW[key]); return; }
         if (key === 'lagDays' && v > 30) { S.toast('Укажите от 0 до 30 дней'); inp.value = show(curW[key]); return; }
         var nextW = Object.assign({}, curW); nextW[key] = v;
-        if (nextW.rumMin > nextW.rumTarget || nextW.rumHeif3Min > nextW.rumHeif3Target || nextW.rumHeif6Min > nextW.rumHeif6Target) { S.toast('Порог тревоги жвачки не должен превышать цель'); inp.value = show(curW[key]); return; }
+        if (nextW.rumMin > nextW.rumTarget || nextW.rumFreshMin > nextW.rumFreshTarget || nextW.rumHeif3Min > nextW.rumHeif3Target || nextW.rumHeif6Min > nextW.rumHeif6Target) { S.toast('Порог тревоги жвачки не должен превышать цель'); inp.value = show(curW[key]); return; }
         if (nextW.bolusWarn > nextW.bolusMin || nextW.bolusMin > nextW.bolusMax) { S.toast('Проверьте границы жеваний на ком'); inp.value = show(curW[key]); return; }
-        if (nextW.scoreMin > nextW.scoreMax || nextW.scoreDryMin > nextW.scoreDryMax || nextW.scoreDry2Min > nextW.scoreDry2Max ||
+        if (nextW.scoreMin > nextW.scoreMax || nextW.scoreFreshMin > nextW.scoreFreshMax || nextW.scoreDryMin > nextW.scoreDryMax || nextW.scoreDry2Min > nextW.scoreDry2Max ||
             nextW.scoreHeif3Min > nextW.scoreHeif3Max || nextW.scoreHeif6Min > nextW.scoreHeif6Max || nextW.scoreHeif9Min > nextW.scoreHeif9Max || nextW.scoreHeif12Min > nextW.scoreHeif12Max) {
           S.toast('Минимум балла не может быть больше максимума'); inp.value = show(curW[key]); return;
         }
@@ -438,6 +463,19 @@
         S.toast(v ? ('Объём «' + m + '»: ' + T.fmt(v, 1) + ' м³') : ('Объём «' + m + '» очищен'));
       };
     });
+    $$('[data-mmax]', vEl).forEach(function (inp) {
+      inp.onchange = function () {
+        var m = inp.dataset.mmax, raw = inp.value.trim(), v = raw ? num(raw) : null;
+        if (raw && (v === null || v <= 0 || v > 100000)) {
+          S.toast('Макс. загрузка должна быть от 1 до 100 000 кг');
+          var spCur = S.settings().mixerSpecs[m];
+          inp.value = show(spCur && typeof spCur === 'object' ? spCur.maxKg : null);
+          return;
+        }
+        S.setMixerSpec(m, { maxKg: v ? Math.round(v) : null });
+        S.toast(v ? ('Макс. загрузка «' + m + '»: ' + T.fmt(v, 0) + ' кг') : ('Макс. загрузка «' + m + '» очищена'));
+      };
+    });
     $$('[data-editmix]', vEl).forEach(function (btn) {
       btn.onclick = function () { mixerEditIdx = +btn.dataset.editmix; viewSettings(); };
     });
@@ -448,15 +486,20 @@
         if (raw && (vol === null || vol <= 0 || vol > 200)) {
           S.toast('Объём миксера должен быть от 0,1 до 200 м³'); return;
         }
-        var res = S.updateMixer(origMix, $('#me-name').value, vol);
+        var rawMax = $('#me-max') ? $('#me-max').value.trim() : '', maxKg = rawMax ? num(rawMax) : null;
+        if (rawMax && (maxKg === null || maxKg <= 0 || maxKg > 100000)) {
+          S.toast('Макс. загрузка должна быть от 1 до 100 000 кг'); return;
+        }
+        var res = S.updateMixer(origMix, $('#me-name').value, vol, maxKg);
         if (!res.ok) { S.toast(res.error || 'Не удалось сохранить миксер'); return; }
         mixerEditIdx = -1;
-        S.toast('Миксер обновлён' + (res.moved ? ' · перенесено замесов: ' + res.moved : ''));
+        S.toast('Миксер обновлён' + (res.moved ? ' · перенесено записей: ' + res.moved : ''));
         viewSettings();
       };
       $('#me-save').onclick = saveMixEdit;
       $('#me-name').onkeydown = function (e) { if (e.key === 'Enter') saveMixEdit(); };
       $('#me-vol').onkeydown = function (e) { if (e.key === 'Enter') saveMixEdit(); };
+      if ($('#me-max')) $('#me-max').onkeydown = function (e) { if (e.key === 'Enter') saveMixEdit(); };
       $('#me-cancel').onclick = function () { mixerEditIdx = -1; viewSettings(); };
     }
     if ($('#m-add-inp')) {
@@ -467,12 +510,17 @@
         if (raw && (vol === null || vol <= 0 || vol > 200)) {
           S.toast('Объём миксера должен быть от 0,1 до 200 м³'); return;
         }
-        S.ensureInList('mixers', v, vol);
+        var rawMax = $('#m-add-max') ? $('#m-add-max').value.trim() : '', maxKg = rawMax ? num(rawMax) : null;
+        if (rawMax && (maxKg === null || maxKg <= 0 || maxKg > 100000)) {
+          S.toast('Макс. загрузка должна быть от 1 до 100 000 кг'); return;
+        }
+        S.ensureInList('mixers', v, { volumeM3: vol, maxKg: maxKg });
         viewSettings();
       };
       $('#m-add-btn').onclick = addMixer;
       $('#m-add-inp').onkeydown = function (e) { if (e.key === 'Enter') addMixer(); };
       $('#m-add-vol').onkeydown = function (e) { if (e.key === 'Enter') addMixer(); };
+      if ($('#m-add-max')) $('#m-add-max').onkeydown = function (e) { if (e.key === 'Enter') addMixer(); };
     }
     var add = function (key) { var inp = $('[data-add="' + key + '"]'), v = inp.value.trim(); if (!v) return; S.ensureInList(key, v); viewSettings(); };
     $$('[data-addbtn]', vEl).forEach(function (b) { b.onclick = function () { add(b.dataset.addbtn); }; });
@@ -806,12 +854,20 @@
       var restore = function () {
         if (btn && origLabel) { btn.disabled = false; btn.textContent = origLabel; }
       };
-      return S.api('/api/kepler/groups').then(function (res) {
+      return Promise.all([
+        S.api('/api/kepler/groups'),
+        S.api('/api/kepler/mixers').catch(function () { return null; })
+      ]).then(function (arr) {
+        var res = arr[0], mixRes = arr[1];
         restore();
         if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
         keplerDirCache = res.groups || [];
+        var mxSync = (mixRes && Array.isArray(mixRes.mixers)) ? S.syncKeplerMixers(mixRes.mixers) : { added: 0, updated: 0 };
+        if (mxSync.added || mxSync.updated) st = S.settings();
         renderKeplerMappingBox();
-        S.toast('Загружено групп из Kepler: ' + keplerDirCache.length);
+        var msg = 'Загружено групп из Kepler: ' + keplerDirCache.length;
+        if (mxSync.added || mxSync.updated) msg += ' · миксеров: +' + mxSync.added + (mxSync.updated ? ' (обн. макс. кг: ' + mxSync.updated + ')' : '');
+        S.toast(msg);
       }, function (err) {
         restore();
         throw err;

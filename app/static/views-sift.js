@@ -93,7 +93,7 @@
       }).join('') + '</div></div>' +
       '<div class="fields fields-3">' +
       '<label class="field"><span id="f-date-lbl">' + (isTmrInit ? 'Дата раздачи' : 'Дата отбора') + '</span><input type="date" id="f-date" value="' + esc(s.date) + '"></label>' +
-      '<label class="field"><span id="f-target-lbl">' + (isTmrInit ? 'Группа' : (s.kind === 'Дроблёная солома' ? 'Партия / склад' : 'Корм / траншея (яма)')) + '</span><select id="f-group">' + (isTmrInit ? options(targetListInit, s.group, targetPhInit, targetAddInit) : C.feedSelectHtml(targetListInit, s.group, targetPhInit, targetAddInit, st)) + '</select></label>' +
+      '<div class="field"><div class="field-top"><span id="f-target-lbl">' + (isTmrInit ? 'Группа' : (s.kind === 'Дроблёная солома' ? 'Партия / склад' : 'Корм / траншея (яма)')) + '</span><span class="muted small" id="f-gtype-info">' + (isTmrInit ? esc(C.groupTypeBadge(s.group, st, 'sift')) : '') + '</span></div><select id="f-group">' + (isTmrInit ? options(targetListInit, s.group, targetPhInit, targetAddInit) : C.feedSelectHtml(targetListInit, s.group, targetPhInit, targetAddInit, st)) + '</select></div>' +
       '<label class="field"><span id="f-load-lbl">' + (isTmrInit ? '№ замеса за день' : '№ пробы за день') + '</span><input type="text" inputmode="numeric" id="f-load" value="' + show(s.loadNo || 1) + '"></label>' +
       '</div><div id="f-feed-info" class="feed-info" hidden></div><div id="load-warn"></div>' +
       '<details class="more"' + (s.mixer || s.oper || T.isNum(s.dm) || T.isNum(s.ndf) ? ' open' : '') + '><summary id="f-more-sum">' + (isTmrInit ? 'Параметры замеса: миксер, оператор, СВ, NDF' : 'Параметры корма: СВ, NDF, комментарий') + '</summary><div class="fields" style="margin-top:10px">' +
@@ -117,6 +117,12 @@
       '<div class="actions no-print"><button class="btn btn-danger" type="button" id="del">Удалить замес</button></div></div>' +
       '<aside class="live-desktop"><div class="card live"><h2>Сейчас получается</h2><div id="live"></div></div></aside></div>' +
       '<div class="livebar" id="livebar"><span class="lb-main" id="lb-main"></span><a href="#/s/' + encId + '" id="lb-report">Отчёт →</a></div></div>';
+
+    function paintSiftGroupBadge() {
+      var el = $('#f-gtype-info');
+      if (!el) return;
+      el.textContent = (s.kind || 'TMR') === 'TMR' ? C.groupTypeBadge(s.group, st, 'sift') : '';
+    }
 
     function paintFeedInfo() {
       var box = $('#f-feed-info');
@@ -190,6 +196,7 @@
       var addLbl = isTmr ? 'новая группа' : (s.kind === 'Дроблёная солома' ? 'новая партия' : 'новая яма / траншея');
       $('#f-group').innerHTML = isTmr ? options(list, s.group, ph, addLbl) : C.feedSelectHtml(list, s.group, ph, addLbl, st);
       if (kindChanged) pullDmFromTarget(true);
+      paintSiftGroupBadge();
       paintFeedInfo();
     }
 
@@ -246,8 +253,10 @@
         }
         if (c.sort) live += '<div class="live-row"><span>Сортировка</span>' + tag(c.sort.split(':')[0]) + '</div>';
         if (c.mixerFill) {
-          live += '<div class="live-row"><span>Загрузка миксера (' + T.fmt(c.mixerVol, 1) + '\u00A0м³)</span><span><b>' +
-            T.fmt(c.mixerFill.density, 0) + '\u00A0кг/м³</b> <span class="tag ' + c.mixerFill.level + '">' + esc(c.mixerFill.label) + '</span></span></div>';
+          var mfMeta = c.mixerFill.volumeM3 ? (T.fmt(c.mixerFill.volumeM3, 1) + '\u00A0м³') : ('макс. ' + T.fmt(c.mixerFill.maxKg, 0) + '\u00A0кг');
+          var mfVal = T.fmt(c.mixerFill.fillPct, 0) + '\u00A0%' + (T.isNum(c.mixerFill.density) ? ' · ' + T.fmt(c.mixerFill.density, 0) + '\u00A0кг/м³' : '');
+          live += '<div class="live-row"><span>Загрузка миксера (' + mfMeta + ')</span><span><b>' +
+            mfVal + '</b> <span class="tag ' + c.mixerFill.level + '">' + esc(c.mixerFill.label) + '</span></span></div>';
         }
         live += '<div class="live-row"><span>Крупнее 4\u00A0мм</span><b>' + T.fix(c.pef, 1) + '\u00A0%</b></div>' +
           (c.pendf !== null ? '<div class="live-row"><span>peNDF</span><b>' + T.fix(c.pendf, 1) + '\u00A0% СВ</b></div>' : '') + '</div>';
@@ -310,6 +319,7 @@
       }
       syncDraftLoadNo();
       pullDmFromTarget(true);
+      paintSiftGroupBadge();
       paintFeedInfo();
       touch();
     };
@@ -450,7 +460,13 @@
     if (s.mixer) meta.push('миксер ' + s.mixer + (c.mixerVol ? ' (' + T.fmt(c.mixerVol, 1) + '\u00A0м³)' : ''));
     if (s.oper) meta.push('оператор ' + s.oper);
     if (T.isNum(s.mixmin)) meta.push('смешивание ' + T.fmt(s.mixmin, 1) + '\u00A0мин');
-    if (T.isNum(s.loadkg)) meta.push('загрузка ' + T.fmt(s.loadkg, 0) + '\u00A0кг' + (c.mixerFill ? ' (' + T.fmt(c.mixerFill.density, 0) + '\u00A0кг/м³)' : ''));
+    if (T.isNum(s.loadkg)) {
+      var repFillTxt = '';
+      if (c.mixerFill) {
+        repFillTxt = ' (' + T.fmt(c.mixerFill.fillPct, 0) + '\u00A0%' + (T.isNum(c.mixerFill.density) ? ', ' + T.fmt(c.mixerFill.density, 0) + '\u00A0кг/м³' : '') + ')';
+      }
+      meta.push('загрузка ' + T.fmt(s.loadkg, 0) + '\u00A0кг' + repFillTxt);
+    }
 
     var encId = esc(encodeURIComponent(id));
     var prev = root.App && root.App.prevHash ? root.App.prevHash() : '';
@@ -483,15 +499,17 @@
     v += '</div>';
 
     var repPefRange = c.pefRange || [st.p.pefMin, st.p.pefMax];
+    var repPeNdfRange = c.peNdfRange || [st.p.peMin, st.p.peMax];
     var pefCls = c.kind === 'TMR' ? (c.pef >= repPefRange[0] && c.pef <= repPefRange[1] ? 'good' : 'warn') : '';
+    var peNdfCls = (c.kind === 'TMR' && c.pendf !== null) ? (c.pendf >= repPeNdfRange[0] && c.pendf <= repPeNdfRange[1] ? 'good' : 'warn') : '';
     var fDm = (c.kind !== 'TMR' && s.group) ? S.latestFeedDm(s.group, s.date) : null;
     var k4 = c.kind === 'TMR'
       ? '<div class="kpi"><span>Потребление СВ</span><b>' + (it && T.isNum(it.dmi) ? T.fix(it.dmi, 1) + '\u00A0кг' : '—') + '</b><small>' + (it && T.isNum(it.dmi) ? 'на голову; остаток ' + T.fix(it.refpct, 1) + '\u00A0%' + (c.pendf !== null ? '; peNDF ' + T.fix(it.dmi * c.pendf / 100, 2) + '\u00A0кг' : '') : 'нет записи за эти сутки') + '</small></div>'
       : '<div class="kpi"><span>СВ корма</span><b>' + (T.isNum(s.dm) ? T.fix(s.dm, 1) + '\u00A0%' : (fDm && T.isNum(fDm.dm) ? T.fix(fDm.dm, 1) + '\u00A0%' : '—')) + '</b><small>' + (T.isNum(s.dm) ? 'из параметров пробы' : (fDm && T.isNum(fDm.dm) ? 'из «СВ кормов» (' + esc(shortDate(fDm.date)) + ')' : 'нет замера СВ')) + '</small></div>';
     var k = '<div class="kpis"><div class="kpi"><span>Крупнее 4\u00A0мм</span><b class="t-' + pefCls + '">' + T.fix(c.pef, 1) + '\u00A0%</b><small>' +
       (c.kind === 'TMR' ? 'цель ' + repPefRange[0] + '–' + repPefRange[1] + '; &gt; 8\u00A0мм: ' + T.fix(c.pef8, 1) + '\u00A0%' : '&gt; 8\u00A0мм: ' + T.fix(c.pef8, 1) + '\u00A0%') + '</small></div>' +
-      '<div class="kpi"><span>peNDF</span><b>' + (c.pendf !== null ? T.fix(c.pendf, 1) + '\u00A0%' : '—') + '</b><small>' +
-      (c.pendf !== null ? ((c.kind === 'TMR' ? ('цель ' + st.p.peMin + '–' + st.p.peMax + '\u00A0% СВ') : 'расчёт по корму, % СВ') + (c.pendf8 !== null ? '; &gt; 8\u00A0мм: ' + T.fix(c.pendf8, 1) + '\u00A0%' : '')) : 'укажите NDF ' + (c.kind === 'TMR' ? 'рациона' : 'корма')) + '</small></div>' +
+      '<div class="kpi"><span>peNDF</span><b class="t-' + peNdfCls + '">' + (c.pendf !== null ? T.fix(c.pendf, 1) + '\u00A0%' : '—') + '</b><small>' +
+      (c.pendf !== null ? ((c.kind === 'TMR' ? ('цель ' + repPeNdfRange[0] + '–' + repPeNdfRange[1] + '\u00A0% СВ') : 'расчёт по корму, % СВ') + (c.pendf8 !== null ? '; &gt; 8\u00A0мм: ' + T.fix(c.pendf8, 1) + '\u00A0%' : '')) : 'укажите NDF ' + (c.kind === 'TMR' ? 'рациона' : 'корма')) + '</small></div>' +
       '<div class="kpi"><span>Средний размер</span><b>' + T.fix(c.dgm, 1) + '\u00A0мм</b><small>геом. ст. откл. ' + T.fix(c.sgm, 2) + '</small></div>' +
       k4 + '</div>';
 

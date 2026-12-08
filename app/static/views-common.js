@@ -79,7 +79,15 @@
     }
     if (kind === 'walk') {
       var wN = T.walkNormsFor(gt, st);
-      return lbl + ' · навоз ' + T.fmt(wN.scoreNorm[0], 1) + '–' + T.fmt(wN.scoreNorm[1], 1);
+      return lbl + ' · жвачка ≥ ' + T.fmt(wN.rumTarget, 0) + '\u00A0% · навоз ' + T.fmt(wN.scoreNorm[0], 1) + '–' + T.fmt(wN.scoreNorm[1], 1);
+    }
+    if (kind === 'manure') {
+      var mN = T.manureNormsFor(gt, st);
+      return lbl + ' · верх ≤ ' + T.fmt(mN[0], 0) + '\u00A0%, ср. ≤ ' + T.fmt(mN[1], 0) + '\u00A0%, низ ≥ ' + T.fmt(mN[2], 0) + '\u00A0%';
+    }
+    if (kind === 'sift') {
+      var pr = T.tmrProfileFor(group, st);
+      return lbl + (pr.groupProfile ? (' · 19\u00A0мм ' + T.fmt(pr.sieves[0], 0) + '–' + T.fmt(pr.sieves[1], 0) + '\u00A0%') : '');
     }
     return lbl;
   };
@@ -91,11 +99,12 @@
   };
 
   C.mixerOptionsHtml = function (st, curVal) {
-    var specs = (st && st.mixerSpecs) || {};
     var labelFor = function (m) {
-      var sp = specs[m];
-      var v = sp && (typeof sp === 'number' ? sp : sp.volumeM3);
-      return (T.isNum(v) && v > 0) ? (m + ' (' + T.fmt(v, 1) + '\u00A0м³)') : m;
+      var sp = T.mixerSpecFor(m, st);
+      var parts = [];
+      if (sp.volumeM3) parts.push(T.fmt(sp.volumeM3, 1) + '\u00A0м³');
+      if (sp.maxKg) parts.push('до ' + T.fmt(sp.maxKg, 0) + '\u00A0кг');
+      return parts.length ? (m + ' (' + parts.join(' · ') + ')') : m;
     };
     var html = '<option value="">—</option>';
     var seen = false;

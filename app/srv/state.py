@@ -6,7 +6,7 @@ import re
 import sys
 import threading
 
-VERSION = '2.1.2'
+VERSION = '2.2.0'
 SCHEMA_VERSION = 1
 FROZEN = bool(getattr(sys, 'frozen', False))
 ROOT = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

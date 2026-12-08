@@ -222,7 +222,11 @@ td.l, th.l { text-align: left; }
 .alert-row:hover { filter: brightness(.97); }
 .alert-row.bad { background: var(--bad-bg); }
 .alert-row.warn { background: var(--warn-bg); }
+.alert-row .alert-txt { min-width: 0; overflow-wrap: anywhere; }
 .alert-row span:last-child { color: var(--green-2); font-weight: 600; white-space: nowrap; }
+.alert-toggle { margin-top: 8px; }
+.mixer-day-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: var(--paper); font-size: 13px; }
+.mixer-day-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 8px; background: #fff; border: 1px solid var(--line); }
 .group-card { display: flex; flex-direction: column; gap: 10px; text-decoration: none; color: inherit; margin: 0; border-left: 6px solid var(--line); }
 .group-card:hover { border-color: var(--green-2); }
 .group-card.good { border-left-color: var(--good); }

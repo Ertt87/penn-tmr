@@ -141,15 +141,52 @@ def kepler_fetch_groups():
     return {'groups': groups}
 
 
+def kepler_fetch_mixers():
+    raw = _kepler_get_paginated('feeding-references/feed-mixers')
+    mixers = []
+    for m in raw:
+        if not isinstance(m, dict) or m.get('id') in (None, ''):
+            continue
+        p_raw = m.get('payload')
+        try:
+            payload_val = float(p_raw) if _is_num(p_raw) and float(p_raw) > 0 else None
+        except (TypeError, ValueError):
+            payload_val = None
+        mixers.append({
+            'id': str(m.get('id')),
+            'name': str(m.get('name') or '').strip() or ('Миксер #' + str(m.get('id'))),
+            'payload': round(payload_val, 1) if payload_val is not None else None,
+            'archived': bool(m.get('archived')),
+        })
+    return {'mixers': mixers}
+
+
 def kepler_fetch_daily_unloads(date_iso):
     _check_iso_date(date_iso, 'дата раздачи')
     groups_list = kepler_fetch_groups()['groups']
     gmap = {g['id']: g for g in groups_list}
     gorder = [g['id'] for g in groups_list]
+
+    mixers_list = []
+    mixer_warning = ''
+    try:
+        mixers_list = kepler_fetch_mixers()['mixers']
+    except state.HttpError as e:
+        mixer_warning = str(e)
+    mmap = {m['id']: m for m in mixers_list}
+
     raw_unloads = _kepler_get_paginated('unloads', {'date_from': date_iso, 'date_to': date_iso})
+    raw_loads = []
+    try:
+        raw_loads = _kepler_get_paginated('loads', {'date_from': date_iso, 'date_to': date_iso})
+    except state.HttpError as e:
+        if not mixer_warning:
+            mixer_warning = str(e)
+
     agg = {}
+    proc_unloads = {}
     total_cnt = 0
-    for u in raw_unloads:
+    for idx, u in enumerate(raw_unloads):
         if not isinstance(u, dict):
             continue
         # В Kepler occurred_at содержит местное время фермы с суффиксом Z — берём дату напрямую без сдвига пояса.
@@ -168,13 +205,20 @@ def kepler_fetch_daily_unloads(date_iso):
         if not math.isfinite(w) or w <= 0:
             continue
         total_cnt += 1
+        t_hm = occ[11:16] if len(occ) >= 16 and occ[10] in ('T', ' ') else ''
+        pid_raw = u.get('process_id')
+        pid = str(pid_raw).strip() if pid_raw not in (None, '') else ('u:%s' % (u.get('id') or idx))
+        mid_raw = u.get('feed_mixer_id')
+        mid = str(mid_raw).strip() if mid_raw not in (None, '') else ''
+
         bucket = agg.get(gid)
         if bucket is None:
-            bucket = {'fedKg': 0.0, 'unloadCount': 0, 'firstAt': '', 'lastAt': '', 'issuesCount': 0}
+            bucket = {'fedKg': 0.0, 'unloadCount': 0, 'firstAt': '', 'lastAt': '', 'issuesCount': 0, 'processIds': []}
             agg[gid] = bucket
         bucket['fedKg'] += w
         bucket['unloadCount'] += 1
-        t_hm = occ[11:16] if len(occ) >= 16 and occ[10] in ('T', ' ') else ''
+        if pid not in bucket['processIds']:
+            bucket['processIds'].append(pid)
         if t_hm:
             if not bucket['firstAt'] or t_hm < bucket['firstAt']:
                 bucket['firstAt'] = t_hm
@@ -182,6 +226,83 @@ def kepler_fetch_daily_unloads(date_iso):
                 bucket['lastAt'] = t_hm
         if u.get('data_issues'):
             bucket['issuesCount'] += 1
+
+        pb = proc_unloads.get(pid)
+        if pb is None:
+            pb = {'unloadedKg': 0.0, 'mixerId': mid, 'groupIds': [], 'firstAt': '', 'lastAt': ''}
+            proc_unloads[pid] = pb
+        pb['unloadedKg'] += w
+        if mid and not pb['mixerId']:
+            pb['mixerId'] = mid
+        if gid not in pb['groupIds']:
+            pb['groupIds'].append(gid)
+        if t_hm:
+            if not pb['firstAt'] or t_hm < pb['firstAt']:
+                pb['firstAt'] = t_hm
+            if not pb['lastAt'] or t_hm > pb['lastAt']:
+                pb['lastAt'] = t_hm
+
+    loads_by_proc = {}
+    for ld in raw_loads:
+        if not isinstance(ld, dict):
+            continue
+        pid_raw = ld.get('process_id')
+        if pid_raw in (None, ''):
+            continue
+        pid = str(pid_raw).strip()
+        if not pid:
+            continue
+        occ = str(ld.get('occurred_at') or ld.get('finished_at') or ld.get('started_at') or '').strip()
+        if pid not in proc_unloads and len(occ) >= 10 and state.DATE_RE.match(occ[:10]) and occ[:10] != date_iso:
+            continue
+        w_raw = ld.get('weight')
+        try:
+            w = float(w_raw) if w_raw is not None else 0.0
+        except (TypeError, ValueError):
+            w = 0.0
+        if not math.isfinite(w) or w <= 0:
+            continue
+        mid_raw = ld.get('feed_mixer_id')
+        mid = str(mid_raw).strip() if mid_raw not in (None, '') else ''
+        lb = loads_by_proc.get(pid)
+        if lb is None:
+            lb = {'loadKg': 0.0, 'mixerId': mid}
+            loads_by_proc[pid] = lb
+        lb['loadKg'] += w
+        if mid and not lb['mixerId']:
+            lb['mixerId'] = mid
+
+    proc_info = {}
+    batches_list = []
+    for pid, pu in proc_unloads.items():
+        lb = loads_by_proc.get(pid) or {}
+        load_kg = lb.get('loadKg') or 0.0
+        batch_kg = round(load_kg if load_kg > 0 else pu['unloadedKg'], 1)
+        batch_src = 'loads' if load_kg > 0 else 'unloads'
+        mid = pu['mixerId'] or lb.get('mixerId') or ''
+        mobj = mmap.get(mid) or {}
+        mname = mobj.get('name') or (('Миксер #' + mid) if mid else '')
+        payload_kg = mobj.get('payload')
+        fill_pct = round(batch_kg / payload_kg * 100.0, 1) if (payload_kg and payload_kg > 0 and batch_kg > 0) else None
+        gnames = [(gmap.get(g_id) or {}).get('name') or ('Группа #' + g_id) for g_id in pu['groupIds']]
+        b_info = {
+            'processId': pid,
+            'mixerId': mid,
+            'mixerName': mname,
+            'payloadKg': payload_kg,
+            'batchKg': batch_kg,
+            'unloadedKg': round(pu['unloadedKg'], 1),
+            'fillPct': fill_pct,
+            'source': batch_src,
+            'groupIds': list(pu['groupIds']),
+            'groupNames': gnames,
+            'groupsCount': len(pu['groupIds']),
+            'firstAt': pu['firstAt'],
+            'lastAt': pu['lastAt'],
+        }
+        proc_info[pid] = b_info
+        batches_list.append(b_info)
+    batches_list.sort(key=lambda b: (b['firstAt'] or '99:99', b['processId']))
 
     seen = set()
     items = []
@@ -196,19 +317,46 @@ def kepler_fetch_daily_unloads(date_iso):
     for gid in ordered_ids:
         st_agg = agg[gid]
         grp = gmap.get(gid) or {}
+        pids = st_agg['processIds']
+        b_objs = [proc_info[p] for p in pids if p in proc_info]
+        m_names = []
+        m_ids = []
+        for bo in b_objs:
+            if bo['mixerName'] and bo['mixerName'] not in m_names:
+                m_names.append(bo['mixerName'])
+            if bo['mixerId'] and bo['mixerId'] not in m_ids:
+                m_ids.append(bo['mixerId'])
+        fills = [bo['fillPct'] for bo in b_objs if bo['fillPct'] is not None]
+        bkgs = [bo['batchKg'] for bo in b_objs if bo['batchKg'] > 0]
+        single_mid = m_ids[0] if len(m_ids) == 1 else ''
+        single_payload = (mmap.get(single_mid) or {}).get('payload') if single_mid else None
         items.append({
             'groupId': gid,
             'keplerName': grp.get('name') or ('Группа #' + gid),
             'bodies': grp.get('bodies'),
             'fedKg': round(st_agg['fedKg'], 1),
             'unloadCount': st_agg['unloadCount'],
+            'batchCount': len(b_objs),
+            'processIds': pids,
+            'mixer': ', '.join(m_names),
+            'mixerId': single_mid,
+            'mixerPayloadKg': single_payload,
+            'batchKg': round(sum(bkgs) / len(bkgs), 1) if bkgs else None,
+            'mixerFillPct': round(sum(fills) / len(fills), 1) if fills else None,
+            'mixerFillMinPct': min(fills) if fills else None,
+            'mixerFillMaxPct': max(fills) if fills else None,
             'firstAt': st_agg['firstAt'],
             'lastAt': st_agg['lastAt'],
             'issuesCount': st_agg['issuesCount'],
         })
-    return {
+    res = {
         'date': date_iso,
         'totalUnloads': total_cnt,
         'items': items,
         'groups': groups_list,
+        'mixers': mixers_list,
+        'batches': batches_list,
     }
+    if mixer_warning:
+        res['mixerWarning'] = mixer_warning
+    return res

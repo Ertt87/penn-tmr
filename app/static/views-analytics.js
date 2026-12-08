@@ -47,7 +47,7 @@
         return true;
       });
       var shown = rows.slice(0, histLimit);
-      countText = 'Показано ' + shown.length + ' из ' + rows.length + ' (всего ' + all.length + ' замесов)';
+      countText = 'Показано ' + shown.length + ' из ' + rows.length + ' (всего ' + all.length + ' просевов)';
       bodyHtml = '<div class="card"><div class="fields fields-3"><label class="field"><span>Группа</span><select id="h-group">' + options(groups, hist.group, 'все группы') + '</select></label>' +
         '<label class="field"><span>Что сеяли</span><select id="h-kind">' + options(T.KINDS, hist.kind, 'всё') + '</select></label>' +
         '<label class="field"><span>Показать</span><select id="h-verdict"><option value="">все</option><option value="bad"' + (hist.verdict === 'bad' ? ' selected' : '') + '>только с замечаниями</option><option value="good"' + (hist.verdict === 'good' ? ' selected' : '') + '>только без замечаний</option></select></label></div></div>' +
@@ -84,11 +84,13 @@
       var iShown = iFilt.slice(0, histLimit);
       countText = 'Записей потребления: ' + iShown.length + ' из ' + iFilt.length;
       bodyHtml = '<div class="card"><div class="card-head"><h2>Потребление за сутки</h2><select id="h-igroup" aria-label="Фильтр по группе">' + options(iGroups, flt.intake, 'все группы') + '</select></div>' +
-        (iShown.length ? '<div class="tbl-wrap"><table><thead><tr><th>Дата</th><th class="l">Группа</th><th>Голов</th><th>Роздано, кг</th><th>Остаток, %</th><th>СВ/гол, кг</th><th>Среднее 7 дн.</th><th>Откл., %</th><th class="l">Остатки</th><th></th></tr></thead><tbody>' +
+        (iShown.length ? '<div class="tbl-wrap"><table><thead><tr><th>Дата</th><th class="l">Группа</th><th>Голов</th><th>Роздано, кг</th><th>Остаток, %</th><th>СВ/гол, кг</th><th>Среднее 7 дн.</th><th>Откл., %</th><th>Миксер, %</th><th class="l">Остатки</th><th></th></tr></thead><tbody>' +
           iShown.map(function (it) {
-            var c = it.calc;
+            var c = it.calc, devShown = T.isNum(c.effDev) ? c.effDev : c.dev, baseShown = c.prevCnt >= 2 ? c.prevAvg7 : c.avg7;
+            var mf = c.mixerFill;
+            var mfCell = mf ? ('<span class="tag ' + mf.level + '" title="' + esc((mf.mixer ? mf.mixer + ': ' : '') + (mf.batchKg ? T.fmt(mf.batchKg, 0) + ' кг · ' : '') + mf.label) + '">' + T.fmt(mf.pct, 0) + '\u00A0%</span>') : '<span class="muted">—</span>';
             return '<tr><td>' + esc(T.ruDate(c.row.date)) + '</td><td class="l">' + esc(c.row.group) + '</td><td>' + show(c.row.heads) + '</td><td>' + show(c.row.fed) + '</td><td>' + T.fix(c.refpct, 1) + '</td><td><b>' +
-              (T.isNum(c.dmi) ? T.fix(c.dmi, 1) : '<span class="muted">роздано ' + T.fix(c.feddm, 1) + '</span>') + '</b></td><td>' + T.fix(c.avg7, 1) + '</td><td>' + T.signed(c.dev, 1) + '</td><td class="l">' +
+              (T.isNum(c.dmi) ? T.fix(c.dmi, 1) : '<span class="muted">роздано ' + T.fix(c.feddm, 1) + '</span>') + '</b></td><td>' + T.fix(baseShown, 1) + '</td><td>' + T.signed(devShown, 1) + '</td><td>' + mfCell + '</td><td class="l">' +
               (c.verdict ? tag(c.verdict) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td><td><button class="btn btn-sm" type="button" data-jedit="intake:' + esc(it.id) + '">Изменить</button></td></tr>';
           }).join('') + '</tbody></table></div>' +
           (iFilt.length > iShown.length ? '<button class="btn btn-block" type="button" id="h-more" style="margin-top:10px">Показать ещё (+50, осталось ' + (iFilt.length - iShown.length) + ')</button>' : '')
@@ -234,7 +236,7 @@
     if (cs.length) {
       html += '<h2 style="margin:18px 0 10px">Корм: динамика</h2>';
       var last = cs[cs.length - 1], good = cs.filter(function (c) { return c.unif === 'Однородно'; }).length, rated = cs.filter(function (c) { return !/Мало/.test(c.unif); }).length;
-      html += '<div class="kpis"><div class="kpi"><span>Замесов</span><b>' + cs.length + '</b><small>на графиках</small></div>' +
+      html += '<div class="kpis"><div class="kpi"><span>Просевов TMR</span><b>' + cs.length + '</b><small>на графиках</small></div>' +
         '<div class="kpi"><span>Однородных</span><b>' + (rated ? Math.round(good / rated * 100) + '\u00A0%' : '—') + '</b><small>' + (rated ? good + ' из ' + rated + ' оценённых' : 'мало проб в замесах') + '</small></div>' +
         '<div class="kpi"><span>Последний CV</span><b class="t-' + cvClass(last.worst, st) + '">' + (T.isNum(last.worst) ? T.fix(last.worst, 1) + '\u00A0%' : '—') + '</b><small>худший из двух сит</small></div>' +
         '<div class="kpi"><span>Крупнее 4\u00A0мм</span><b>' + T.fix(last.pef, 1) + '\u00A0%</b><small>последний замес</small></div></div><div class="grid cols-2" style="margin-top:14px">';
@@ -250,15 +252,16 @@
         title: 'Структура: распределение по ситам, %', unit: '%', labels: labels,
         parts: T.SIEVES.map(function (n, i) { return { name: n, color: Ch.C.sieve[i], vals: cs.map(function (c) { return c.mean[i]; }) }; })
       }) + '</div>';
+      var gProf = T.tmrProfileFor(trendGroup, st);
       html += '<div class="card">' + Ch.line({
         compact: true,
-        title: 'Доля частиц крупнее 4 мм, %', unit: '%', labels: labels, bands: [{ from: st.p.pefMin, to: st.p.pefMax }],
+        title: 'Доля частиц крупнее 4 мм, %', unit: '%', labels: labels, bands: [{ from: gProf.pef[0], to: gProf.pef[1] }],
         series: [{ name: 'крупнее 4 мм', color: Ch.C.green, vals: cs.map(function (c) { return c.pef; }) }]
       }) + '</div>';
       if (cs.some(function (c) { return c.pendf !== null; })) {
         html += '<div class="card">' + Ch.line({
           compact: true,
-          title: 'peNDF, % СВ', unit: '% СВ', labels: labels, bands: [{ from: st.p.peMin, to: st.p.peMax }],
+          title: 'peNDF, % СВ', unit: '% СВ', labels: labels, bands: [{ from: gProf.peNdf[0], to: gProf.peNdf[1] }],
           series: [{ name: 'peNDF', color: Ch.C.blue, vals: cs.map(function (c) { return c.pendf; }) }]
         }) + '</div>';
       }
@@ -268,6 +271,7 @@
       .sort(function (a, b) { return a.row.date.localeCompare(b.row.date); }).slice(-30);
     if (ia.length) {
       var il = ia.map(function (c) { return shortDate(c.row.date); });
+      var gRef = T.intakeRefNormFor(T.groupTypeFor(trendGroup, st), st);
       html += '<h2 style="margin:18px 0 10px">Потребление</h2><div class="grid cols-2"><div class="card">' + Ch.line({
         compact: true,
         title: 'Сухое вещество на голову, кг в сутки', unit: 'кг', labels: il,
@@ -275,8 +279,8 @@
       }) + '</div>' +
         '<div class="card">' + Ch.bars({
           compact: true,
-          title: 'Остатки корма, % от раздачи', unit: '%', labels: il, bands: [{ from: st.p.refMin, to: st.p.refMax }],
-          series: [{ name: 'остаток', color: Ch.C.green, colorFn: function (v) { return v < st.p.refMin || v > st.p.refMax ? Ch.C.corn : Ch.C.good; }, vals: ia.map(function (c) { return c.refpct; }) }]
+          title: 'Остатки корма, % от раздачи', unit: '%', labels: il, bands: [{ from: gRef[0], to: gRef[1] }],
+          series: [{ name: 'остаток', color: Ch.C.green, colorFn: function (v) { return v < gRef[0] || v > gRef[1] ? Ch.C.corn : Ch.C.good; }, vals: ia.map(function (c) { return c.refpct; }) }]
         }) + '</div></div>';
     }
     var wl = S.walks().filter(function (r) { return r.data.group === trendGroup; }).reverse().map(function (r) { return { row: r.data, c: T.walkCalc(r.data, st) }; }).filter(function (x) { return x.c.valid; }).slice(-30);
@@ -286,20 +290,21 @@
       var wScoreVals = wl.map(function (x) { return x.c.hasScore ? x.c.scoreAvg : null; });
       var hasRumSeries = wRumVals.some(T.isNum), hasScoreSeries = wScoreVals.some(T.isNum);
       if (hasRumSeries || hasScoreSeries) {
+        var gWalk = T.walkNormsFor(T.groupTypeFor(trendGroup, st), st);
         html += '<h2 style="margin:18px 0 10px">Обход группы: динамика</h2><div class="grid cols-2">';
         if (hasRumSeries) {
           html += '<div class="card">' + Ch.line({
             compact: true,
             title: 'Жвачка в стойлах, % лежащих коров', unit: '%', labels: wlab,
             min: 0, max: 100,
-            bands: [{ from: st.w.rumTarget, to: 100 }],
-            lines: [{ name: 'мин. ' + T.fmt(st.w.rumMin, 0) + ' %', val: st.w.rumMin, color: Ch.C.rust }],
+            bands: [{ from: gWalk.rumTarget, to: 100 }],
+            lines: [{ name: 'мин. ' + T.fmt(gWalk.rumMin, 0) + ' %', val: gWalk.rumMin, color: Ch.C.rust }],
             series: [{ name: 'жуют', color: Ch.C.green, vals: wRumVals }]
           }) + '</div>';
         }
         if (hasScoreSeries) {
           var lastSc = wl.filter(function (x) { return x.c.hasScore; }).pop();
-          var sNorm = lastSc ? lastSc.c.scoreNorm : [st.w.scoreMin, st.w.scoreMax];
+          var sNorm = lastSc ? lastSc.c.scoreNorm : gWalk.scoreNorm;
           html += '<div class="card">' + Ch.line({
             compact: true,
             title: 'Консистенция навоза, средний балл (1–5)', unit: 'б.', labels: wlab,
@@ -340,6 +345,9 @@
     var allSessions = S.sessions().filter(function (r) { return (r.data.kind || 'TMR') === 'TMR'; });
     var ss = allSessions.filter(function (r) { return inPeriod(r.data.date || ''); })
       .map(function (r) { return { s: r.data, c: T.sessionCalc(r.data, st) }; }).filter(function (x) { return x.c.n; });
+    var forageAll = S.sessions().filter(function (r) { return (r.data.kind || 'TMR') !== 'TMR'; });
+    var forageSs = forageAll.filter(function (r) { return inPeriod(r.data.date || ''); })
+      .map(function (r) { return { s: r.data, c: T.sessionCalc(r.data, st) }; }).filter(function (x) { return x.c.n; });
     var ia = T.intakeAll(S.list('intake').map(function (r) { return r.data; }), st).filter(function (c) { return inPeriod(c.row.date); });
     var wa = S.walks().filter(function (r) { return inPeriod(r.data.date || ''); })
       .map(function (r) { return { row: r.data, c: T.walkCalc(r.data, st) }; }).filter(function (x) { return x.c.valid; });
@@ -349,6 +357,10 @@
       .map(function (r) { return { row: r.data, c: T.dmCalc(r.data, st, S.findFeed(r.data.feed)) }; }).filter(function (x) { return x.c.valid; });
     var avg = function (a) { var v = a.filter(T.isNum); return v.length ? T.mean(v) : null; };
     var pct = function (n, d) { return d ? Math.round(n / d * 100) + '\u00A0%' : ''; };
+
+    var intakeMixerSplit = function (row) {
+      return String(row && row.mixer || '').split(',').map(function (x) { return x.trim(); }).filter(Boolean);
+    };
 
     var mode = /^(group|mixer|oper)$/.test(sumMode) ? sumMode : 'group';
     var modes = [
@@ -360,14 +372,25 @@
     var keys = [];
     if (mode === 'group') {
       st.groups.forEach(function (g) {
-        if (ss.some(function (x) { return x.s.group === g; }) || ia.some(function (c) { return c.row.group === g; })) keys.push(g);
+        if (ss.some(function (x) { return x.s.group === g; })) keys.push(g);
       });
+      ss.forEach(function (x) { if (x.s.group && keys.indexOf(x.s.group) < 0) keys.push(x.s.group); });
+    } else if (mode === 'mixer') {
+      var hasMixerIntake = function (m) { return ia.some(function (c) { return c.mixerFill && intakeMixerSplit(c.row).indexOf(m) >= 0; }); };
+      (st.mixers || []).forEach(function (m) {
+        if (ss.some(function (x) { return x.s.mixer === m; }) || hasMixerIntake(m)) keys.push(m);
+      });
+      ss.forEach(function (x) { if (x.s.mixer && keys.indexOf(x.s.mixer) < 0) keys.push(x.s.mixer); });
+      ia.forEach(function (c) {
+        if (!c.mixerFill) return;
+        intakeMixerSplit(c.row).forEach(function (m) { if (keys.indexOf(m) < 0) keys.push(m); });
+      });
+    } else {
+      ss.forEach(function (x) { var k = x.s.oper; if (k && keys.indexOf(k) < 0) keys.push(k); });
     }
-    ss.forEach(function (x) { var k = x.s[mode]; if (k && keys.indexOf(k) < 0) keys.push(k); });
-    if (mode === 'group') ia.forEach(function (c) { if (c.row.group && keys.indexOf(c.row.group) < 0) keys.push(c.row.group); });
 
     var siftCard = '';
-    if (ss.length || ia.length) {
+    if (ss.length || (mode === 'mixer' && ia.some(function (c) { return c.mixerFill; }))) {
       var modeSeg = '<div class="seg" id="sum-mode">' + modes.map(function (m) {
         var on = m[0] === mode;
         return '<button type="button" data-smode="' + m[0] + '"' + (on ? ' class="is-on"' : '') + ' aria-pressed="' + (on ? 'true' : 'false') + '">' + m[1] + '</button>';
@@ -381,23 +404,88 @@
             '<td class="' + cvClass(avg(rated.map(function (x) { return x.c.cvBot; })), st) + '">' + T.fix(avg(rated.map(function (x) { return x.c.cvBot; })), 2) + '</td><td>' + pct(rated.filter(function (x) { return x.c.unif === 'Однородно'; }).length, rated.length) + '</td>' +
             '<td>' + pct(rows.filter(function (x) { return x.c.struct === 'В норме'; }).length, rows.length) + '</td>';
           if (mode === 'group') {
-            var mine = ia.filter(function (c) { return c.row.group === k; });
-            t += '<td>' + T.fix(avg(rows.map(function (x) { return x.c.pef; })), 1) + '</td><td>' + T.fix(avg(rows.map(function (x) { return x.c.pendf; })), 1) + '</td>' +
-              '<td>' + T.fix(avg(mine.map(function (c) { return c.dmi; })), 1) + '</td><td>' + T.fix(avg(mine.map(function (c) { return c.refpct; })), 1) + '</td>';
+            t += '<td>' + T.fix(avg(rows.map(function (x) { return x.c.pef; })), 1) + '</td><td>' + T.fix(avg(rows.map(function (x) { return x.c.pendf; })), 1) + '</td>';
+          } else if (mode === 'mixer') {
+            var fillSamples = rows.filter(function (x) { return x.c.mixerFill; }).map(function (x) {
+              return { pct: x.c.mixerFill.fillPct, ok: x.c.mixerFill.status === 'ok' };
+            });
+            ia.forEach(function (c) {
+              if (c.mixerFill && intakeMixerSplit(c.row).indexOf(k) >= 0) {
+                fillSamples.push({ pct: c.mixerFill.pct, ok: c.mixerFill.status === 'ok' });
+              }
+            });
+            var avgFill = avg(fillSamples.map(function (f) { return f.pct; }));
+            var fillSt = T.isNum(avgFill) ? T.mixerFillStatus(avgFill, st) : null;
+            var fillCell = T.isNum(avgFill) ? ('<td class="' + (fillSt ? fillSt.level : '') + '">' + T.fix(avgFill, 0) + '</td>') : '<td></td>';
+            t += '<td>' + T.fix(avg(rows.map(function (x) { return x.s.mixmin; })), 1) + '</td><td>' + T.fix(avg(rows.map(function (x) { return x.s.loadkg; })), 0) + '</td>' +
+              fillCell + '<td>' + pct(fillSamples.filter(function (f) { return f.ok; }).length, fillSamples.length) + '</td>';
           } else {
-            t += '<td>' + T.fix(avg(rows.map(function (x) { return x.s.mixmin; })), 1) + '</td><td>' + T.fix(avg(rows.map(function (x) { return x.s.loadkg; })), 0) + '</td>';
+            var opFills = rows.filter(function (x) { return x.c.mixerFill; }).map(function (x) { return x.c.mixerFill.fillPct; });
+            var opAvgFill = avg(opFills);
+            var opSt = T.isNum(opAvgFill) ? T.mixerFillStatus(opAvgFill, st) : null;
+            t += '<td>' + T.fix(avg(rows.map(function (x) { return x.s.mixmin; })), 1) + '</td><td>' + T.fix(avg(rows.map(function (x) { return x.s.loadkg; })), 0) + '</td>' +
+              '<td class="' + (opSt ? opSt.level : '') + '">' + T.fix(opAvgFill, 0) + '</td>';
           }
           return t + '</tr>';
         }).join('');
-        tblHtml = '<div class="tbl-wrap"><table><thead><tr><th>' + curMode[2] + '</th><th>Замесов</th><th>CV 8 мм</th><th>CV 4 мм + поддон</th><th>Однородных</th><th>В норме по структуре</th>' +
-          (mode === 'group' ? '<th>&gt; 4 мм, %</th><th>peNDF, % СВ</th><th>СВ/гол, кг</th><th>Остаток, %</th>' : '<th>Смешивание, мин</th><th>Загрузка, кг</th>') + '</tr></thead><tbody>' + bodyRows + '</tbody></table></div>';
+        tblHtml = '<div class="tbl-wrap"><table><thead><tr><th>' + curMode[2] + '</th><th>Просевов</th><th>CV 8 мм</th><th>CV 4 мм + поддон</th><th>Однородных</th><th>В норме по структуре</th>' +
+          (mode === 'group' ? '<th>&gt; 4 мм, %</th><th>peNDF, % СВ</th>'
+            : (mode === 'mixer' ? '<th>Смешивание, мин</th><th>Загрузка, кг</th><th>Загрузка, %</th><th>Загр. в норме</th>'
+              : '<th>Смешивание, мин</th><th>Загрузка, кг</th><th>Загрузка, %</th>')) + '</tr></thead><tbody>' + bodyRows + '</tbody></table></div>';
       } else {
-        var emptyWhy = mode === 'mixer'
-          ? 'Миксеры за этот период не указаны — заполняйте поле «Миксер» в параметрах замеса TMR, чтобы сравнивать однородность по технике.'
-          : 'Операторы за этот период не указаны — заполняйте поле «Оператор» в параметрах замеса TMR, чтобы сравнивать смешивание по сменам.';
+        var emptyWhy = mode === 'group'
+          ? 'Просевов TMR за этот период ещё нет.'
+          : (mode === 'mixer'
+            ? 'Миксеры за этот период не указаны — заполняйте «Миксер» в просеве или подтяните раздачи из Kepler в «Потреблении».'
+            : 'Операторы за этот период не указаны — заполняйте поле «Оператор» в параметрах просева TMR, чтобы сравнивать смешивание по сменам.');
         tblHtml = '<div class="empty"><b>Данных пока нет</b>' + emptyWhy + '</div>';
       }
       siftCard = '<div class="card"><div class="card-head"><h2>Просевы TMR</h2>' + modeSeg + '</div>' + tblHtml + '</div>';
+    }
+
+    var intakeTable = '';
+    if (ia.length) {
+      var iGroups = [];
+      st.groups.forEach(function (g) { if (ia.some(function (c) { return c.row.group === g; })) iGroups.push(g); });
+      ia.forEach(function (c) { if (c.row.group && iGroups.indexOf(c.row.group) < 0) iGroups.push(c.row.group); });
+      var iBody = iGroups.map(function (g) {
+        var rows = ia.filter(function (c) { return c.row.group === g; });
+        var dmiRows = rows.filter(function (c) { return T.isNum(c.dmi); });
+        var refOk = dmiRows.filter(function (c) { return c.verdict === 'В норме'; }).length;
+        var mfPcts = rows.filter(function (c) { return c.mixerFill; }).map(function (c) { return c.mixerFill.pct; });
+        var mfAvg = avg(mfPcts);
+        var mfSt = T.isNum(mfAvg) ? T.mixerFillStatus(mfAvg, st) : null;
+        return '<tr><td class="l"><a href="#/group/' + encodeURIComponent(g) + '"><b>' + esc(g) + '</b></a></td><td>' + rows.length + '</td>' +
+          '<td>' + T.fix(avg(rows.map(function (c) { return c.row.heads; })), 0) + '</td>' +
+          '<td>' + T.fix(avg(rows.map(function (c) { return c.row.fed; })), 0) + '</td>' +
+          '<td><b>' + T.fix(avg(dmiRows.map(function (c) { return c.dmi; })), 1) + '</b></td>' +
+          '<td>' + T.fix(avg(dmiRows.map(function (c) { return c.refpct; })), 1) + '</td>' +
+          '<td>' + pct(refOk, dmiRows.length) + '</td>' +
+          '<td class="' + (mfSt ? mfSt.level : '') + '">' + T.fix(mfAvg, 0) + '</td></tr>';
+      }).join('');
+      intakeTable = '<div class="card"><h2>Потребление за период</h2><div class="tbl-wrap"><table><thead><tr><th>Группа</th><th>Суток</th><th>Голов ср.</th><th>Роздано ср., кг</th><th>СВ/гол, кг</th><th>Остаток, %</th><th>Ост. в норме</th><th>Миксер ср., %</th></tr></thead><tbody>' + iBody + '</tbody></table></div></div>';
+    }
+
+    var forageTable = '';
+    if (forageSs.length) {
+      var fKeys = [], fByKey = {};
+      forageSs.forEach(function (x) {
+        var obj = x.s.group || 'Без объекта', kd = x.s.kind || 'Корм';
+        var k = obj + '|' + kd;
+        if (!fByKey[k]) { fByKey[k] = { obj: obj, kind: kd, rows: [] }; fKeys.push(k); }
+        fByKey[k].rows.push(x);
+      });
+      var fBody = fKeys.map(function (k) {
+        var it = fByKey[k], rows = it.rows;
+        var okCnt = rows.filter(function (x) { return x.c.struct === 'В норме'; }).length;
+        return '<tr><td class="l"><a href="#/dm/' + encodeURIComponent(it.obj) + '"><b>' + esc(C.feedLabel(it.obj, st)) + '</b></a></td><td class="l">' + esc(it.kind) + '</td><td>' + rows.length + '</td>' +
+          '<td>' + T.fix(avg(rows.map(function (x) { return x.c.mean[0]; })), 1) + '</td>' +
+          '<td>' + T.fix(avg(rows.map(function (x) { return x.c.mean[1]; })), 1) + '</td>' +
+          '<td>' + T.fix(avg(rows.map(function (x) { return x.c.mean[2]; })), 1) + '</td>' +
+          '<td>' + T.fix(avg(rows.map(function (x) { return x.c.mean[3]; })), 1) + '</td>' +
+          '<td>' + pct(okCnt, rows.length) + '</td></tr>';
+      }).join('');
+      forageTable = '<div class="card"><h2>Просевы объёмистых кормов</h2><div class="tbl-wrap"><table><thead><tr><th>Корм / яма</th><th class="l">Вид</th><th>Просевов</th><th>19 мм, %</th><th>8 мм, %</th><th>4 мм, %</th><th>Поддон, %</th><th>В норме</th></tr></thead><tbody>' + fBody + '</tbody></table></div></div>';
     }
 
     var walkTable = '';
@@ -456,8 +544,8 @@
       dmTable = '<div class="card"><h2>СВ кормов за период</h2><div class="tbl-wrap"><table><thead><tr><th>Корм / группа</th><th class="l">Вид</th><th>Замеров</th><th>Среднее СВ, %</th><th>Мин–макс, %</th><th>В рационе, %</th><th>Нужно обновл. в Kepler</th></tr></thead><tbody>' + dBody + '</tbody></table></div></div>';
     }
 
-    var body = siftCard + walkTable + manureTable + dmTable;
-    var hasAnyData = allSessions.length > 0 || S.list('intake').length > 0 || S.list('walk').length > 0 || S.list('manure').length > 0 || S.list('dm').length > 0;
+    var body = siftCard + intakeTable + forageTable + walkTable + manureTable + dmTable;
+    var hasAnyData = allSessions.length > 0 || forageAll.length > 0 || S.list('intake').length > 0 || S.list('walk').length > 0 || S.list('manure').length > 0 || S.list('dm').length > 0;
     var pBtn = function (days, label) {
       var key = days ? String(days) : 'all';
       var on = period.preset === key;

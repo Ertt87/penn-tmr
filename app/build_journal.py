@@ -417,7 +417,7 @@ def build(path, demo=False, src=None):
     wb.set_properties({
         'title': 'Анализ кормления' + (' (демо)' if demo else ''),
         'subject': 'Пенсильванское сито 19 / 8 / 4 мм: структура, однородность, сортировка, СВ кормов',
-        'comments': 'Версия 2.0 от 30.11.2026. Сгенерировано build_journal.py',
+        'comments': 'Версия 2.2.0 от 08.12.2026. Сгенерировано build_journal.py',
     })
     wb.set_calc_mode('auto')
 
@@ -962,8 +962,9 @@ def build(path, demo=False, src=None):
                            (5, 'нижнее, не менее, %', norms[2]), (7, 'крахмал, до, %', norms[3])):
         ws.write(1, col, text, F(align='right', **CALC))
         ws.write_number(1, col + 1, val, F(bold=True, align='center', **INP))
-    ws.write(1, 9, 'Источник норм: распространённые ориентиры для дойных коров (верхнее до 10 %, среднее до 20 %, нижнее от 50 %); '
-                   'крахмал до 3 % — University of Wisconsin Extension. Жёлтые ячейки можно менять.', hint)
+    ws.write(1, 9, 'Стандарт Nasco: сита 4,76 / 3,18 / 1,59 мм. Дойные и мол. 3–9 мес.: 10 / 20 / 50 %; '
+                   'новотел: верх до 20 %; сухостой 1 и тёлки ≥ 9 мес.: верх до 15 %, ср. до 25 %; '
+                   'крахмал ≤ 3 % — UW-Madison. Жёлтые ячейки можно менять.', hint)
     NT, NM, NB, NS = '$C$2', '$E$2', '$G$2', '$I$2'
     mh = dict(date='Дата', group='Группа', top='Верхнее сито, г', mid='Среднее сито, г', bot='Нижнее сито, г', starch='Крахмал, %',
               marks='Что видно на ситах', cows='Коров в пробе', comment='Комментарий', total='Всего, г', ptop='Верхнее, %',
@@ -1117,8 +1118,8 @@ def build(path, demo=False, src=None):
         SN, SA, LP, FP = f'$Q{r}', f'$R{r}', f'$S{r}', f'$T{r}'
         ws.write_formula(r0, WI['rum_n'], f'=IF(AND({row_ok},{has_rum}),{cw}+{rs},"")', c0)
         ws.write_formula(r0, WI['rum_pct'], f'=IF(ISNUMBER({RN}),{cw}/{RN}*100,"")', c1)
-        rt_ = f'IF({C}="Телята 3–6 мес.",50,IF({C}="Молодняк 6–9 мес.",55,{WR_T}))'
-        rm_ = f'IF({C}="Телята 3–6 мес.",40,IF({C}="Молодняк 6–9 мес.",45,{WR_M}))'
+        rt_ = f'IF({C}="Новотел",55,IF({C}="Телята 3–6 мес.",50,IF({C}="Молодняк 6–9 мес.",55,{WR_T})))'
+        rm_ = f'IF({C}="Новотел",45,IF({C}="Телята 3–6 мес.",40,IF({C}="Молодняк 6–9 мес.",45,{WR_M})))'
         ws.write_formula(r0, WI['rum_verdict'], (
             f'=IF(NOT(ISNUMBER({RP})),"",IF({RP}<{rm_},"Низкая жвачка",'
             f'IF({RP}<{rt_},"Ниже цели","В норме")))'), ct)
@@ -1126,9 +1127,9 @@ def build(path, demo=False, src=None):
         ws.write_formula(r0, WI['sc_avg'], f'=IF(ISNUMBER({SN}),({s1}+2*{s2}+3*{s3}+4*{s4}+5*{s5})/{SN},"")', w_c2)
         ws.write_formula(r0, WI['loose_pct'], f'=IF(ISNUMBER({SN}),({s1}+{s2})/{SN}*100,"")', c1)
         ws.write_formula(r0, WI['firm_pct'], f'=IF(ISNUMBER({SN}),({s4}+{s5})/{SN}*100,"")', c1)
-        lo = f'IF({C}="Сух 2",2.8,IF(OR(LEFT({C},3)="Сух",{C}="Молодняк 9–12 мес.",{C}="Тёлки > 12 мес. / нетели"),{WD_LO},IF({C}="Молодняк 6–9 мес.",2.8,{WS_LO})))'
-        hi = f'IF({C}="Сух 2",3.5,IF(OR(LEFT({C},3)="Сух",{C}="Молодняк 9–12 мес.",{C}="Тёлки > 12 мес. / нетели"),{WD_HI},IF({C}="Молодняк 6–9 мес.",3.5,{WS_HI})))'
-        chk_loose = f'AND(OR({C}="Дойные",{C}="Новотел",{C}="Телята 3–6 мес.",{C}="Молодняк 6–9 мес."),{LP}>{W_LSE})'
+        lo = f'IF({C}="Новотел",2.2,IF({C}="Сух 2",2.8,IF(OR(LEFT({C},3)="Сух",{C}="Молодняк 9–12 мес.",{C}="Тёлки > 12 мес. / нетели"),{WD_LO},IF({C}="Молодняк 6–9 мес.",2.8,{WS_LO}))))'
+        hi = f'IF({C}="Новотел",3.0,IF({C}="Сух 2",3.5,IF(OR(LEFT({C},3)="Сух",{C}="Молодняк 9–12 мес.",{C}="Тёлки > 12 мес. / нетели"),{WD_HI},IF({C}="Молодняк 6–9 мес.",3.5,{WS_HI}))))'
+        chk_loose = f'OR(AND({C}="Новотел",{LP}>MAX({W_LSE},35)),AND(OR({C}="Дойные",{C}="Телята 3–6 мес.",{C}="Молодняк 6–9 мес."),{LP}>{W_LSE}))'
         ws.write_formula(r0, WI['sc_verdict'], (
             f'=IF(NOT(ISNUMBER({SN})),"",'
             f'IF(OR({s1}/{SN}*100>=10,{SA}<{lo}-0.3),"Жидкий навоз",'
@@ -1195,8 +1196,8 @@ def build(path, demo=False, src=None):
     ws.write(1, 0, 'Порог:', lbl)
     ws.write(1, 1, 'корректировка в миксере, ±п.п.', F(align='right', **CALC))
     ws.write_number(1, 2, dm_thr, F(bold=True, align='center', num_format='0.0', **INP))
-    ws.write(1, 4, 'Penn State Extension: траншея — силос/сенаж 30–35 %, зерносенаж 30–40 %; рукав — 30–40 %; '
-                   'рулоны — 40–50 %; готовый TMR — 45–55 %. Порог ±2 п.п. — рабочий, можно менять в C2.', hint)
+    ws.write(1, 4, 'Penn State / NASEM: траншея — силос/сенаж 30–35 %, зерносенаж 30–40 %; рукав — 30–40 %; '
+                   'рулоны в плёнке — 40–55 %; солома — 84–92 %; готовый TMR — 45–55 %. Порог ±2 п.п. — рабочий, можно менять в C2.', hint)
     DM_THR = '$C$2'
     dmh = dict(
         date='Дата', feed='Корм / траншея', crop='Вид корма', storage='Хранение', method='Способ',
@@ -1251,14 +1252,14 @@ def build(path, demo=False, src=None):
         ws.write_formula(r0, DMI['op_status'], (
             f'=IF(NOT(ISNUMBER({DMc})),"",IF(NOT(ISNUMBER({Del})),"СВ рациона не задано",'
             f'IF(ABS({Del})<={DM_THR},"В допуске",IF({App}="Да","Скорректировано","Нужна корректировка"))))'), ct)
-        # Справочная норма Penn State Extension (табл. 4 From Harvest to Feed + TMR 45-55 %, солома 84-90 %)
+        # Справочная норма Penn State Extension (табл. 4 From Harvest to Feed + Baleage 40-55 %, солома 84-92 %, TMR 45-55 %)
         lo_expr = (f'IF({C}="Готовый TMR",45,IF({C}="Дроблёная солома",84,'
-                   f'IF(AND(OR({C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"),'
+                   f'IF(AND(OR({C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)",{C}="Зерносенаж (однолетние)"),'
                    f'{D_}="Рулоны в плёнке"),40,IF(OR({C}="Кукурузный силос",{C}="Сенаж (люцерна / бобовые)",'
                    f'{C}="Сенаж (злаки / травы)",{C}="Зерносенаж (однолетние)"),30,""))))')
-        hi_expr = (f'IF({C}="Готовый TMR",55,IF({C}="Дроблёная солома",90,'
-                   f'IF(AND(OR({C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"),'
-                   f'{D_}="Рулоны в плёнке"),50,IF(OR({C}="Зерносенаж (однолетние)",'
+        hi_expr = (f'IF({C}="Готовый TMR",55,IF({C}="Дроблёная солома",92,'
+                   f'IF(AND(OR({C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)",{C}="Зерносенаж (однолетние)"),'
+                   f'{D_}="Рулоны в плёнке"),55,IF(OR({C}="Зерносенаж (однолетние)",'
                    f'AND({D_}="Рукав",OR({C}="Кукурузный силос",{C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"))),40,'
                    f'IF(OR({C}="Кукурузный силос",{C}="Сенаж (люцерна / бобовые)",{C}="Сенаж (злаки / травы)"),35,"")))))')
         ws.write_formula(r0, DMI['psu_norm'], f'=IF(NOT(ISNUMBER({DMc})),"",IF({lo_expr}="","—",{lo_expr}&"–"&{hi_expr}&" %"))', cg)
@@ -1509,7 +1510,7 @@ def build(path, demo=False, src=None):
     ws.write_formula(5, HC, (
         f'=IF({KR}="","",'
         f'IF(AND({TCc}=1,ISNUMBER({NN}),{NN}<{N_REC}),"Проб меньше "&{N_REC}&" — оценка однородности ориентировочная. ","")'
-        f'&IF(AND(ISNUMBER({DMc}),{DMc}<{DM_MIN}),"СВ ниже "&{DM_MIN}&" % — просев может быть неточным. ","")'
+        f'&IF(AND({TCc}=1,ISNUMBER({DMc}),{DMc}<{DM_MIN}),"СВ ниже "&{DM_MIN}&" % — просев может быть неточным. ","")'
         f'&IF(AND(ISNUMBER({m["D"]}),{m["D"]}>{TOP_MAX}),"На сите 19 мм больше "&{TOP_MAX}&" % — средний размер частиц неточен. ","")'
         f'&IF(AND(ISNUMBER({NN}),{NN}>{RPT_PTS}),"Показаны первые {RPT_PTS} проб из "&{NN}&". ","")'
         f'&IF(AND(ISNUMBER({NREF}),{NREF}>{RPT_REF}),"Показаны первые {RPT_REF} пробы остатков из "&{NREF}&". ",""))'))
@@ -2002,7 +2003,7 @@ def build(path, demo=False, src=None):
     gr = F(text_wrap=True, valign='top', bg_color='#F2F2F2', border=1, border_color='#BFBFBF')
     lines = [
         (h1, 'Анализ кормления — Пенсильванское сито 19 / 8 / 4 мм' + (' (ДЕМО-ДАННЫЕ)' if demo else '')),
-        (hint, 'Версия 1.9 от 30.11.2026. Заменяет файл «Пенсельванское сито.xlsx»: те же расчёты Penn State, '
+        (hint, 'Версия 2.2.0 от 08.12.2026. Заменяет файл «Пенсельванское сито.xlsx»: те же расчёты Penn State, '
                'плюс журнал, однородность смешивания, сортировка, потребление, обход группы (жвачка и навоз 1–5), промывка навоза и контроль СВ кормов.'),
         (None, ''),
         (h2, 'ЦВЕТА'),
@@ -2082,7 +2083,8 @@ def build(path, demo=False, src=None):
         (tx, 'Penn State Extension. TMR Management – Ensuring Formulated Rations Make it to the Bunk (обновлено 03.12.2024). '
              'https://extension.psu.edu/tmr-management-ensuring-formulated-rations-make-it-to-the-bunk'),
         (tx, 'Oelberg T., Stone W. Monitoring Total Mixed Rations and Feed Delivery Systems. Vet Clin Food Anim. 2014; 30: 721–744.'),
-        (tx, 'Oelberg T. What Can Be Learned From TMR Audits? WCDS Advances in Dairy Technology. 2016; 28: 273–286.'),
+        (tx, 'Oelberg T. What Can Be Learned From TMR Audits? WCDS Advances in Dairy Technology. 2016; 28: 273–286 (в т.ч. заполнение бункера вертикального миксера 40–85 %, оптимум 60–85 %).'),
+        (tx, 'Purdue Extension / Kuhn / Trioliet: рекомендации по загрузке вертикальных шнековых TMR-миксеров (20 % свободного объёма, недогруз < 30–40 %, перегруз > 90–95 %).'),
         (tx, 'Grant R. Ruminations on ration particle size. Hoard\'s Dairyman, 18.04.2022. https://hoards.com/article-31849-ruminations-on-ration-particle-size.html'),
         (tx, 'Coon R.E., Duffield T.F., DeVries T.J. Effect of straw particle size on sorting behavior, ruminal fermentation, and milk production. J. Dairy Sci. 2018; 101: 6375–6387 (солома).'),
         (tx, 'Havekes C.D., Duffield T.F., Carpenter A.J., DeVries T.J. Effects of wheat straw chop length in high-straw dry cow diets. J. Dairy Sci. 2020; 103: 254–271 (солома).'),

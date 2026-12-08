@@ -304,7 +304,7 @@
       if (seriesRecs.length >= 2) {
         var cfg = S.findFeed(chartFeed);
         var lastC = seriesRecs[seriesRecs.length - 1].calc;
-        var norm = T.dmNormFor(lastC.crop, lastC.storage, cfg);
+        var norm = T.dmNormFor(lastC.crop, lastC.storage, cfg, lastC.group, st);
         var ratVal = cfg && T.isNum(cfg.rationDm) ? cfg.rationDm : lastC.rationDm;
         var bands = (T.isNum(norm.lo) && T.isNum(norm.hi)) ? [{ from: norm.lo, to: norm.hi }] : [];
         var lines = T.isNum(ratVal) ? [{ name: 'в рационе ' + T.fmt(ratVal, 1) + ' %', val: ratVal, color: Ch.C.corn }] : [];

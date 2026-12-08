@@ -22,12 +22,21 @@
   ];
   var GROUP_TYPE_LABEL = {};
   GROUP_TYPES.forEach(function (tp) { GROUP_TYPE_LABEL[tp[0]] = tp[1]; });
-  var HEIFER_TMR_NORMS = {
-    heif_3_6:  { sieves: [1, 5, 25, 45, 20, 35, 30, 45], pef: [55, 70] },
-    heif_6_9:  { sieves: [3, 10, 30, 50, 15, 30, 25, 40], pef: [60, 75] },
-    heif_9_12: { sieves: [5, 15, 35, 55, 15, 30, 15, 35], pef: [65, 85] },
-    heif_12:   { sieves: [8, 20, 35, 55, 15, 30, 10, 30], pef: [70, 90] }
+  var GROUP_TMR_NORMS = {
+    dry1:      { sieves: [5, 15, 35, 55, 10, 25, 15, 35], pef: [65, 85], peNdf: [25, 35] },
+    dry2:      { sieves: [3, 10, 35, 55, 10, 25, 20, 35], pef: [65, 80], peNdf: [22, 30] },
+    heif_3_6:  { sieves: [0, 5, 25, 45, 20, 35, 30, 45],  pef: [55, 70], peNdf: [16, 22] },
+    heif_6_9:  { sieves: [2, 10, 30, 50, 15, 30, 25, 40], pef: [60, 75], peNdf: [18, 25] },
+    heif_9_12: { sieves: [4, 15, 35, 55, 15, 30, 15, 35], pef: [65, 85], peNdf: [22, 30] },
+    heif_12:   { sieves: [5, 18, 35, 55, 15, 30, 10, 30], pef: [70, 90], peNdf: [24, 34] }
   };
+  var HEIFER_TMR_NORMS = {
+    heif_3_6:  GROUP_TMR_NORMS.heif_3_6,
+    heif_6_9:  GROUP_TMR_NORMS.heif_6_9,
+    heif_9_12: GROUP_TMR_NORMS.heif_9_12,
+    heif_12:   GROUP_TMR_NORMS.heif_12
+  };
+  var VERTICAL_MIXER_FILL_SOURCE = 'T. Oelberg & W. Stone (Diamond V TMR Audit); Penn State Extension; Purdue Extension; Kuhn / Trioliet (вертикальные шнековые миксеры)';
 
   // Значения по умолчанию и их источники — те же, что на листе «Настройки» книги.
   function defaults() {
@@ -47,23 +56,33 @@
         cvTarget: 2.5, cvLimit: 5, nMin: 5, nRec: 10, sortThr: 5,
         pefMin: 60, pefMax: 70, peMin: 19, peMax: 23,
         wMin: 350, wMax: 550, topMax: 8, dmMin: 45,
+        mixerFillMinBad: 30, mixerFillMinWarn: 40, mixerFillMaxOk: 85, mixerFillMaxWarn: 95,
         d: [30, 12.33, 5.66, 2],
         refMin: 1, refMax: 3, refFreshMin: 3, refFreshMax: 5, refDryMin: 0.5, refDryMax: 2,
         refDry2Min: 2, refDry2Max: 4,
         refHeif3Min: 2, refHeif3Max: 4, refHeif6Min: 1, refHeif6Max: 3,
         refHeif9Min: 0.5, refHeif9Max: 2, refHeif12Min: 0.5, refHeif12Max: 2
       },
-      // промывка навоза: нормы долей остатка на трёх ситах и подписи сит
-      m: { topMax: 10, midMax: 20, botMin: 50, starchMax: 3, lagDays: 3, sieves: ['4,76 мм', '2,38 мм', '1,59 мм'] },
+      // промывка навоза: нормы долей остатка на трёх ситах и подписи сит (Nasco Digestion Analyzer: 3/16", 1/8", 1/16")
+      m: {
+        topMax: 10, topFreshMax: 20, topDryMax: 15,
+        midMax: 20, midDryMax: 25,
+        botMin: 50, starchMax: 3, lagDays: 3,
+        sieves: ['4,76 мм', '3,18 мм', '1,59 мм']
+      },
       // контроль сухого вещества основных кормов (нормы: Penn State Extension)
       dm: { adjThr: 2, repDiffMax: 2, remindDays: 3 },
       // обход группы: подсчёт жвачки и балльная оценка консистенции навоза (1–5)
       w: {
         rumTarget: 60, rumMin: 50, rumCowsMin: 30,
+        rumFreshTarget: 55, rumFreshMin: 45,
         rumHeif3Target: 50, rumHeif3Min: 40,
         rumHeif6Target: 55, rumHeif6Min: 45,
         bolusMin: 55, bolusMax: 70, bolusWarn: 50,
-        scoreMin: 2.5, scoreMax: 3.2, scoreDryMin: 3.0, scoreDryMax: 3.8,
+        bolusHeif3Min: 45, bolusHeif3Max: 65, bolusHeif3Warn: 40,
+        scoreMin: 2.5, scoreMax: 3.2,
+        scoreFreshMin: 2.2, scoreFreshMax: 3.0, looseFreshMax: 35,
+        scoreDryMin: 3.0, scoreDryMax: 3.8,
         scoreDry2Min: 2.8, scoreDry2Max: 3.5,
         scoreHeif3Min: 2.5, scoreHeif3Max: 3.2,
         scoreHeif6Min: 2.8, scoreHeif6Max: 3.5,
@@ -122,47 +141,99 @@
     return Math.pow(10, Math.sqrt(s / 100));
   }
 
-  function mixerVolumeFor(mixer, st) {
+  function mixerSpecFor(mixer, st) {
     var specs = st && st.mixerSpecs;
-    if (!specs || !mixer || !specs[mixer]) return null;
-    var raw = typeof specs[mixer] === 'number' ? specs[mixer] : specs[mixer].volumeM3;
-    return (isNum(raw) && raw > 0) ? raw : null;
-  }
-
-  function mixerFillCalc(loadkg, volumeM3, dm) {
-    if (!isNum(loadkg) || loadkg <= 0 || !isNum(volumeM3) || volumeM3 <= 0) return null;
-    var density = loadkg / volumeM3;
-    var dmDensity = (isNum(dm) && dm > 0) ? (loadkg * dm / 100 / volumeM3) : null;
-    var status = 'ok', label = 'В рабочей зоне', level = 'good';
-    if (density > 360) {
-      status = 'overload';
-      label = 'Перегруз бункера';
-      level = density > 400 ? 'bad' : 'warn';
-    } else if (density < 100) {
-      status = 'underload';
-      label = 'Малый замес';
-      level = 'warn';
+    if (!specs || !mixer || !specs[mixer]) return { volumeM3: null, maxKg: null };
+    var raw = specs[mixer];
+    if (typeof raw === 'number') {
+      return { volumeM3: (isNum(raw) && raw > 0) ? raw : null, maxKg: null };
     }
     return {
-      volumeM3: volumeM3,
+      volumeM3: (isNum(raw.volumeM3) && raw.volumeM3 > 0) ? raw.volumeM3 : null,
+      maxKg: (isNum(raw.maxKg) && raw.maxKg > 0) ? raw.maxKg : null
+    };
+  }
+
+  function mixerVolumeFor(mixer, st) {
+    return mixerSpecFor(mixer, st).volumeM3;
+  }
+
+  function mixerMaxKgFor(mixer, st) {
+    var sp = mixerSpecFor(mixer, st);
+    if (sp.maxKg) return sp.maxKg;
+    if (sp.volumeM3) return Math.round(sp.volumeM3 * 360);
+    return null;
+  }
+
+  function mixerFillStatus(fillPct, st) {
+    if (!isNum(fillPct) || fillPct <= 0) return null;
+    var P = (st && st.p) || defaults().p;
+    var minBad = isNum(P.mixerFillMinBad) ? P.mixerFillMinBad : 30;
+    var minWarn = isNum(P.mixerFillMinWarn) ? P.mixerFillMinWarn : 40;
+    var maxOk = isNum(P.mixerFillMaxOk) ? P.mixerFillMaxOk : 85;
+    var maxWarn = isNum(P.mixerFillMaxWarn) ? P.mixerFillMaxWarn : 95;
+    if (fillPct < minBad) return { status: 'underload', label: 'Недогруз', level: 'bad' };
+    if (fillPct < minWarn) return { status: 'underload', label: 'Малый замес', level: 'warn' };
+    if (fillPct <= maxOk) return { status: 'ok', label: 'В рабочей зоне', level: 'good' };
+    if (fillPct <= maxWarn) return { status: 'high', label: 'Близко к перегрузу', level: 'warn' };
+    return { status: 'overload', label: 'Перегруз бункера', level: 'bad' };
+  }
+
+  function mixerFillCalc(loadkg, volumeM3, dm, maxKg, st) {
+    var vol = (isNum(volumeM3) && volumeM3 > 0) ? volumeM3 : null;
+    var specMax = (isNum(maxKg) && maxKg > 0) ? maxKg : null;
+    var effMaxKg = specMax || (vol ? vol * 360 : null);
+    if (!isNum(loadkg) || loadkg <= 0 || !effMaxKg) return null;
+    var fillPct = loadkg / effMaxKg * 100;
+    var density = vol ? (loadkg / vol) : null;
+    var dmDensity = (density !== null && isNum(dm) && dm > 0) ? (loadkg * dm / 100 / vol) : null;
+    var stInfo = mixerFillStatus(fillPct, st) || { status: 'ok', label: 'В рабочей зоне', level: 'good' };
+    return {
+      volumeM3: vol,
+      maxKg: effMaxKg,
+      maxKgSource: specMax ? 'spec' : 'volume',
       loadkg: loadkg,
+      fillPct: fillPct,
       density: density,
       dmDensity: dmDensity,
-      status: status,
-      label: label,
-      level: level
+      status: stInfo.status,
+      label: stInfo.label,
+      level: stInfo.level
+    };
+  }
+
+  function tmrProfileFor(group, st) {
+    var cfg = st || defaults();
+    var P = cfg.p || defaults().p;
+    var gt = group ? groupTypeFor(group, cfg) : 'lact';
+    var pr = GROUP_TMR_NORMS[gt];
+    if (pr && cfg.activeNorm !== 'TMR — свои нормы') {
+      return {
+        custom: false,
+        groupProfile: true,
+        groupType: gt,
+        sieves: pr.sieves,
+        pef: pr.pef,
+        peNdf: pr.peNdf,
+        label: 'PSPS · ' + GROUP_TYPE_LABEL[gt]
+      };
+    }
+    var sets = cfg.normSets || defaults().normSets;
+    var active = cfg.activeNorm || 'TMR — Penn State';
+    return {
+      custom: active === 'TMR — свои нормы',
+      groupProfile: false,
+      groupType: gt,
+      sieves: sets[active] || sets['TMR — Penn State'],
+      pef: [P.pefMin, P.pefMax],
+      peNdf: [P.peMin, P.peMax],
+      label: active
     };
   }
 
   function normsFor(kind, st, group) {
     if (kind === 'TMR') {
-      if (group && st) {
-        var gt = groupTypeFor(group, st);
-        if (isHeiferGroupType(gt) && st.activeNorm !== 'TMR — свои нормы') {
-          return HEIFER_TMR_NORMS[gt].sieves;
-        }
-      }
-      return st.normSets[st.activeNorm] || st.normSets['TMR — Penn State'];
+      return tmrProfileFor(group, st).sieves;
     }
     return st.forage[kind] || [null, null, null, null, null, null, null, null];
   }
@@ -202,13 +273,15 @@
   function sessionCalc(session, st) {
     var kind = session.kind || 'TMR';
     var P = st.p, wRange = sampleWeightRange(kind, st);
-    var gt = (kind === 'TMR' && session.group) ? groupTypeFor(session.group, st) : 'lact';
-    var heifTmr = kind === 'TMR' && isHeiferGroupType(gt) && st.activeNorm !== 'TMR — свои нормы';
-    var norms = heifTmr ? HEIFER_TMR_NORMS[gt].sieves : normsFor(kind, st, session.group);
-    var pefRange = heifTmr ? HEIFER_TMR_NORMS[gt].pef : [P.pefMin, P.pefMax];
-    var normLabel = kind === 'TMR' ? (heifTmr ? ('Penn State · ' + GROUP_TYPE_LABEL[gt]) : st.activeNorm) : '';
-    var mixerVol = kind === 'TMR' ? mixerVolumeFor(session.mixer, st) : null;
-    var mixerFill = kind === 'TMR' ? mixerFillCalc(session.loadkg, mixerVol, session.dm) : null;
+    var prof = kind === 'TMR' ? tmrProfileFor(session.group, st) : null;
+    var gt = prof ? prof.groupType : 'lact';
+    var norms = prof ? prof.sieves : normsFor(kind, st, session.group);
+    var pefRange = prof ? prof.pef : [P.pefMin, P.pefMax];
+    var peNdfRange = prof ? prof.peNdf : [P.peMin, P.peMax];
+    var normLabel = prof ? prof.label : '';
+    var mSpec = kind === 'TMR' ? mixerSpecFor(session.mixer, st) : { volumeM3: null, maxKg: null };
+    var mixerVol = mSpec.volumeM3;
+    var mixerFill = kind === 'TMR' ? mixerFillCalc(session.loadkg, mSpec.volumeM3, session.dm, mSpec.maxKg, st) : null;
     var rows = [], refs = [];
     (session.samples || []).forEach(function (s, idx) {
       var c = sampleCalc(s.w);
@@ -223,7 +296,7 @@
       }
     });
     var r = {
-      kind: kind, norms: norms, pefRange: pefRange, normLabel: normLabel, groupType: gt,
+      kind: kind, norms: norms, pefRange: pefRange, peNdfRange: peNdfRange, normLabel: normLabel, groupType: gt,
       mixerVol: mixerVol, mixerFill: mixerFill,
       wRange: wRange, rows: rows, refRows: refs, n: rows.length, nref: refs.length
     };
@@ -292,15 +365,24 @@
     // замечания
     var notes = [];
     if (kind === 'TMR' && r.n && r.n < P.nRec) notes.push('Проб меньше ' + P.nRec + ' — оценка однородности ориентировочная.');
-    if (isNum(session.dm) && session.dm < P.dmMin) notes.push('СВ ниже ' + P.dmMin + ' % — просев может быть неточным.');
+    if (kind === 'TMR' && isNum(session.dm) && session.dm < P.dmMin) notes.push('СВ ниже ' + P.dmMin + ' % — просев может быть неточным.');
     if (r.mean && r.mean[0] > P.topMax) notes.push('На сите 19 мм больше ' + P.topMax + ' % — средний размер частиц неточен.');
-    if (kind === 'TMR' && r.mean && r.mean[2] > 20 && r.pef8 < 45) {
+    var s4Hi = isNum(norms[5]) ? norms[5] : 20;
+    var pef8Min = isHeiferGroupType(gt) ? ((isNum(norms[0]) ? norms[0] : 0) + (isNum(norms[2]) ? norms[2] : 0)) : 45;
+    if (kind === 'TMR' && r.mean && r.mean[2] > s4Hi && r.pef8 < pef8Min) {
       notes.push('На сите 4 мм ' + fmt(r.mean[2], 1) + ' %, а крупнее 8 мм всего ' + fmt(r.pef8, 1) + ' % — зерно и гранулы на 4 мм могут завышать оценку peNDF.');
     }
-    if (mixerFill && mixerFill.status === 'overload') {
-      notes.push('Высокая загрузка миксера: ' + fmt(mixerFill.density, 0) + ' кг/м³ (' + fmt(session.loadkg, 0) + ' кг на ' + fmt(mixerVol, 1) + ' м³) — возможен перегруз бункера и плохое прокручивание верхнего слоя.');
-    } else if (mixerFill && mixerFill.status === 'underload') {
-      notes.push('Малая загрузка миксера: ' + fmt(mixerFill.density, 0) + ' кг/м³ (' + fmt(session.loadkg, 0) + ' кг на ' + fmt(mixerVol, 1) + ' м³) — малый замес может сбрасываться со шнека и хуже смешиваться.');
+    if (mixerFill) {
+      var mfCap = isNum(mixerFill.density)
+        ? (fmt(mixerFill.density, 0) + ' кг/м³, ' + fmt(session.loadkg, 0) + ' кг на ' + fmt(mixerVol, 1) + ' м³')
+        : (fmt(session.loadkg, 0) + ' из ' + fmt(mixerFill.maxKg, 0) + ' кг');
+      if (mixerFill.status === 'overload') {
+        notes.push('Перегруз вертикального миксера: ' + fmt(mixerFill.fillPct, 0) + ' % (' + mfCap + ') — мало места над шнеками, возможна «шапка» и плохое смешивание верхнего слоя.');
+      } else if (mixerFill.status === 'high') {
+        notes.push('Высокая загрузка вертикального миксера: ' + fmt(mixerFill.fillPct, 0) + ' % (' + mfCap + ') — близко к верхнему пределу (оптимум 60–85 %), следите за порядком загрузки.');
+      } else if (mixerFill.status === 'underload') {
+        notes.push('Малая загрузка вертикального миксера: ' + fmt(mixerFill.fillPct, 0) + ' % (' + mfCap + ') — малый замес хуже доходит до верхних витков шнека.');
+      }
     }
     if (rows.some(function (x) { return x.weightWarn; })) notes.push('Есть пробы с навеской вне ' + wRange.min + '–' + wRange.max + ' г.');
     r.notes = notes;
@@ -326,7 +408,14 @@
       c.pendf = c.pef * avgNdf / 100;
       c.pendf8 = c.pef8 * avgNdf / 100;
     }
-    c.fl = flags(c.mean, c.norms || normsFor(c.kind || 'TMR', st));
+    var prof = (c.kind || 'TMR') === 'TMR' ? tmrProfileFor(last.s.group, st) : null;
+    c.norms = prof ? prof.sieves : (c.norms || normsFor(c.kind || 'TMR', st, last.s.group));
+    if (prof) {
+      c.pefRange = prof.pef;
+      c.peNdfRange = prof.peNdf;
+      c.normLabel = prof.label;
+    }
+    c.fl = flags(c.mean, c.norms);
     c.struct = verdictText(c.fl);
 
     var worstItem = null;
@@ -380,12 +469,12 @@
     }
     var g = String(group || '');
     if (/новотел|раздой\s*0|fresh/i.test(g)) return 'fresh';
-    if (/сух\S*\s*2|поздн\S*\s*сух|предотел|транзит|close[\s-]*up|dry\s*2/i.test(g)) return 'dry2';
+    if (/сух\S*\s*2|поздн\S*\s*сух|предотел|перед\s+от[её]л|транзит|close[\s-]*up|dry\s*2/i.test(g)) return 'dry2';
     if (/(?:^|\D)(?:2\s*[–-]\s*4|3\s*[–-]\s*[456]|4\s*[–-]\s*[56]|5\s*[–-]\s*7)(?:\D|$)|телят/i.test(g)) return 'heif_3_6';
     if (/(?:^|\D)(?:6\s*[–-]\s*(?:8|9|12)|7\s*[–-]\s*[89]|8\s*[–-]\s*9)(?:\D|$)/i.test(g)) return 'heif_6_9';
     if (/(?:^|\D)(?:8\s*[–-]\s*10|9\s*[–-]\s*(?:11|12)|10\s*[–-]\s*(?:11|12))(?:\D|$)/i.test(g)) return 'heif_9_12';
-    if (/(?:^|\D)(?:1[2-9]\s*[–+-]\s*\d*|2[0-4]\s*[–-]\s*2\d)(?:\D|$)|>\s*12|старш\S*\s*(тел|молодн)|т[её]лк\S*\s*1[2-9]/i.test(g)) return 'heif_12';
-    if (/сухост|сух|нетел|dry/i.test(g)) return 'dry1';
+    if (/(?:^|\D)(?:1[2-9]\s*[–-]\s*(?:1[3-9]|2[0-9])|1[2-9]\+|2[0-4]\s*[–-]\s*2[0-9])(?:\D|$)|>\s*12|старш\S*\s*(тел|молодн)|т[её]лк\S*\s*1[2-9]|нетел/i.test(g)) return 'heif_12';
+    if (/сухост|сух|dry/i.test(g)) return 'dry1';
     return 'lact';
   }
 
@@ -432,6 +521,42 @@
     return map[stage] || [P.refMin, P.refMax];
   }
 
+  function intakeMixerFill(row, st) {
+    if (!row) return null;
+    if (isNum(row.mixerFillPct) && row.mixerFillPct > 0) {
+      var mfSt = mixerFillStatus(row.mixerFillPct, st);
+      if (!mfSt) return null;
+      return {
+        pct: row.mixerFillPct,
+        minPct: (isNum(row.mixerFillMinPct) && row.mixerFillMinPct > 0) ? row.mixerFillMinPct : null,
+        maxPct: (isNum(row.mixerFillMaxPct) && row.mixerFillMaxPct > 0) ? row.mixerFillMaxPct : null,
+        mixer: row.mixer || '',
+        batchKg: (isNum(row.batchKg) && row.batchKg > 0) ? row.batchKg : null,
+        batchCount: (isNum(row.batchCount) && row.batchCount > 0) ? Math.round(row.batchCount) : null,
+        status: mfSt.status,
+        label: mfSt.label,
+        level: mfSt.level
+      };
+    }
+    if (row.mixer && isNum(row.batchKg) && row.batchKg > 0) {
+      var mSp = mixerSpecFor(row.mixer, st);
+      var mFc = mixerFillCalc(row.batchKg, mSp.volumeM3, row.dm, mSp.maxKg, st);
+      if (!mFc) return null;
+      return {
+        pct: Math.round(mFc.fillPct * 10) / 10,
+        minPct: null,
+        maxPct: null,
+        mixer: row.mixer,
+        batchKg: row.batchKg,
+        batchCount: (isNum(row.batchCount) && row.batchCount > 0) ? Math.round(row.batchCount) : null,
+        status: mFc.status,
+        label: mFc.label,
+        level: mFc.level
+      };
+    }
+    return null;
+  }
+
   // Потребление: одна группа за сутки.
   function intakeCalc(row, st) {
     var r = { valid: false, check: '' };
@@ -453,6 +578,7 @@
     r.stage = stage;
     r.refNorm = [refLo, refHi];
     r.feddm = row.fed * row.dm / 100 / row.heads;
+    r.mixerFill = intakeMixerFill(row, st);
     if (!has(row.ref)) { r.valid = true; r.check = 'Нет остатков — потребление не считается'; return r; }
     var dmi = (row.fed * row.dm - row.ref * (has(row.refdm) ? row.refdm : row.dm)) / 100 / row.heads;
     if (dmi < 0) { r.check = 'Потребление СВ меньше нуля — проверьте массу и СВ остатков'; return r; }
@@ -533,7 +659,13 @@
     if (session.mixer) who.push('миксер ' + session.mixer + (c.mixerVol ? ' (' + fmt(c.mixerVol, 1) + ' м³)' : ''));
     if (session.oper) who.push('оператор ' + session.oper);
     if (isNum(session.mixmin)) who.push('смешивание ' + fmt(session.mixmin, 1) + ' мин');
-    if (isNum(session.loadkg)) who.push('загрузка ' + fmt(session.loadkg, 0) + ' кг' + (c.mixerFill ? ' (' + fmt(c.mixerFill.density, 0) + ' кг/м³)' : ''));
+    if (isNum(session.loadkg)) {
+      var fillTxt = '';
+      if (c.mixerFill) {
+        fillTxt = (isNum(c.mixerFill.density) ? ' (' + fmt(c.mixerFill.density, 0) + ' кг/м³)' : '') + ' · ' + fmt(c.mixerFill.fillPct, 0) + ' %';
+      }
+      who.push('загрузка ' + fmt(session.loadkg, 0) + ' кг' + fillTxt);
+    }
     if (who.length) L.push(who.join(', '));
     if (!c.n) { L.push('Проб свежего корма нет.'); return L.join('\n'); }
     L.push('');
@@ -564,10 +696,15 @@
     var h = {};
     if (c.kind === 'TMR' && /Неоднородно|Допустимо/.test(c.unif)) {
       var fillPrefix = '';
-      if (c.mixerFill && c.mixerFill.status === 'overload') {
-        fillPrefix = 'Загрузка миксера ' + fmt(c.mixerFill.density, 0) + ' кг/м³ (бункер ' + fmt(c.mixerFill.volumeM3, 1) + ' м³) — вероятен перегруз и «шапка» в верхней части. ';
+      if (c.mixerFill && (c.mixerFill.status === 'overload' || c.mixerFill.status === 'high')) {
+        var densH = isNum(c.mixerFill.density) ? (fmt(c.mixerFill.density, 0) + ' кг/м³, ') : '';
+        var capH = c.mixerFill.volumeM3 ? ('бункер ' + fmt(c.mixerFill.volumeM3, 1) + ' м³') : ('макс. ' + fmt(c.mixerFill.maxKg, 0) + ' кг');
+        fillPrefix = 'Загрузка миксера ' + fmt(c.mixerFill.fillPct, 0) + ' % (' + densH + capH + ') — ' +
+          (c.mixerFill.status === 'overload' ? 'вероятен перегруз вертикального шнека и «шапка» в верхней части. ' : 'высокое заполнение бункера. ');
       } else if (c.mixerFill && c.mixerFill.status === 'underload') {
-        fillPrefix = 'Загрузка миксера всего ' + fmt(c.mixerFill.density, 0) + ' кг/м³ (бункер ' + fmt(c.mixerFill.volumeM3, 1) + ' м³) — малый замес хуже удерживается на шнеках. ';
+        var densU = isNum(c.mixerFill.density) ? (fmt(c.mixerFill.density, 0) + ' кг/м³, ') : '';
+        var capU = c.mixerFill.volumeM3 ? ('бункер ' + fmt(c.mixerFill.volumeM3, 1) + ' м³') : ('макс. ' + fmt(c.mixerFill.maxKg, 0) + ' кг');
+        fillPrefix = 'Загрузка миксера всего ' + fmt(c.mixerFill.fillPct, 0) + ' % (' + densU + capU + ') — малый замес хуже удерживается на вертикальных шнеках. ';
       }
       h.unif = fillPrefix + 'Что проверить: время смешивания после последнего компонента (обычно 3–5 мин), не перегружен ли миксер, износ ножей и шнеков, ровно ли стоит миксер, порядок загрузки.';
     }
@@ -613,9 +750,23 @@
   // ------------------------------------------------------------ промывка навоза
   var MARKS = [['grainWhole', 'целое зерно'], ['grainCracked', 'дроблёное зерно'], ['longFiber', 'длинное волокно'], ['mucin', 'слизь'], ['gas', 'пузырьки газа']];
 
+  function manureNormsFor(stage, st) {
+    var M = (st && st.m) || defaults().m;
+    var topMax = isNum(M.topMax) ? M.topMax : 10;
+    var topFreshMax = isNum(M.topFreshMax) ? M.topFreshMax : 20;
+    var topDryMax = isNum(M.topDryMax) ? M.topDryMax : 15;
+    var midMax = isNum(M.midMax) ? M.midMax : 20;
+    var midDryMax = isNum(M.midDryMax) ? M.midDryMax : 25;
+    var botMin = isNum(M.botMin) ? M.botMin : 50;
+    if (stage === 'fresh') return [topFreshMax, midMax, botMin];
+    if (stage === 'dry1' || stage === 'heif_9_12' || stage === 'heif_12') return [topDryMax, midDryMax, botMin];
+    if (stage === 'dry2') return [topDryMax, midMax, botMin];
+    return [topMax, midMax, botMin];
+  }
+
   // Одна сборная проба группы: массы остатка на трёх ситах -> доли и оценка.
   function manureCalc(row, st) {
-    var M = st.m, r = { valid: false, check: '' }, w = row.w || [];
+    var M = (st && st.m) || defaults().m, r = { valid: false, check: '' }, w = row.w || [];
     if (!row.date) r.check = 'Нет даты';
     else if (!row.group) r.check = 'Нет группы';
     else if (w.length !== 3 || !w.every(isNum)) r.check = 'Нужны все три массы (пустое сито — 0)';
@@ -623,10 +774,15 @@
     else if (isNum(row.starch) && (row.starch < 0 || row.starch > 100)) r.check = 'Крахмал должен быть от 0 до 100 %';
     else if (isNum(row.cows) && row.cows <= 0) r.check = 'Число коров должно быть больше нуля';
     if (r.check) return r;
+    var hasExplicitType = Boolean(st && st.groupTypes && row.group && normalizeGroupType(st.groupTypes[row.group]));
+    var stage = hasExplicitType ? groupTypeFor(row.group, st) : (normalizeGroupType(row.stage) || groupTypeFor(row.group, st));
+    var mn = manureNormsFor(stage, st);
     r.valid = true;
+    r.stage = stage;
+    r.norms = mn;
     r.total = w[0] + w[1] + w[2];
     r.p = w.map(function (x) { return x / r.total * 100; });
-    r.fl = [r.p[0] > M.topMax ? 1 : 0, r.p[1] > M.midMax ? 1 : 0, r.p[2] < M.botMin ? -1 : 0];
+    r.fl = [r.p[0] > mn[0] ? 1 : 0, r.p[1] > mn[1] ? 1 : 0, r.p[2] < mn[2] ? -1 : 0];
     var names = ['верхнее', 'среднее', 'нижнее'], out = [];
     r.fl.forEach(function (f, i) { if (f) out.push(names[i] + (f < 0 ? ' ↓' : ' ↑')); });
     r.verdict = out.length ? out.join(' ') : 'В норме';
@@ -653,7 +809,10 @@
   function walkNormsFor(stage, st) {
     var W = (st && st.w) || defaults().w;
     var rumTarget = W.rumTarget, rumMin = W.rumMin;
-    if (stage === 'heif_3_6') {
+    if (stage === 'fresh') {
+      rumTarget = isNum(W.rumFreshTarget) ? W.rumFreshTarget : 55;
+      rumMin = isNum(W.rumFreshMin) ? W.rumFreshMin : 45;
+    } else if (stage === 'heif_3_6') {
       rumTarget = isNum(W.rumHeif3Target) ? W.rumHeif3Target : 50;
       rumMin = isNum(W.rumHeif3Min) ? W.rumHeif3Min : 40;
     } else if (stage === 'heif_6_9') {
@@ -661,6 +820,7 @@
       rumMin = isNum(W.rumHeif6Min) ? W.rumHeif6Min : 45;
     }
     var scoreMap = {
+      fresh: [isNum(W.scoreFreshMin) ? W.scoreFreshMin : 2.2, isNum(W.scoreFreshMax) ? W.scoreFreshMax : 3.0],
       dry1: [W.scoreDryMin, W.scoreDryMax],
       dry2: [isNum(W.scoreDry2Min) ? W.scoreDry2Min : 2.8, isNum(W.scoreDry2Max) ? W.scoreDry2Max : 3.5],
       heif_3_6: [isNum(W.scoreHeif3Min) ? W.scoreHeif3Min : 2.5, isNum(W.scoreHeif3Max) ? W.scoreHeif3Max : 3.2],
@@ -668,11 +828,20 @@
       heif_9_12: [isNum(W.scoreHeif9Min) ? W.scoreHeif9Min : 3.0, isNum(W.scoreHeif9Max) ? W.scoreHeif9Max : 3.8],
       heif_12: [isNum(W.scoreHeif12Min) ? W.scoreHeif12Min : 3.0, isNum(W.scoreHeif12Max) ? W.scoreHeif12Max : 3.8]
     };
+    var checkLooseMax = stage === 'lact' || stage === 'fresh' || stage === 'heif_3_6' || stage === 'heif_6_9';
+    var looseMax = checkLooseMax
+      ? (stage === 'fresh' ? (isNum(W.looseFreshMax) ? W.looseFreshMax : 35) : W.looseMax)
+      : null;
+    var bolus = stage === 'heif_3_6'
+      ? [isNum(W.bolusHeif3Min) ? W.bolusHeif3Min : 45, isNum(W.bolusHeif3Max) ? W.bolusHeif3Max : 65, isNum(W.bolusHeif3Warn) ? W.bolusHeif3Warn : 40]
+      : [W.bolusMin, W.bolusMax, W.bolusWarn];
     return {
       rumTarget: rumTarget,
       rumMin: rumMin,
       scoreNorm: scoreMap[stage] || [W.scoreMin, W.scoreMax],
-      checkLooseMax: stage === 'lact' || stage === 'fresh' || stage === 'heif_3_6' || stage === 'heif_6_9'
+      checkLooseMax: checkLooseMax,
+      looseMax: looseMax,
+      bolus: bolus
     };
   }
 
@@ -728,6 +897,9 @@
     r.rumVerdict = '—';
     r.rumLowSample = false;
     r.chewsPerBolus = isNum(row.chewsPerBolus) ? row.chewsPerBolus : null;
+    r.bolusRange = [wNorm.bolus[0], wNorm.bolus[1]];
+    r.bolusWarn = wNorm.bolus[2];
+    r.looseMax = wNorm.looseMax;
     r.bolusFl = 0;
 
     if (hasRum) {
@@ -737,7 +909,7 @@
       r.rumLowSample = rumTotal < W.rumCowsMin;
     }
     if (r.chewsPerBolus !== null) {
-      r.bolusFl = r.chewsPerBolus < W.bolusWarn ? -2 : (r.chewsPerBolus < W.bolusMin ? -1 : (r.chewsPerBolus > W.bolusMax ? 1 : 0));
+      r.bolusFl = r.chewsPerBolus < wNorm.bolus[2] ? -2 : (r.chewsPerBolus < wNorm.bolus[0] ? -1 : (r.chewsPerBolus > wNorm.bolus[1] ? 1 : 0));
     }
 
     var scoreNorm = wNorm.scoreNorm;
@@ -774,7 +946,7 @@
       else if (r.varied) r.scoreVerdict = 'Разброс баллов';
       else if (r.scoreAvg < lo) r.scoreVerdict = 'Ниже нормы (жидковат)';
       else if (r.scoreAvg > hi) r.scoreVerdict = 'Выше нормы (густоват)';
-      else if (wNorm.checkLooseMax && r.loosePct > W.looseMax) r.scoreVerdict = 'Много жидких (1–2 б.)';
+      else if (wNorm.checkLooseMax && r.loosePct > wNorm.looseMax) r.scoreVerdict = 'Много жидких (1–2 б.)';
       else r.scoreVerdict = 'В норме';
       r.scoreLowSample = scoreTotal < W.scoreCowsMin;
     }
@@ -898,17 +1070,18 @@
       var wc = lastW.c, wr = lastW.row, wTag = 'обход ' + ruDate(wr.date);
       var fwTag = FW ? 'просев ' + ruDate(FW.s.date) : '';
       var fwPefMin = (FW && FW.c.pefRange) ? FW.c.pefRange[0] : P.pefMin;
-      var fwShort = FW && (FW.c.pef < fwPefMin || (FW.c.pendf !== null && FW.c.pendf < P.peMin));
+      var fwPeMin = (FW && FW.c.peNdfRange) ? FW.c.peNdfRange[0] : P.peMin;
+      var fwShort = FW && (FW.c.pef < fwPefMin || (FW.c.pendf !== null && FW.c.pendf < fwPeMin));
       var fwSort = FW && FW.c.sort && /^Сортировка/.test(FW.c.sort);
       var fwOk = FW && FW.c.struct === 'В норме' && !fwSort;
       var lowRum = wc.hasRum && wc.rumFl === -2;
       var lowBolus = wc.bolusFl === -2;
-      var looseMan = wc.hasScore && (wc.scoreVerdict === 'Жидкий навоз' || wc.loosePct > W.looseMax);
+      var looseMan = wc.hasScore && (wc.scoreVerdict === 'Жидкий навоз' || wc.scoreVerdict === 'Много жидких (1–2 б.)' || (isNum(wc.looseMax) && wc.loosePct > wc.looseMax));
 
       if ((lowRum || lowBolus) && looseMan) {
         var rBasis = [];
         if (wc.hasRum) rBasis.push('жвачка ' + fmt(wc.rumPct, 1) + ' % (< ' + fmt(wc.rumMin || W.rumMin, 0) + ' %)');
-        if (lowBolus) rBasis.push('жеваний/ком ' + fmt(wc.chewsPerBolus, 0) + ' (< ' + fmt(W.bolusWarn, 0) + ')');
+        if (lowBolus) rBasis.push('жеваний/ком ' + fmt(wc.chewsPerBolus, 0) + ' (< ' + fmt(wc.bolusWarn || W.bolusWarn, 0) + ')');
         rBasis.push('навоз ср. ' + fmt(wc.scoreAvg, 2) + ', 1–2 б. ' + fmt(wc.loosePct, 0) + ' %');
         if (FW) rBasis.push(fwTag + ': > 4 мм ' + fmt(FW.c.pef, 1) + ' %' + (FW.c.pendf !== null ? ', peNDF ' + fmt(FW.c.pendf, 1) + ' % СВ' : ''));
         add('bad', 'Риск ацидоза (СХКР): слабая жвачка и жидкий навоз',
@@ -920,8 +1093,9 @@
         if (wc.hasRum && (wc.rumFl < 0 || wc.bolusFl < 0)) {
           var rLvl = (wc.rumFl === -2 || wc.bolusFl === -2) ? 'bad' : 'warn';
           var rB = [];
+          var bRng = wc.bolusRange || [W.bolusMin, W.bolusMax];
           if (wc.hasRum) rB.push('жвачка ' + fmt(wc.rumPct, 1) + ' % (' + wc.chewing + ' из ' + wc.rumTotal + ' гол., цель ≥ ' + fmt(wc.rumTarget || W.rumTarget, 0) + ' %)');
-          if (wc.bolusFl < 0) rB.push('жеваний/ком ' + fmt(wc.chewsPerBolus, 0) + ' (цель ' + fmt(W.bolusMin, 0) + '–' + fmt(W.bolusMax, 0) + ')');
+          if (wc.bolusFl < 0) rB.push('жеваний/ком ' + fmt(wc.chewsPerBolus, 0) + ' (цель ' + fmt(bRng[0], 0) + '–' + fmt(bRng[1], 0) + ')');
           if (FW) rB.push(fwTag + ': > 4 мм ' + fmt(FW.c.pef, 1) + ' %');
           var rWhy = fwShort
             ? 'Корм мелкий — рубцу не хватает длинного волокна для стимуляции жвачки.'
@@ -951,16 +1125,20 @@
 
     if (lastM) {
       var mc = lastM.c, mr = lastM.row;
+      var mTop = mc.norms ? mc.norms[0] : M.topMax;
+      var mMid = mc.norms ? mc.norms[1] : M.midMax;
+      var mBot = mc.norms ? mc.norms[2] : M.botMin;
+      var fPefLo = (F && F.c.pefRange) ? F.c.pefRange[0] : P.pefMin;
+      var fPeLo = (F && F.c.peNdfRange) ? F.c.peNdfRange[0] : P.peMin;
       if (mc.fl[0]) {
-        var base = mTag + ': на верхнем сите ' + fmt(mc.p[0], 1) + ' % при норме до ' + fmt(M.topMax, 1) + ' %' +
-          (mc.fl[1] ? '; на среднем сите ' + fmt(mc.p[1], 1) + ' % (норма ≤ ' + fmt(M.midMax, 1) + ' %)' : '');
+        var base = mTag + ': на верхнем сите ' + fmt(mc.p[0], 1) + ' % при норме до ' + fmt(mTop, 1) + ' %' +
+          (mc.fl[1] ? '; на среднем сите ' + fmt(mc.p[1], 1) + ' % (норма ≤ ' + fmt(mMid, 1) + ' %)' : '');
         if (sortLong) {
           sortMentioned = true;
           add('bad', 'Длинное остаётся на столе и выходит в навозе', 'В остатках длинных частиц больше, чем в розданном корме, а в навозе много крупного остатка. Возможная причина: коровы выбирают мелкое, съеденный рацион беднее структурой, чем розданный, и жвачка хуже перетирает корм.',
             base + '; ' + fTag + ': в остатках 19 мм +' + fmt(F.c.delta[0], 1) + ' п.п.');
-        } else if (F && (F.c.pef < (F.c.pefRange ? F.c.pefRange[0] : P.pefMin) || (F.c.pendf !== null && F.c.pendf < P.peMin))) {
+        } else if (F && (F.c.pef < fPefLo || (F.c.pendf !== null && F.c.pendf < fPeLo))) {
           structMentioned = true;
-          var fPefLo = F.c.pefRange ? F.c.pefRange[0] : P.pefMin;
           add('bad', 'Корму не хватает структуры', 'Корм мелкий, а в навозе много крупного остатка. Возможная причина: мало физически эффективной клетчатки, корм быстро проходит через рубец и не успевает перевариться.',
             base + '; ' + fTag + ': крупнее 4 мм ' + fmt(F.c.pef, 1) + ' % при цели от ' + fmt(fPefLo, 1) + ' %' + (F.c.pendf !== null ? ', peNDF ' + fmt(F.c.pendf, 1) + ' % СВ' : ''));
         } else if (F && F.c.struct === 'В норме' && !(F.c.sort && /^Сортировка/.test(F.c.sort))) {
@@ -972,10 +1150,10 @@
         }
       } else if (mc.fl[1]) {
         add('warn', 'Много остатка на среднем сите', 'Клетчатка переваривается не полностью. Возможная причина: рубец закисляется быстрее, чем успевают работать бактерии, расщепляющие клетчатку.',
-          mTag + ': на среднем сите ' + fmt(mc.p[1], 1) + ' % при норме до ' + fmt(M.midMax, 1) + ' %');
+          mTag + ': на среднем сите ' + fmt(mc.p[1], 1) + ' % при норме до ' + fmt(mMid, 1) + ' %');
       } else if (mc.fl[2]) {
         add('warn', 'Мало остатка на нижнем сите', 'На нижнем сите меньше нормы — клетчатка переваривается не полностью. Сопоставьте со структурой корма и сортировкой.',
-          mTag + ': на нижнем сите ' + fmt(mc.p[2], 1) + ' % при норме от ' + fmt(M.botMin, 1) + ' %');
+          mTag + ': на нижнем сите ' + fmt(mc.p[2], 1) + ' % при норме от ' + fmt(mBot, 1) + ' %');
       }
       var mk = mr.marks || {}, grain = mk.grainWhole || mk.grainCracked;
       if (grain || mc.starchHigh) {
@@ -986,7 +1164,7 @@
           (F && F.c.fl[3] > 0 ? ' В корме при этом много мелкой фракции: возможно, концентраты проходят рубец слишком быстро.' : ''), mTag + ': ' + seen.join(', '));
       }
       if (mk.mucin || mk.gas) add('warn', (mk.mucin ? 'Слизь' : 'Пузырьки газа') + ' в навозе', 'Признак брожения в заднем отделе кишечника: туда попадает непереваренный в рубце корм. Возможные причины: быстрый проход корма, избыток быстрого крахмала, сортировка.' +
-        (F && (F.c.fl[3] > 0 || F.c.pef < P.pefMin || sortLong) ? ' С кормом это согласуется: ' + (sortLong ? 'коровы сортируют корм.' : 'в нём много мелкой фракции.') : ''),
+        (F && (F.c.fl[3] > 0 || F.c.pef < fPefLo || sortLong) ? ' С кормом это согласуется: ' + (sortLong ? 'коровы сортируют корм.' : 'в нём много мелкой фракции.') : ''),
         mTag + ': ' + [mk.mucin ? 'слизь' : '', mk.gas ? 'пузырьки газа' : ''].filter(Boolean).join(', '));
       if (mk.longFiber && !mc.fl[0]) add('info', 'В навозе заметно длинное волокно', 'Доля крупного остатка в норме, но длинные частицы видны. Понаблюдайте в следующих промывках: рост доли на верхнем сите покажет, что жвачки не хватает.', mTag);
     }
@@ -1029,13 +1207,20 @@
         if (!tmrDmBest || d.date > tmrDmBest.date) tmrDmBest = { date: d.date, dm: dc.dm };
       });
       if (tmrDmBest) {
-        if (tmrDmBest.dm > 55) {
+        var tmrFeedsCfg = (st && st.feeds) || [];
+        var tmrCfg = null;
+        for (var fi = 0; fi < tmrFeedsCfg.length; fi++) {
+          var fc = tmrFeedsCfg[fi];
+          if (fc && fc.crop === 'Готовый TMR' && (fc.group === group || fc.name === ('TMR · ' + group))) { tmrCfg = fc; break; }
+        }
+        var tmrNorm = dmNormFor('Готовый TMR', '', tmrCfg, group, st);
+        if (isNum(tmrNorm.hi) && tmrDmBest.dm > tmrNorm.hi) {
           add('warn', 'Сухой TMR усиливает риск сортировки',
-            'СВ готового TMR выше ориентира Penn State (45–55 %): сухой корм коровы легче перебирают на столе, оставляя длинные частицы.',
+            'СВ готового TMR выше ориентира (' + fmt(tmrNorm.lo, 0) + '–' + fmt(tmrNorm.hi, 0) + ' %): сухой корм легче перебирают на столе, оставляя длинные частицы.',
             'СВ TMR ' + ruDate(tmrDmBest.date) + ': ' + fmt(tmrDmBest.dm, 1) + ' %');
-        } else if (tmrDmBest.dm < 45) {
-          add('warn', 'Влажный TMR (< 45 % СВ)',
-            'СВ готового TMR ниже 45 %: повышенная влажность может ограничивать потребление СВ, вызывать вторичную ферментацию на столе и склеивать частицы при просеве.',
+        } else if (isNum(tmrNorm.lo) && tmrDmBest.dm < tmrNorm.lo) {
+          add('warn', 'Влажный TMR (< ' + fmt(tmrNorm.lo, 0) + ' % СВ)',
+            'СВ готового TMR ниже ' + fmt(tmrNorm.lo, 0) + ' %: повышенная влажность может ограничивать потребление СВ, вызывать вторичную ферментацию на столе и склеивать частицы при просеве.',
             'СВ TMR ' + ruDate(tmrDmBest.date) + ': ' + fmt(tmrDmBest.dm, 1) + ' %');
         }
       }
@@ -1134,26 +1319,40 @@
     ['heating', 'греется край'],
     ['newPit', 'новая яма / рукав']
   ];
-  // Нормы СВ (%) строго по Penn State Extension:
+  // Нормы СВ (%) по Penn State Extension:
   // «From Harvest to Feed: Understanding Silage Management», табл. 4 (пересчёт из рекомендуемой влажности: 100 - влажн.),
-  // а для готового TMR — Penn State Extension (45–55 % СВ).
+  // для рулонов в плёнке — Penn State «Making Quality Baleage» (40–55 % СВ), для соломы — NASEM (84–92 % СВ),
+  // а для готового TMR — Penn State Extension (45–55 % СВ) и профили молодняка.
   var DM_NORMS_PSU = {
     'Кукурузный силос':          { bunker: [30, 35], bag: [30, 40], balage: [30, 40] },
-    'Сенаж (люцерна / бобовые)': { bunker: [30, 35], bag: [30, 40], balage: [40, 50] },
-    'Сенаж (злаки / травы)':     { bunker: [30, 35], bag: [30, 40], balage: [40, 50] },
-    'Зерносенаж (однолетние)':   { bunker: [30, 40], bag: [30, 40], balage: [30, 40] },
-    'Дроблёная солома':         { bunker: [84, 90], bag: [84, 90], balage: [84, 90] },
+    'Сенаж (люцерна / бобовые)': { bunker: [30, 35], bag: [30, 40], balage: [40, 55] },
+    'Сенаж (злаки / травы)':     { bunker: [30, 35], bag: [30, 40], balage: [40, 55] },
+    'Зерносенаж (однолетние)':   { bunker: [30, 40], bag: [30, 40], balage: [40, 55] },
+    'Дроблёная солома':         { bunker: [84, 92], bag: [84, 92], balage: [84, 92] },
     'Готовый TMR':               { bunker: [45, 55], bag: [45, 55], balage: [45, 55] },
     'Другой корм':               { bunker: [null, null], bag: [null, null], balage: [null, null] }
   };
+  var TMR_DM_NORMS = {
+    fresh:     [45, 55],
+    lact:      [45, 55],
+    dry1:      [45, 55],
+    dry2:      [45, 55],
+    heif_3_6:  [50, 85],
+    heif_6_9:  [45, 65],
+    heif_9_12: [45, 55],
+    heif_12:   [45, 55]
+  };
+  function tmrDmNormFor(stage) {
+    return (TMR_DM_NORMS[stage] || [45, 55]).slice();
+  }
 
   function dmStoragesForCrop(crop) {
     if (crop === 'Готовый TMR' || crop === 'Дроблёная солома') return [];
-    if (crop === 'Кукурузный силос' || crop === 'Зерносенаж (однолетние)') return DM_STORAGES.slice(0, 2);
+    if (crop === 'Кукурузный силос') return DM_STORAGES.slice(0, 2);
     return DM_STORAGES;
   }
 
-  function dmNormFor(crop, storage, feedCfg) {
+  function dmNormFor(crop, storage, feedCfg, group, st) {
     if (feedCfg && (isNum(feedCfg.minDm) || isNum(feedCfg.maxDm))) {
       return {
         lo: isNum(feedCfg.minDm) ? feedCfg.minDm : null,
@@ -1162,14 +1361,21 @@
         source: 'свои границы хозяйства'
       };
     }
+    if (crop === 'Готовый TMR') {
+      var grp = group || (feedCfg && feedCfg.group) || '';
+      var gt = grp ? groupTypeFor(grp, st) : 'lact';
+      var tPair = tmrDmNormFor(gt);
+      var tSrc = (gt === 'heif_3_6' || gt === 'heif_6_9')
+        ? ('Профильный ориентир TMR (' + GROUP_TYPE_LABEL[gt] + ')')
+        : 'Penn State Extension (TMR)';
+      return { lo: tPair[0], hi: tPair[1], custom: false, source: tSrc };
+    }
     var byCrop = DM_NORMS_PSU[crop] || DM_NORMS_PSU['Другой корм'];
     var stKey = storage && byCrop[storage] ? storage : 'bunker';
     var pair = byCrop[stKey] || [null, null];
-    var src = crop === 'Готовый TMR'
-      ? 'Penn State Extension (TMR)'
-      : crop === 'Дроблёная солома'
-        ? 'Penn State / Cornell (сухая солома 84–90 % СВ)'
-        : (pair[0] !== null ? 'Penn State Extension (From Harvest to Feed, табл. 4)' : '');
+    var src = crop === 'Дроблёная солома'
+      ? 'NASEM / Cornell (сухая солома 84–92 % СВ)'
+      : (pair[0] !== null ? 'Penn State Extension (From Harvest to Feed, табл. 4 / Baleage)' : '');
     return { lo: pair[0], hi: pair[1], custom: false, source: src };
   }
 
@@ -1191,7 +1397,12 @@
     var method = row.method === 'direct' ? 'direct' : 'dry';
     var crop = row.crop || (feedCfg && feedCfg.crop) || 'Кукурузный силос';
     var storage = row.storage || (feedCfg && feedCfg.storage) || 'bunker';
-    var r = { valid: false, check: '', method: method, crop: crop, storage: storage, reps: [] };
+    var grp = row.group || (feedCfg && feedCfg.group) || '';
+    if (!grp && crop === 'Готовый TMR' && row.feed) {
+      var mt = String(row.feed).match(/^TMR\s*[·—-]\s*(.+)$/i);
+      if (mt) grp = mt[1].trim();
+    }
+    var r = { valid: false, check: '', method: method, crop: crop, storage: storage, group: grp, reps: [] };
 
     if (!row.date) { r.check = 'Нет даты'; return r; }
     if (!row.feed || !String(row.feed).trim()) {
@@ -1268,7 +1479,7 @@
       r.diffBatchKg = null;
     }
 
-    var norm = dmNormFor(crop, storage, feedCfg);
+    var norm = dmNormFor(crop, storage, feedCfg, grp, st);
     r.norm = norm;
     r.normFl = (isNum(norm.lo) && dmVal < norm.lo) ? -1 : ((isNum(norm.hi) && dmVal > norm.hi) ? 1 : 0);
     if (!isNum(norm.lo) && !isNum(norm.hi)) r.normStatus = '—';
@@ -1278,18 +1489,20 @@
 
     r.riskHint = '';
     if (r.normFl !== 0) {
+      var loTxt = isNum(norm.lo) ? fmt(norm.lo, 0) + ' %' : 'нижней границы';
+      var hiTxt = isNum(norm.hi) ? fmt(norm.hi, 0) + ' %' : 'верхней границы';
       if (crop === 'Готовый TMR') {
         r.riskHint = r.normFl < 0
-          ? 'СВ готового TMR ниже 45 % — влажная смесь, выше риск вторичной ферментации и неточного разделения на ситах (Penn State Extension).'
-          : 'СВ готового TMR выше 55 % — сухая смесь, коровы сильнее сортируют длинную клетчатку (Penn State Extension).';
+          ? 'СВ готового TMR ниже ' + loTxt + ' — влажная смесь, выше риск вторичной ферментации и неточного разделения на ситах.'
+          : 'СВ готового TMR выше ' + hiTxt + ' — сухая смесь, повышается риск сортировки длинной клетчатки у кормового стола.';
       } else if (crop === 'Дроблёная солома') {
         r.riskHint = r.normFl < 0
-          ? 'СВ соломы ниже 84 % — повышенная влажность, выше риск плесени и самосогревания при хранении.'
-          : 'СВ соломы выше 90 % — очень сухая и ломкая солома, легко переизмельчается в труху при дроблении.';
+          ? 'СВ соломы ниже ' + loTxt + ' — повышенная влажность, выше риск плесени и самосогревания при хранении.'
+          : 'СВ соломы выше ' + hiTxt + ' — очень сухая и ломкая солома, легко переизмельчается в труху при дроблении.';
       } else {
         r.riskHint = r.normFl < 0
-          ? 'Ниже ориентира Penn State — повышенная влажность: выше риск вытекания сока, потерь питательных веществ и клостридиального (маслянокислого) брожения.'
-          : 'Выше ориентира Penn State — слишком сухой корм для этого вида хранения: хуже трамбовка, выше риск согревания на срезе, плесени и потерь СВ.';
+          ? 'Ниже ориентира (' + loTxt + ') — повышенная влажность: выше риск вытекания сока, потерь питательных веществ и клостридиального (маслянокислого) брожения.'
+          : 'Выше ориентира (' + hiTxt + ') — слишком сухой корм для этого вида хранения: хуже трамбовка, выше риск согревания на срезе, плесени и потерь СВ.';
       }
     }
 
@@ -1367,14 +1580,17 @@
   }
 
   return {
-    MARKS: MARKS, manureCalc: manureCalc, groupInsights: groupInsights,
-    GROUP_TYPES: GROUP_TYPES, GROUP_TYPE_LABEL: GROUP_TYPE_LABEL, HEIFER_TMR_NORMS: HEIFER_TMR_NORMS,
+    MARKS: MARKS, manureNormsFor: manureNormsFor, manureCalc: manureCalc, groupInsights: groupInsights,
+    GROUP_TYPES: GROUP_TYPES, GROUP_TYPE_LABEL: GROUP_TYPE_LABEL,
+    GROUP_TMR_NORMS: GROUP_TMR_NORMS, HEIFER_TMR_NORMS: HEIFER_TMR_NORMS, tmrProfileFor: tmrProfileFor,
     isHeiferGroupType: isHeiferGroupType, groupTypeFor: groupTypeFor, intakeRefNormFor: intakeRefNormFor, walkNormsFor: walkNormsFor,
     isKeplerWarehouseName: isKeplerWarehouseName, matchKeplerGroupToLocal: matchKeplerGroupToLocal,
-    mixerVolumeFor: mixerVolumeFor, mixerFillCalc: mixerFillCalc,
+    VERTICAL_MIXER_FILL_SOURCE: VERTICAL_MIXER_FILL_SOURCE,
+    mixerSpecFor: mixerSpecFor, mixerVolumeFor: mixerVolumeFor, mixerMaxKgFor: mixerMaxKgFor, mixerFillStatus: mixerFillStatus, mixerFillCalc: mixerFillCalc,
     MANURE_SCORES: MANURE_SCORES, walkDefaultStage: walkDefaultStage, walkCalc: walkCalc, walkSummaryText: walkSummaryText,
     DM_CROPS: DM_CROPS, DM_STORAGES: DM_STORAGES, DM_STORAGE_LABEL: DM_STORAGE_LABEL, DM_TAGS: DM_TAGS,
-    DM_NORMS_PSU: DM_NORMS_PSU, dmStoragesForCrop: dmStoragesForCrop, dmNormFor: dmNormFor,
+    DM_NORMS_PSU: DM_NORMS_PSU, TMR_DM_NORMS: TMR_DM_NORMS, tmrDmNormFor: tmrDmNormFor,
+    dmStoragesForCrop: dmStoragesForCrop, dmNormFor: dmNormFor,
     cropsForKind: cropsForKind, kindForCrop: kindForCrop, defaultCropForKind: defaultCropForKind,
     sampleWeightRange: sampleWeightRange,
     dmRepCalc: dmRepCalc, dmCalc: dmCalc, dmBoard: dmBoard, dmSummaryText: dmSummaryText,

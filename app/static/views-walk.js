@@ -105,6 +105,7 @@
     var scoreFull = ['водянистый', 'жидкий', 'оптимум', 'плотный', 'твёрдый'];
     var activeGroupLink = cur.group || S.state.lastGroup || '';
 
+    var initWNorm = T.walkNormsFor(cur.stage, st);
     vEl.innerHTML = '<div class="page-head"><div><h1>Обход группы</h1><p>Подсчёт жвачки у лежащих коров и балльная оценка консистенции навоза (1–5) за один проход по секции.</p></div>' +
       ((activeGroupLink || recs.length) ? '<div class="actions">' +
         (recs.length ? '<button class="btn btn-sm only-phone" type="button" id="w-jump">К записям ↓</button>' : '') +
@@ -130,7 +131,7 @@
       '<div class="fields fields-3" style="margin-top:10px">' +
       '<label class="field"><span>Жуют, гол.</span><input type="text" inputmode="numeric" data-rum="chewing" value="' + show(cur.chewing) + '" placeholder="0"></label>' +
       '<label class="field"><span>Не жуют, гол.</span><input type="text" inputmode="numeric" data-rum="resting" value="' + show(cur.resting) + '" placeholder="0"></label>' +
-      '<label class="field"><span>Жеваний на 1 ком</span><input type="text" inputmode="numeric" id="w-bolus" value="' + show(cur.chewsPerBolus) + '" placeholder="' + T.fmt(W.bolusMin, 0) + '–' + T.fmt(W.bolusMax, 0) + '"></label>' +
+      '<label class="field"><span>Жеваний на 1 ком</span><input type="text" inputmode="numeric" id="w-bolus" value="' + show(cur.chewsPerBolus) + '" placeholder="' + T.fmt(initWNorm.bolus[0], 0) + '–' + T.fmt(initWNorm.bolus[1], 0) + '"></label>' +
       '</div></details></div>' +
 
       '<div class="sample" style="margin-top:12px">' +
@@ -362,6 +363,8 @@
       cur.stage = T.groupTypeFor(v, sCur);
       var infoEl = $('#w-gtype-info');
       if (infoEl) infoEl.textContent = C.groupTypeBadge(v, sCur, 'walk');
+      var wNormNow = T.walkNormsFor(cur.stage, sCur);
+      if ($('#w-bolus')) $('#w-bolus').placeholder = T.fmt(wNormNow.bolus[0], 0) + '–' + T.fmt(wNormNow.bolus[1], 0);
       C.dirtyForm = true;
       saveWalkDraft();
       live();
@@ -483,7 +486,7 @@
       savedBanner +
       '<div class="grid cols"><div><div class="card"><h2>' + (manureEdit ? 'Правка записи' : 'Новая промывка') + '</h2><div class="fields">' +
       '<label class="field"><span>Дата</span><input type="date" id="m-date" value="' + esc(cur.date) + '"></label>' +
-      '<label class="field"><span>Группа</span><select id="m-group">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></label>' +
+      '<div class="field"><div class="field-top"><span>Группа</span><span class="muted small" id="m-gtype-info">' + esc(C.groupTypeBadge(cur.group, st, 'manure')) + '</span></div><select id="m-group">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></div>' +
       '<label class="field"><span>Коров в пробе</span><input type="text" inputmode="numeric" id="m-cows" value="' + show(cur.cows) + '" placeholder="10–12"></label>' +
       '<label class="field"><span>Крахмал в навозе, %</span><input type="text" inputmode="decimal" id="m-starch" value="' + show(cur.starch) + '" placeholder="лаборатория"></label></div>' +
       '<div class="sample" style="margin-top:14px"><div class="sample-head"><span class="pt">Остаток на ситах, г</span><span class="spacer"></span><span class="total" id="m-total"></span></div>' +
@@ -568,7 +571,12 @@
     };
 
     $('#m-date').onchange = function (e) { cur.date = e.target.value; if (!manureEdit && cur.date) C.setWorkDate('manure', cur.date); C.dirtyForm = true; live(); };
-    bindSelect($('#m-group'), 'groups', function (v) { cur.group = v; S.state.lastGroup = v; S.LS.set('tmr.lastGroup', v); C.dirtyForm = true; live(); });
+    bindSelect($('#m-group'), 'groups', function (v) {
+      cur.group = v; S.state.lastGroup = v; S.LS.set('tmr.lastGroup', v);
+      var mInfo = $('#m-gtype-info');
+      if (mInfo) mInfo.textContent = C.groupTypeBadge(v, S.settings(), 'manure');
+      C.dirtyForm = true; live();
+    });
     $('#m-cows').oninput = function (e) { cur.cows = num(e.target.value); C.dirtyForm = true; live(); };
     $('#m-starch').oninput = function (e) { cur.starch = num(e.target.value); C.dirtyForm = true; live(); };
     $('#m-comment').oninput = function (e) { cur.comment = e.target.value; C.dirtyForm = true; };

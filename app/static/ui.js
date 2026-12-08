@@ -94,7 +94,7 @@
     }));
   }
   function manureTrays(c, st) {
-    var M = st.m, lim = [[null, M.topMax], [null, M.midMax], [M.botMin, 100]];
+    var M = st.m, lims = c.norms || [M.topMax, M.midMax, M.botMin], lim = [[null, lims[0]], [null, lims[1]], [lims[2], 100]];
     return trayRows(c.p.map(function (v, i) {
       return { name: M.sieves[i] || '', val: v, lo: lim[i][0], hi: lim[i][1], bad: !!c.fl[i], arrow: c.fl[i] ? (c.fl[i] > 0 ? ' ↑' : ' ↓') : '' };
     }));

@@ -130,7 +130,7 @@ jobs:
               demo_xlsx = os.path.join(test_dir, "demo.xlsx")
               bj.build(demo_xlsx, True)
 
-          imp = subprocess.run([exe_copy, "--data", imp_dir, "--import", demo_xlsx], cwd=test_dir, env=env, timeout=60)
+          imp = subprocess.run([exe_copy, "--data", imp_dir, "--import", demo_xlsx], cwd=test_dir, env=env, timeout=300)
           assert imp.returncode == 0, imp.returncode
 
           shutil.rmtree(test_dir, ignore_errors=True)

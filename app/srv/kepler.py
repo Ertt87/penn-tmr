@@ -4,14 +4,19 @@ import json
 import math
 import re
 import socket
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from srv import state
 from srv.validator import _check_iso_date, _is_num
 
 _KEPLER_TAIL_RE = re.compile(r'/(?:admin|api)(?:/.*)?$', re.I)
+_SNAPSHOT_CACHE_LOCK = threading.Lock()
+_SNAPSHOT_CACHE = {}
+_SNAPSHOT_CACHE_MAX = 2000
 
 
 def _normalize_kepler_url(raw_url):
@@ -44,6 +49,8 @@ def configure_kepler(url_val, token_val=None, clear=False):
     cur = state.CONFIG.get('kepler') or {}
     cur_url = str(cur.get('url') or state.KEPLER_DEFAULT_URL).strip() or state.KEPLER_DEFAULT_URL
     norm_url = _normalize_kepler_url(url_val if url_val not in (None, '') else cur_url)
+    with _SNAPSHOT_CACHE_LOCK:
+        _SNAPSHOT_CACHE.clear()
     if clear:
         state.save_config_updates({'kepler': {'url': norm_url, 'token': ''}})
         return kepler_config_public()
@@ -161,30 +168,205 @@ def kepler_fetch_mixers():
     return {'mixers': mixers}
 
 
+def _parse_pos_int(val):
+    try:
+        if not _is_num(val):
+            return None
+        iv = int(round(float(val)))
+        return iv if iv > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _kepler_fetch_snapshot_bodies(base, token, sid_str):
+    if not sid_str:
+        return None
+    ck = (base, sid_str)
+    with _SNAPSHOT_CACHE_LOCK:
+        cached = _SNAPSHOT_CACHE.get(ck)
+    if cached is not None:
+        return cached
+    url = '%s/api/external/v1/feeding-snapshots/%s' % (base, urllib.parse.quote(sid_str, safe=''))
+    try:
+        res = _kepler_request_json(url, token)
+    except state.HttpError:
+        return None
+    data = res.get('data')
+    if not isinstance(data, dict):
+        return None
+    bmap = {}
+    for g in (data.get('groups') or []):
+        if not isinstance(g, dict):
+            continue
+        gid_raw = g.get('group_id')
+        if gid_raw in (None, ''):
+            continue
+        bval = _parse_pos_int(g.get('bodies'))
+        if bval is not None:
+            bmap[str(gid_raw)] = bval
+    with _SNAPSHOT_CACHE_LOCK:
+        if len(_SNAPSHOT_CACHE) >= _SNAPSHOT_CACHE_MAX:
+            oldest_key = next(iter(_SNAPSHOT_CACHE))
+            _SNAPSHOT_CACHE.pop(oldest_key, None)
+        _SNAPSHOT_CACHE[ck] = bmap
+    return bmap
+
+
+def _kepler_resolve_dated_bodies(base, token, date_iso, snap_cands, ordered_ids, gmap):
+    ordered_sids = {}
+    for gid in ordered_ids:
+        raw_cands = snap_cands.get(gid) or []
+        sorted_cands = sorted(
+            raw_cands,
+            key=lambda x: (x[0] or '', int(x[1]) if x[1].isdigit() else 0, x[1]),
+            reverse=True,
+        )
+        uniq = []
+        seen_sid = set()
+        for _, sid_str in sorted_cands:
+            if sid_str and sid_str not in seen_sid:
+                seen_sid.add(sid_str)
+                uniq.append(sid_str)
+        ordered_sids[gid] = uniq
+
+    snap_maps = {}
+
+    def _fetch_sids_batch(sids):
+        to_fetch = []
+        for s in sids:
+            if s in snap_maps:
+                continue
+            with _SNAPSHOT_CACHE_LOCK:
+                cached = _SNAPSHOT_CACHE.get((base, s))
+            if cached is not None:
+                snap_maps[s] = cached
+            elif s not in to_fetch:
+                to_fetch.append(s)
+        if not to_fetch:
+            return
+        if len(to_fetch) == 1:
+            s0 = to_fetch[0]
+            snap_maps[s0] = _kepler_fetch_snapshot_bodies(base, token, s0)
+        else:
+            with ThreadPoolExecutor(max_workers=8) as ex:
+                res_list = list(ex.map(lambda s: _kepler_fetch_snapshot_bodies(base, token, s), to_fetch))
+            for s, bm in zip(to_fetch, res_list):
+                snap_maps[s] = bm
+
+    resolved = {}
+    sources = {}
+
+    # Раунд 1: самый поздний снимок дня по каждой группе.
+    round1_sids = []
+    for gid in ordered_ids:
+        lst = ordered_sids.get(gid) or []
+        if lst and lst[0] not in round1_sids:
+            round1_sids.append(lst[0])
+    if round1_sids:
+        _fetch_sids_batch(round1_sids)
+        for gid in ordered_ids:
+            lst = ordered_sids.get(gid) or []
+            if not lst:
+                continue
+            bm = snap_maps.get(lst[0])
+            if isinstance(bm, dict) and gid in bm:
+                resolved[gid] = bm[gid]
+                sources[gid] = 'snapshot'
+
+    # Раунд 2: резервные более ранние снимки того же дня.
+    round2_sids = []
+    for gid in ordered_ids:
+        if gid in resolved:
+            continue
+        lst = ordered_sids.get(gid) or []
+        for s in lst[1:]:
+            if s not in round2_sids:
+                round2_sids.append(s)
+    if round2_sids:
+        _fetch_sids_batch(round2_sids)
+        for gid in ordered_ids:
+            if gid in resolved:
+                continue
+            lst = ordered_sids.get(gid) or []
+            for s in lst[1:]:
+                bm = snap_maps.get(s)
+                if isinstance(bm, dict) and gid in bm:
+                    resolved[gid] = bm[gid]
+                    sources[gid] = 'snapshot'
+                    break
+
+    # Раунд 3: остатки корма (leftovers) за точную date_iso — только если остались группы без снимка.
+    unresolved = [gid for gid in ordered_ids if gid not in resolved]
+    if unresolved:
+        try:
+            raw_leftovers = _kepler_get_paginated('leftovers', {'date_from': date_iso, 'date_to': date_iso})
+        except state.HttpError:
+            raw_leftovers = []
+        leftover_bodies = {}
+        for row in raw_leftovers:
+            if not isinstance(row, dict):
+                continue
+            if str(row.get('date') or '')[:10] != date_iso:
+                continue
+            for it in (row.get('items') or []):
+                if not isinstance(it, dict):
+                    continue
+                igid = it.get('group_id')
+                if igid in (None, ''):
+                    continue
+                bval = _parse_pos_int(it.get('bodies'))
+                if bval is not None:
+                    leftover_bodies[str(igid)] = bval
+        for gid in unresolved:
+            if gid in leftover_bodies:
+                resolved[gid] = leftover_bodies[gid]
+                sources[gid] = 'leftovers'
+
+    # Раунд 4: fallback на текущий справочник групп.
+    for gid in ordered_ids:
+        if gid not in resolved:
+            resolved[gid] = (gmap.get(gid) or {}).get('bodies')
+            sources[gid] = 'current'
+
+    return resolved, sources
+
+
 def kepler_fetch_daily_unloads(date_iso):
     _check_iso_date(date_iso, 'дата раздачи')
-    groups_list = kepler_fetch_groups()['groups']
+    if not kepler_ready():
+        raise state.HttpError('Интеграция с Kepler не настроена: укажите API-ключ в разделе «Настройки».', 400)
+    k = state.CONFIG['kepler']
+    base = _normalize_kepler_url(k.get('url') or state.KEPLER_DEFAULT_URL)
+    token = str(k.get('token') or '').strip()
+
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        fut_groups = ex.submit(kepler_fetch_groups)
+        fut_mixers = ex.submit(kepler_fetch_mixers)
+        fut_unloads = ex.submit(_kepler_get_paginated, 'unloads', {'date_from': date_iso, 'date_to': date_iso})
+        fut_loads = ex.submit(_kepler_get_paginated, 'loads', {'date_from': date_iso, 'date_to': date_iso})
+
+        groups_list = fut_groups.result()['groups']
+        mixers_list = []
+        mixer_warning = ''
+        try:
+            mixers_list = fut_mixers.result()['mixers']
+        except state.HttpError as e:
+            mixer_warning = str(e)
+        raw_unloads = fut_unloads.result()
+        raw_loads = []
+        try:
+            raw_loads = fut_loads.result()
+        except state.HttpError as e:
+            if not mixer_warning:
+                mixer_warning = str(e)
+
     gmap = {g['id']: g for g in groups_list}
     gorder = [g['id'] for g in groups_list]
-
-    mixers_list = []
-    mixer_warning = ''
-    try:
-        mixers_list = kepler_fetch_mixers()['mixers']
-    except state.HttpError as e:
-        mixer_warning = str(e)
     mmap = {m['id']: m for m in mixers_list}
-
-    raw_unloads = _kepler_get_paginated('unloads', {'date_from': date_iso, 'date_to': date_iso})
-    raw_loads = []
-    try:
-        raw_loads = _kepler_get_paginated('loads', {'date_from': date_iso, 'date_to': date_iso})
-    except state.HttpError as e:
-        if not mixer_warning:
-            mixer_warning = str(e)
 
     agg = {}
     proc_unloads = {}
+    snap_cands = {}
     total_cnt = 0
     for idx, u in enumerate(raw_unloads):
         if not isinstance(u, dict):
@@ -205,6 +387,9 @@ def kepler_fetch_daily_unloads(date_iso):
         if not math.isfinite(w) or w <= 0:
             continue
         total_cnt += 1
+        sid_raw = u.get('snapshot_id')
+        if sid_raw not in (None, ''):
+            snap_cands.setdefault(gid, []).append((occ, str(sid_raw).strip()))
         t_hm = occ[11:16] if len(occ) >= 16 and occ[10] in ('T', ' ') else ''
         pid_raw = u.get('process_id')
         pid = str(pid_raw).strip() if pid_raw not in (None, '') else ('u:%s' % (u.get('id') or idx))
@@ -314,9 +499,15 @@ def kepler_fetch_daily_unloads(date_iso):
     for gid in sorted(agg.keys()):
         if gid not in seen:
             ordered_ids.append(gid)
+    resolved_bodies, bodies_sources = _kepler_resolve_dated_bodies(
+        base, token, date_iso, snap_cands, ordered_ids, gmap
+    )
+    bodies_summary = {'snapshot': 0, 'leftovers': 0, 'current': 0}
     for gid in ordered_ids:
         st_agg = agg[gid]
         grp = gmap.get(gid) or {}
+        b_src = bodies_sources.get(gid, 'current')
+        bodies_summary[b_src] = bodies_summary.get(b_src, 0) + 1
         pids = st_agg['processIds']
         b_objs = [proc_info[p] for p in pids if p in proc_info]
         m_names = []
@@ -333,7 +524,8 @@ def kepler_fetch_daily_unloads(date_iso):
         items.append({
             'groupId': gid,
             'keplerName': grp.get('name') or ('Группа #' + gid),
-            'bodies': grp.get('bodies'),
+            'bodies': resolved_bodies.get(gid),
+            'bodiesSource': b_src,
             'fedKg': round(st_agg['fedKg'], 1),
             'unloadCount': st_agg['unloadCount'],
             'batchCount': len(b_objs),
@@ -356,6 +548,7 @@ def kepler_fetch_daily_unloads(date_iso):
         'groups': groups_list,
         'mixers': mixers_list,
         'batches': batches_list,
+        'bodiesSummary': bodies_summary,
     }
     if mixer_warning:
         res['mixerWarning'] = mixer_warning

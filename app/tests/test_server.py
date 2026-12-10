@@ -975,6 +975,128 @@ class TestExcelTelegramAndImport(ServerTestBase):
         self.assertFalse(cleared['configured'])
         self.assertFalse(self.get_json('/api/info')['kepler'])
 
+    def test_kepler_dated_headcount_snapshots_and_leftovers(self):
+        secret = '3|KP-DATED-HEADS'
+        snap_calls = []
+
+        class DatedKeplerStub(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                auth = self.headers.get('Authorization') or ''
+                if auth != 'Bearer ' + secret:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                parsed = urllib.parse.urlparse(self.path)
+                path = parsed.path
+                if path == '/api/external/v1/feeding-references/groups':
+                    payload = {
+                        'success': True,
+                        'data': [
+                            {'id': 2070, 'name': 'гр 2 ВР', 'bodies': 98, 'norma': 52, 'archived': False},
+                            {'id': 2071, 'name': 'гр 3 ВР', 'bodies': 101, 'norma': 63, 'archived': False},
+                            {'id': 2082, 'name': 'гр 10 СУХ2', 'bodies': 60, 'norma': 124, 'archived': False},
+                            {'id': 2090, 'name': 'гр 22 телки', 'bodies': 120, 'norma': 96, 'archived': False},
+                        ],
+                        'meta': {'per_page': 200, 'count': 4, 'next_cursor': None, 'has_more': False},
+                    }
+                elif path == '/api/external/v1/feeding-references/feed-mixers':
+                    payload = {'success': True, 'data': [], 'meta': {'per_page': 200, 'count': 0, 'next_cursor': None, 'has_more': False}}
+                elif path == '/api/external/v1/loads':
+                    payload = {'success': True, 'data': [], 'meta': {'per_page': 200, 'count': 0, 'next_cursor': None, 'has_more': False}}
+                elif path == '/api/external/v1/unloads':
+                    payload = {
+                        'success': True,
+                        'data': [
+                            # 2070: утренний снимок 501 (104 гол.) и дневной 502 (102 гол.) -> должен победить более поздний 502
+                            {'id': 1, 'process_id': 'p1', 'group_id': 2070, 'snapshot_id': 501, 'weight': 1800, 'occurred_at': '2026-12-02T08:00:00Z', 'data_issues': []},
+                            {'id': 2, 'process_id': 'p2', 'group_id': 2070, 'snapshot_id': 502, 'weight': 2200, 'occurred_at': '2026-12-02T15:00:00Z', 'data_issues': []},
+                            # 2071: поздний снимок 503 вернёт 404 -> откат на ранний снимок 501 (82 гол.)
+                            {'id': 3, 'process_id': 'p3', 'group_id': 2071, 'snapshot_id': 501, 'weight': 1500, 'occurred_at': '2026-12-02T08:10:00Z', 'data_issues': []},
+                            {'id': 4, 'process_id': 'p4', 'group_id': 2071, 'snapshot_id': 503, 'weight': 1600, 'occurred_at': '2026-12-02T16:00:00Z', 'data_issues': []},
+                            # 2082: без snapshot_id -> должен взяться из leftovers (67 гол.)
+                            {'id': 5, 'process_id': 'p5', 'group_id': 2082, 'snapshot_id': None, 'weight': 2100, 'occurred_at': '2026-12-02T09:00:00Z', 'data_issues': []},
+                            # 2090: нет ни снимка, ни leftovers -> fallback на текущий справочник (120 гол., current)
+                            {'id': 6, 'process_id': 'p6', 'group_id': 2090, 'weight': 1900, 'occurred_at': '2026-12-02T09:30:00Z', 'data_issues': []},
+                        ],
+                        'meta': {'per_page': 200, 'count': 6, 'next_cursor': None, 'has_more': False},
+                    }
+                elif path == '/api/external/v1/feeding-snapshots/501':
+                    snap_calls.append('501')
+                    payload = {
+                        'success': True,
+                        'data': {'id': 501, 'groups': [
+                            {'group_id': 2070, 'bodies': 104},
+                            {'group_id': 2071, 'bodies': 82},
+                        ]},
+                    }
+                elif path == '/api/external/v1/feeding-snapshots/502':
+                    snap_calls.append('502')
+                    payload = {
+                        'success': True,
+                        'data': {'id': 502, 'groups': [
+                            {'group_id': 2070, 'bodies': 102},
+                        ]},
+                    }
+                elif path == '/api/external/v1/feeding-snapshots/503':
+                    snap_calls.append('503')
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                elif path == '/api/external/v1/leftovers':
+                    payload = {
+                        'success': True,
+                        'data': [
+                            {'id': 90, 'date': '2026-12-01', 'items': [{'group_id': 2082, 'bodies': 70}]},
+                            {'id': 91, 'date': '2026-12-02', 'items': [{'group_id': 2082, 'bodies': 67}]},
+                        ],
+                        'meta': {'per_page': 200, 'count': 2, 'next_cursor': None, 'has_more': False},
+                    }
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        stub = ThreadingHTTPServer(('127.0.0.1', 0), DatedKeplerStub)
+        threading.Thread(target=stub.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (stub.shutdown(), stub.server_close()))
+        stub_url = 'http://127.0.0.1:%d' % stub.server_address[1]
+        self.post_json('/api/kepler/config', {'url': stub_url, 'token': secret})
+
+        res1 = self.get_json('/api/kepler/unloads?date=2026-12-02')
+        by_id = {it['groupId']: it for it in res1['items']}
+        self.assertEqual(by_id['2070']['bodies'], 102)
+        self.assertEqual(by_id['2070']['bodiesSource'], 'snapshot')
+        self.assertEqual(by_id['2071']['bodies'], 82)
+        self.assertEqual(by_id['2071']['bodiesSource'], 'snapshot')
+        self.assertEqual(by_id['2082']['bodies'], 67)
+        self.assertEqual(by_id['2082']['bodiesSource'], 'leftovers')
+        self.assertEqual(by_id['2090']['bodies'], 120)
+        self.assertEqual(by_id['2090']['bodiesSource'], 'current')
+        self.assertEqual(res1['bodiesSummary'], {'snapshot': 2, 'leftovers': 1, 'current': 1})
+        self.assertEqual(snap_calls.count('502'), 1)
+
+        # Повторный запрос: снимки 501 и 502 берутся из кэша (503 не кэшировался, т.к. 404)
+        snap_calls.clear()
+        res2 = self.get_json('/api/kepler/unloads?date=2026-12-02')
+        self.assertEqual({it['groupId']: it['bodies'] for it in res2['items']}, {'2070': 102, '2071': 82, '2082': 67, '2090': 120})
+        self.assertNotIn('501', snap_calls)
+        self.assertNotIn('502', snap_calls)
+
+        # После перенастройки конфига кэш сбрасывается
+        self.post_json('/api/kepler/config', {'url': stub_url, 'token': secret})
+        snap_calls.clear()
+        self.get_json('/api/kepler/unloads?date=2026-12-02')
+        self.assertIn('502', snap_calls)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

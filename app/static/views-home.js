@@ -524,6 +524,32 @@
         if (!menuEl || !btnMenu) return;
         menuEl.hidden = !open;
         btnMenu.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open && menuEl.getBoundingClientRect && typeof window !== 'undefined') {
+          menuEl.style.left = '';
+          menuEl.style.right = '';
+          var navEl = $('#nav');
+          var navR = navEl && navEl.getBoundingClientRect ? navEl.getBoundingClientRect() : null;
+          var minLeft = (navR && navR.width > 0 && navR.width < window.innerWidth * 0.5 && navR.height > 120 && navR.left <= 2) ? (navR.right + 8) : 8;
+          var maxRight = window.innerWidth - 8;
+          var r = menuEl.getBoundingClientRect();
+          if (r.left < minLeft) {
+            menuEl.style.left = '0';
+            menuEl.style.right = 'auto';
+            r = menuEl.getBoundingClientRect();
+            if (r.right > maxRight) {
+              var shift = Math.max(minLeft - r.left, maxRight - r.right);
+              menuEl.style.left = Math.round(shift) + 'px';
+            }
+          } else if (r.right > maxRight) {
+            menuEl.style.left = 'auto';
+            menuEl.style.right = '0';
+            r = menuEl.getBoundingClientRect();
+            if (r.left < minLeft) {
+              var delta = Math.min(minLeft - r.left, maxRight - r.right);
+              menuEl.style.right = Math.round(-delta) + 'px';
+            }
+          }
+        }
       };
 
       var syncGroupsUi = function (persist) {

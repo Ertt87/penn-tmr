@@ -102,6 +102,26 @@ def validate_record(r):
             _check_num(data.get('mixerFillMinPct'), 'mixerFillMinPct', gt=0, hi=300)
             _check_num(data.get('mixerFillMaxPct'), 'mixerFillMaxPct', gt=0, hi=300)
             _check_num(data.get('batchCount'), 'batchCount', gt=0, hi=100, integer=True)
+            hs = data.get('headsSource')
+            if hs not in (None, '') and hs not in state.VALID_HEADS_SOURCES:
+                raise state.HttpError('Некорректный источник поголовья', 422)
+            hm = data.get('headsManual')
+            if hm is not None and not isinstance(hm, bool):
+                raise state.HttpError('Поле headsManual должно быть логическим', 422)
+            hr = data.get('headsRange')
+            if hr is not None:
+                if not isinstance(hr, list) or len(hr) != 2:
+                    raise state.HttpError('Поле headsRange должно содержать 2 числа', 422)
+                _check_num(hr[0], 'headsRange[0]', gt=0, hi=1000000, integer=True)
+                _check_num(hr[1], 'headsRange[1]', gt=0, hi=1000000, integer=True)
+                if hr[0] > hr[1]:
+                    raise state.HttpError('Минимум headsRange не может быть больше максимума', 422)
+            fe = data.get('fedEstimated')
+            if fe is not None and not isinstance(fe, bool):
+                raise state.HttpError('Поле fedEstimated должно быть логическим', 422)
+            fen = data.get('fedEstimatedNote')
+            if fen not in (None, '') and (not isinstance(fen, str) or len(fen) > 500):
+                raise state.HttpError('Некорректное примечание fedEstimatedNote', 422)
         elif kind == 'manure':
             if data.get('date') not in (None, ''):
                 _check_iso_date(data['date'])

@@ -148,6 +148,18 @@ def export_source(filters=None):
             for k in ('heads', 'fed', 'dm', 'ref', 'refdm', 'comment'):
                 if d.get(k) not in (None, ''):
                     out[k] = d[k]
+            notes = []
+            if d.get('headsSource') == 'current':
+                notes.append('поголовье из тек. справочника Kepler')
+            hr = d.get('headsRange')
+            if isinstance(hr, list) and len(hr) == 2 and _is_num(hr[0]) and _is_num(hr[1]) and int(round(hr[0])) != int(round(hr[1])):
+                notes.append('перевод за сутки: %d–%d гол.' % (int(round(hr[0])), int(round(hr[1]))))
+            if d.get('fedEstimated'):
+                notes.append('раздача оценена по загрузке миксера')
+            if notes:
+                base_comment = str(out.get('comment') or '').strip()
+                tag_note = '[%s]' % '; '.join(notes)
+                out['comment'] = (base_comment + ' ' + tag_note).strip() if base_comment else tag_note
             intake[row] = out
             row += 1
     if row - bj.I0 > bj.N_INT:

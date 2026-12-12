@@ -503,6 +503,229 @@
     return hits.length === 1 ? hits[0] : '';
   }
 
+  function aggregateKeplerItemsByLocal(items, batches, st) {
+    var curSt = st || {};
+    var batchMap = {};
+    (batches || []).forEach(function (b) { if (b && b.processId) batchMap[b.processId] = b; });
+    var byLocal = {}, stillUnmapped = [];
+    (items || []).forEach(function (it) {
+      if (!it) return;
+      var m = (curSt.keplerGroups || {})[it.groupId];
+      var target = '';
+      if (m) {
+        if (m.enabled === false) return;
+        target = m.localGroup || matchKeplerGroupToLocal(it.keplerName, curSt.groups);
+      } else {
+        if (isKeplerWarehouseName(it.keplerName)) return;
+        target = matchKeplerGroupToLocal(it.keplerName, curSt.groups);
+      }
+      if (!target) {
+        stillUnmapped.push(it);
+        return;
+      }
+      if (!byLocal[target]) {
+        byLocal[target] = {
+          group: target,
+          fedKg: 0,
+          bodies: null,
+          bodiesDated: false,
+          bodiesHasCurrent: false,
+          bodiesHasLeftovers: false,
+          bodiesHasAny: false,
+          bodiesPresentCount: 0,
+          bodiesMissingCount: 0,
+          bodiesMissingNames: [],
+          bodiesIncomplete: false,
+          bodiesIncompleteNote: '',
+          bodiesRangeMin: 0,
+          bodiesRangeMax: 0,
+          bodiesHasRange: false,
+          bodiesRange: null,
+          bodiesNotes: [],
+          bodiesNote: '',
+          bodiesSource: '',
+          unloadCount: 0,
+          estimatedCount: 0,
+          estimatedKg: 0,
+          estimatedNotes: [],
+          firstAt: it.firstAt || '',
+          lastAt: it.lastAt || '',
+          processIds: [],
+          fallbackMixers: [],
+          fallbackFills: [],
+          fallbackBatchKgs: []
+        };
+      }
+      var ag = byLocal[target];
+      ag.fedKg = Math.round((ag.fedKg + (isNum(it.fedKg) ? it.fedKg : 0)) * 10) / 10;
+      ag.unloadCount += it.unloadCount || 0;
+      ag.estimatedCount += it.estimatedCount || 0;
+      ag.estimatedKg = Math.round((ag.estimatedKg + (isNum(it.estimatedKg) ? it.estimatedKg : 0)) * 10) / 10;
+      if (it.estimatedNote) ag.estimatedNotes.push(it.estimatedNote);
+      if (isNum(it.bodies) && it.bodies > 0) {
+        var bVal = Math.round(it.bodies);
+        ag.bodies = (ag.bodies || 0) + bVal;
+        ag.bodiesHasAny = true;
+        ag.bodiesPresentCount++;
+        var bSrc = it.bodiesSource || 'current';
+        if (bSrc === 'leftovers') ag.bodiesHasLeftovers = true;
+        else if (bSrc !== 'snapshot') ag.bodiesHasCurrent = true;
+        if (Array.isArray(it.bodiesRange) && it.bodiesRange.length === 2 && isNum(it.bodiesRange[0]) && isNum(it.bodiesRange[1])) {
+          ag.bodiesRangeMin += Math.round(it.bodiesRange[0]);
+          ag.bodiesRangeMax += Math.round(it.bodiesRange[1]);
+          ag.bodiesHasRange = true;
+        } else {
+          ag.bodiesRangeMin += bVal;
+          ag.bodiesRangeMax += bVal;
+        }
+        if (it.bodiesNote) ag.bodiesNotes.push(it.bodiesNote);
+      } else {
+        ag.bodiesMissingCount++;
+        ag.bodiesMissingNames.push(it.keplerName || ('Группа #' + (it.groupId || '')));
+      }
+      if (it.firstAt && (!ag.firstAt || it.firstAt < ag.firstAt)) ag.firstAt = it.firstAt;
+      if (it.lastAt && (!ag.lastAt || it.lastAt > ag.lastAt)) ag.lastAt = it.lastAt;
+      if (Array.isArray(it.processIds)) {
+        it.processIds.forEach(function (pid) { if (pid && ag.processIds.indexOf(pid) < 0) ag.processIds.push(pid); });
+      }
+      if (it.mixer) ag.fallbackMixers.push(it.mixer);
+      if (isNum(it.mixerFillPct)) ag.fallbackFills.push(it.mixerFillPct);
+      if (isNum(it.batchKg)) ag.fallbackBatchKgs.push(it.batchKg);
+    });
+
+    Object.keys(byLocal).forEach(function (grp) {
+      var ag = byLocal[grp];
+      ag.estimatedNote = ag.estimatedNotes.join('; ');
+      ag.bodiesIncomplete = ag.bodiesMissingCount > 0;
+      if (ag.bodiesIncomplete) {
+        ag.bodies = null;
+        ag.bodiesDated = false;
+        ag.bodiesSource = '';
+        ag.bodiesRange = null;
+        ag.bodiesNote = '';
+        ag.bodiesIncompleteNote = 'Нет поголовья в Kepler для: ' + ag.bodiesMissingNames.join(', ') +
+          ' (неполная сумма по объединённым группам не подставлена)';
+      } else {
+        ag.bodiesDated = ag.bodiesPresentCount > 0 && !ag.bodiesHasCurrent;
+        ag.bodiesSource = !ag.bodiesPresentCount ? '' : (ag.bodiesHasCurrent ? 'current' : (ag.bodiesHasLeftovers ? 'leftovers' : 'snapshot'));
+        ag.bodiesRange = (ag.bodiesHasRange && ag.bodiesRangeMin !== ag.bodiesRangeMax) ? [ag.bodiesRangeMin, ag.bodiesRangeMax] : null;
+        ag.bodiesNote = ag.bodiesNotes.join('; ');
+        ag.bodiesIncompleteNote = '';
+      }
+
+      var bObjs = ag.processIds.map(function (pid) { return batchMap[pid]; }).filter(Boolean);
+      var mNames = [], fills = [], bkgs = [];
+      bObjs.forEach(function (bo) {
+        if (bo.mixerName && mNames.indexOf(bo.mixerName) < 0) mNames.push(bo.mixerName);
+        if (isNum(bo.batchKg) && bo.batchKg > 0) bkgs.push(bo.batchKg);
+        var fPct = bo.fillPct;
+        if (!isNum(fPct) && bo.mixerName && isNum(bo.batchKg) && bo.batchKg > 0) {
+          var spB = mixerSpecFor(bo.mixerName, curSt);
+          var fcB = mixerFillCalc(bo.batchKg, spB.volumeM3, null, spB.maxKg, curSt);
+          if (fcB) fPct = Math.round(fcB.fillPct * 10) / 10;
+        }
+        if (isNum(fPct) && fPct > 0) fills.push(fPct);
+      });
+      if (!mNames.length && ag.fallbackMixers.length) {
+        mNames = ag.fallbackMixers.filter(function (x, i, a) { return a.indexOf(x) === i; });
+      }
+      if (!bkgs.length && ag.fallbackBatchKgs.length) bkgs = ag.fallbackBatchKgs;
+      if (!fills.length && ag.fallbackFills.length) fills = ag.fallbackFills;
+      ag.mixer = mNames.join(', ');
+      ag.batchCount = bObjs.length || (ag.fallbackBatchKgs.length || 0);
+      ag.batchKg = bkgs.length ? Math.round(mean(bkgs) * 10) / 10 : null;
+      ag.mixerFillPct = fills.length ? Math.round(mean(fills) * 10) / 10 : null;
+      ag.mixerFillMinPct = fills.length ? Math.min.apply(null, fills) : null;
+      ag.mixerFillMaxPct = fills.length ? Math.max.apply(null, fills) : null;
+    });
+
+    return { byLocal: byLocal, unmapped: stillUnmapped };
+  }
+
+  function mergeKeplerHeads(existing, incoming) {
+    var ex = existing || {}, inc = incoming || {};
+    var exHeads = (isNum(ex.heads) && ex.heads > 0) ? Math.round(ex.heads) : null;
+    var hasDb = Boolean(ex.existingId);
+    var isManual = Boolean(ex.headsManual);
+    if (inc.bodiesIncomplete) {
+      return {
+        heads: exHeads,
+        headsEdited: isManual,
+        headsSource: ex.headsSource || '',
+        headsRange: ex.headsRange || null,
+        headsPrev: null,
+        headsKeplerNote: '',
+        headsIncomplete: true,
+        headsIncompleteNote: inc.bodiesIncompleteNote || '',
+        keplerHeadsHint: null,
+        keplerHeadsSource: '',
+        keplerHeadsRange: null,
+        keplerHeadsNote: '',
+        changed: false,
+        usedCurrent: false,
+        protectedManual: false
+      };
+    }
+    var inB = (isNum(inc.bodies) && inc.bodies > 0) ? Math.round(inc.bodies) : null;
+    if (isManual) {
+      var differs = Boolean(inB && exHeads !== inB);
+      return {
+        heads: exHeads,
+        headsEdited: true,
+        headsSource: 'manual',
+        headsRange: null,
+        headsPrev: null,
+        headsKeplerNote: '',
+        headsIncomplete: false,
+        headsIncompleteNote: '',
+        keplerHeadsHint: differs ? inB : null,
+        keplerHeadsSource: differs ? (inc.bodiesSource || '') : '',
+        keplerHeadsRange: differs ? (inc.bodiesRange || null) : null,
+        keplerHeadsNote: differs ? (inc.bodiesNote || '') : '',
+        changed: false,
+        usedCurrent: false,
+        protectedManual: differs
+      };
+    }
+    if (inB && (inc.bodiesDated || !hasDb)) {
+      var changed = Boolean(hasDb && exHeads !== null && exHeads !== inB);
+      return {
+        heads: inB,
+        headsEdited: false,
+        headsSource: inc.bodiesSource || '',
+        headsRange: inc.bodiesRange || null,
+        headsPrev: changed ? exHeads : null,
+        headsKeplerNote: inc.bodiesNote || '',
+        headsIncomplete: false,
+        headsIncompleteNote: '',
+        keplerHeadsHint: null,
+        keplerHeadsSource: '',
+        keplerHeadsRange: null,
+        keplerHeadsNote: '',
+        changed: changed,
+        usedCurrent: inc.bodiesSource === 'current',
+        protectedManual: false
+      };
+    }
+    return {
+      heads: exHeads,
+      headsEdited: isManual,
+      headsSource: ex.headsSource || '',
+      headsRange: ex.headsRange || null,
+      headsPrev: null,
+      headsKeplerNote: '',
+      headsIncomplete: false,
+      headsIncompleteNote: '',
+      keplerHeadsHint: null,
+      keplerHeadsSource: '',
+      keplerHeadsRange: null,
+      keplerHeadsNote: '',
+      changed: false,
+      usedCurrent: false,
+      protectedManual: false
+    };
+  }
+
   function intakeDefaultStage(group, st) {
     return groupTypeFor(group, st);
   }
@@ -598,6 +821,22 @@
     return Math.round(Date.UTC(+a[0], +a[1] - 1, +a[2]) / 86400000);
   }
 
+  function dmiDayTrendStatus(dayDeltaPct) {
+    if (!isNum(dayDeltaPct)) return null;
+    if (dayDeltaPct >= -1e-9) {
+      var isUp = dayDeltaPct > 0.05;
+      return {
+        status: isUp ? 'up' : 'same',
+        label: isUp ? 'Рост к пред. дню' : 'На уровне пред. дня',
+        level: 'good'
+      };
+    }
+    if (dayDeltaPct >= -5 - 1e-9) {
+      return { status: 'down_mild', label: 'Снижение до 5 % к пред. дню', level: 'warn' };
+    }
+    return { status: 'down_sharp', label: 'Снижение более 5 % к пред. дню', level: 'bad' };
+  }
+
   // Потребление по всем строкам: среднее за 7 дней (Excel) + несмещённая база предыдущих 7 суток [d-7, d-1].
   function intakeAll(rows, st) {
     var out = rows.map(function (row) { var c = intakeCalc(row, st); c.row = row; return c; });
@@ -637,6 +876,28 @@
         } else {
           arr[i].c.prevAvg7 = null;
           arr[i].c.prevDev = null;
+        }
+        if (pRight > 0) {
+          var prevItem = arr[pRight - 1], gap = d - prevItem.day, prevC = prevItem.c;
+          arr[i].c.prevDayDate = prevC.row.date;
+          arr[i].c.prevDayGap = gap;
+          arr[i].c.prevDayHeads = prevC.row.heads;
+          if (gap <= 7 && isNum(prevC.dmi) && prevC.dmi > 0) {
+            arr[i].c.prevDayDmi = prevC.dmi;
+            arr[i].c.dayDeltaKg = arr[i].c.dmi - prevC.dmi;
+            arr[i].c.dayDeltaPct = (arr[i].c.dmi / prevC.dmi - 1) * 100;
+          } else {
+            arr[i].c.prevDayDmi = null;
+            arr[i].c.dayDeltaKg = null;
+            arr[i].c.dayDeltaPct = null;
+          }
+        } else {
+          arr[i].c.prevDayDate = null;
+          arr[i].c.prevDayGap = null;
+          arr[i].c.prevDayHeads = null;
+          arr[i].c.prevDayDmi = null;
+          arr[i].c.dayDeltaKg = null;
+          arr[i].c.dayDeltaPct = null;
         }
         arr[i].c.effDev = pCnt >= 2 ? arr[i].c.prevDev : arr[i].c.dev;
       }
@@ -1034,7 +1295,8 @@
         dev: last.dev,
         prevDev: last.prevDev,
         effDev: isNum(last.effDev) ? last.effDev : last.dev,
-        date: last.row.date
+        date: last.row.date,
+        estimated: Boolean(last.row.headsSource === 'current' || last.row.fedEstimated)
       };
     };
     var lastFeed = feeds.length ? feeds[feeds.length - 1] : null;
@@ -1246,8 +1508,9 @@
     }
     var ICheck = I || IW;
     if (ICheck && isNum(ICheck.effDev) && ICheck.effDev < -5) {
-      add('warn', 'Потребление упало', 'Сухого вещества на голову съедено меньше обычного. Сопоставьте с изменениями в корме и с реакцией коров за те же дни.',
-        'потребление ' + ruDate(ICheck.date) + ': ' + fmt(ICheck.effDev, 1) + ' % к предыдущим 7 дням');
+      add('warn', 'Потребление упало', 'Сухого вещества на голову съедено меньше обычного. Сопоставьте с изменениями в корме и с реакцией коров за те же дни.' +
+        (ICheck.estimated ? ' Внимание: часть исходных цифр за этот день оценочная (текущее поголовье или загрузка миксера вместо выгрузки) — проверьте фактические данные.' : ''),
+        'потребление ' + ruDate(ICheck.date) + ': ' + fmt(ICheck.effDev, 1) + ' % к предыдущим 7 дням' + (ICheck.estimated ? ' (оценочно)' : ''));
     }
 
     var okFeed = lastM ? F : (lastW ? FW : F);
@@ -1585,6 +1848,7 @@
     GROUP_TMR_NORMS: GROUP_TMR_NORMS, HEIFER_TMR_NORMS: HEIFER_TMR_NORMS, tmrProfileFor: tmrProfileFor,
     isHeiferGroupType: isHeiferGroupType, groupTypeFor: groupTypeFor, intakeRefNormFor: intakeRefNormFor, walkNormsFor: walkNormsFor,
     isKeplerWarehouseName: isKeplerWarehouseName, matchKeplerGroupToLocal: matchKeplerGroupToLocal,
+    aggregateKeplerItemsByLocal: aggregateKeplerItemsByLocal, mergeKeplerHeads: mergeKeplerHeads,
     VERTICAL_MIXER_FILL_SOURCE: VERTICAL_MIXER_FILL_SOURCE,
     mixerSpecFor: mixerSpecFor, mixerVolumeFor: mixerVolumeFor, mixerMaxKgFor: mixerMaxKgFor, mixerFillStatus: mixerFillStatus, mixerFillCalc: mixerFillCalc,
     MANURE_SCORES: MANURE_SCORES, walkDefaultStage: walkDefaultStage, walkCalc: walkCalc, walkSummaryText: walkSummaryText,
@@ -1597,7 +1861,7 @@
     SIEVES: SIEVES, KINDS: KINDS, defaults: defaults, isNum: isNum, mean: mean, sd: sd, cv: cv,
     fmt: fmt, fix: fix, signed: signed, sampleCalc: sampleCalc, dgm: dgm, sgm: sgm, normsFor: normsFor,
     flags: flags, verdictText: verdictText, sessionCalc: sessionCalc, sessionHints: sessionHints, dayFeedSummary: dayFeedSummary,
-    intakeDefaultStage: intakeDefaultStage, intakeCalc: intakeCalc,
+    intakeDefaultStage: intakeDefaultStage, intakeCalc: intakeCalc, dmiDayTrendStatus: dmiDayTrendStatus,
     intakeAll: intakeAll, summaryText: summaryText, ruDate: ruDate, dayNum: dayNum
   };
 });

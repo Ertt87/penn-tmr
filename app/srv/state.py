@@ -6,7 +6,7 @@ import re
 import sys
 import threading
 
-VERSION = '2.2.1'
+VERSION = '2.2.2'
 SCHEMA_VERSION = 1
 FROZEN = bool(getattr(sys, 'frozen', False))
 ROOT = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -30,6 +30,7 @@ NET_INFO = {'port': None, 'addrs': [], 'vpn': False}
 
 VALID_KINDS = ('session', 'intake', 'manure', 'dm', 'walk', 'settings')
 VALID_STAGES = ('fresh', 'lact', 'dry', 'dry1', 'dry2', 'heif_3_6', 'heif_6_9', 'heif_9_12', 'heif_12')
+VALID_HEADS_SOURCES = ('snapshot', 'leftovers', 'current', 'manual', 'prev')
 STAGE_TO_RU = {
     'fresh': 'Новотел',
     'lact': 'Дойные',

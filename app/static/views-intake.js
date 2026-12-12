@@ -66,14 +66,44 @@
       var meta = (keplerPullMeta[date] && keplerPullMeta[date][group]) || {};
       var d = existingRec ? (existingRec.data || {}) : {};
       var dmInfo = autoDmForGroup(group, date, prev);
-      var ovBodies = ov && T.isNum(ov.bodies) && ov.bodies > 0 ? Math.round(ov.bodies) : null;
-      var ovDated = Boolean(ov && ov.bodiesDated);
-      var hasDbHeads = Boolean(existingRec && T.isNum(d.heads) && d.heads > 0);
-      var heads = hasDbHeads
-        ? ((ovBodies && ovDated) ? ovBodies : d.heads)
-        : (ovBodies || (prev && T.isNum(prev.data.heads) ? prev.data.heads : null));
-      var headsPrev = (hasDbHeads && ovBodies && ovDated && ovBodies !== d.heads) ? d.heads : null;
-      var headsSource = (ovBodies && (!hasDbHeads || ovDated)) ? (ov.bodiesSource || '') : (meta.bodiesSource || '');
+      var dbHeads = (existingRec && T.isNum(d.heads) && d.heads > 0) ? Math.round(d.heads) : null;
+      var dbHeadsManual = Boolean(existingRec && (d.headsManual || d.headsSource === 'manual'));
+      var dbHeadsSource = existingRec ? (d.headsSource || '') : '';
+      var dbHeadsRange = (existingRec && Array.isArray(d.headsRange) && d.headsRange.length === 2) ? d.headsRange.slice() : null;
+      var dbFedEstimated = Boolean(existingRec && d.fedEstimated);
+      var dbFedEstimatedNote = existingRec ? (d.fedEstimatedNote || '') : '';
+      var heads, headsEdited, headsSource, headsRange, headsPrev = null, headsKeplerNote = '';
+      var headsIncomplete = false, headsIncompleteNote = '';
+      var keplerHeadsHint = null, keplerHeadsSource = '', keplerHeadsRange = null, keplerHeadsNote = '';
+      if (ov) {
+        var mh0 = T.mergeKeplerHeads({
+          heads: dbHeads,
+          existingId: existingRec ? existingRec.id : '',
+          headsManual: dbHeadsManual,
+          headsSource: dbHeadsSource,
+          headsRange: dbHeadsRange
+        }, ov);
+        heads = mh0.heads;
+        headsEdited = mh0.headsEdited;
+        headsSource = mh0.headsSource;
+        headsRange = mh0.headsRange;
+        headsPrev = mh0.headsPrev;
+        headsKeplerNote = mh0.headsKeplerNote;
+        headsIncomplete = mh0.headsIncomplete;
+        headsIncompleteNote = mh0.headsIncompleteNote;
+        keplerHeadsHint = mh0.keplerHeadsHint;
+        keplerHeadsSource = mh0.keplerHeadsSource;
+        keplerHeadsRange = mh0.keplerHeadsRange;
+        keplerHeadsNote = mh0.keplerHeadsNote;
+      } else {
+        heads = dbHeads !== null ? dbHeads : (prev && T.isNum(prev.data.heads) ? Math.round(prev.data.heads) : null);
+        headsEdited = dbHeadsManual;
+        headsSource = dbHeads !== null ? (dbHeadsManual ? 'manual' : (dbHeadsSource || meta.bodiesSource || '')) : (heads !== null ? 'prev' : '');
+        headsRange = dbHeadsRange || meta.bodiesRange || null;
+        headsKeplerNote = meta.bodiesNote || '';
+        headsIncomplete = Boolean(meta.bodiesIncomplete && dbHeads === null);
+        headsIncompleteNote = meta.bodiesIncompleteNote || '';
+      }
       var fed = (ov && T.isNum(ov.fedKg)) ? ov.fedKg : (existingRec && T.isNum(d.fed) ? d.fed : null);
       var dm = (existingRec && T.isNum(d.dm)) ? d.dm : dmInfo.dm;
       var dmHint = (existingRec && T.isNum(d.dm)) ? '' : dmInfo.hint;
@@ -81,11 +111,22 @@
         existingId: existingRec ? existingRec.id : '',
         group: group,
         heads: heads,
-        headsEdited: false,
+        headsEdited: headsEdited,
         headsSource: headsSource,
+        headsRange: headsRange,
         headsPrev: headsPrev,
+        headsKeplerNote: headsKeplerNote,
+        headsIncomplete: headsIncomplete,
+        headsIncompleteNote: headsIncompleteNote,
+        keplerHeadsHint: keplerHeadsHint,
+        keplerHeadsSource: keplerHeadsSource,
+        keplerHeadsRange: keplerHeadsRange,
+        keplerHeadsNote: keplerHeadsNote,
         fed: fed,
         unloadCount: (ov && ov.unloadCount) ? ov.unloadCount : (meta.unloadCount || 0),
+        estimatedCount: ov ? (ov.estimatedCount || 0) : (meta.estimatedCount || (dbFedEstimated ? 1 : 0)),
+        estimatedKg: ov ? (T.isNum(ov.estimatedKg) ? ov.estimatedKg : 0) : (T.isNum(meta.estimatedKg) ? meta.estimatedKg : 0),
+        estimatedNote: ov ? (ov.estimatedNote || '') : (meta.estimatedNote || dbFedEstimatedNote),
         firstAt: (ov && ov.firstAt) || meta.firstAt || '',
         lastAt: (ov && ov.lastAt) || meta.lastAt || '',
         mixer: (ov && ov.mixer !== undefined) ? ov.mixer : (existingRec && d.mixer ? d.mixer : (meta.mixer || '')),
@@ -125,13 +166,14 @@
         date: date,
         rows: rows,
         unmapped: [],
+        missingFromKepler: [],
         keplerGroups: [],
         batches: keplerDayBatches[date] || [],
         totalUnloads: 0
       };
     };
 
-    var cur = null, dmManual = false, headsManual = false, prefill = null, tmrDmInfo = null;
+    var cur = null, dmManual = false, headsManual = false, origHeads = null, origFed = null, headsTouched = false, fedTouched = false, prefill = null, tmrDmInfo = null;
     if (sheetMode) {
       var targetDate = C.getWorkDate('intake');
       if (!intakeSheetState || intakeSheetState.date !== targetDate) {
@@ -143,6 +185,8 @@
       cur.stage = T.groupTypeFor(cur.group, st);
       dmManual = Boolean(intakeEdit && T.isNum(cur.dm));
       headsManual = Boolean(intakeEdit && T.isNum(cur.heads));
+      origHeads = intakeEdit ? cur.heads : null;
+      origFed = intakeEdit ? cur.fed : null;
       tmrDmInfo = function () {
         return S.latestTmrDm ? S.latestTmrDm(cur.group, cur.date) : null;
       };
@@ -222,15 +266,9 @@
       var curShown = curFiltered.slice(0, intakeLimit);
       listCard.innerHTML = '<div class="card-head"><h2>Записи <small>показано ' + curShown.length + ' из ' + curFiltered.length + '</small></h2>' +
         '<select id="i-fgroup" aria-label="Фильтр по группе">' + options(groupsSeen, C.filters.intake, 'все группы') + '</select></div>' +
-        (curShown.length ? '<div class="tbl-wrap"><table><thead><tr><th>Дата</th><th class="l">Группа</th><th>Голов</th><th>Роздано, кг</th><th>Остаток, %</th><th>СВ/гол, кг</th><th>Среднее 7 дн.</th><th>Откл., %</th><th>Миксер, %</th><th class="l">Остатки</th><th></th></tr></thead><tbody>' +
-          curShown.map(function (it) {
-            var c = it.calc, devShown = T.isNum(c.effDev) ? c.effDev : c.dev, baseShown = c.prevCnt >= 2 ? c.prevAvg7 : c.avg7;
-            var mf = c.mixerFill;
-            var mfCell = mf ? ('<span class="tag ' + mf.level + '" title="' + esc((mf.mixer ? mf.mixer + ': ' : '') + (mf.batchKg ? T.fmt(mf.batchKg, 0) + ' кг · ' : '') + mf.label) + '">' + T.fmt(mf.pct, 0) + '\u00A0%</span>') : '<span class="muted">—</span>';
-            return '<tr><td>' + esc(T.ruDate(c.row.date)) + '</td><td class="l">' + esc(c.row.group) + '</td><td>' + show(c.row.heads) + '</td><td>' + show(c.row.fed) + '</td><td>' + T.fix(c.refpct, 1) + '</td><td><b>' +
-              (T.isNum(c.dmi) ? T.fix(c.dmi, 1) : '<span class="muted">роздано ' + T.fix(c.feddm, 1) + '</span>') + '</b></td><td>' + T.fix(baseShown, 1) + '</td><td>' + T.signed(devShown, 1) + '</td><td>' + mfCell + '</td><td class="l">' +
-              (c.verdict ? tag(c.verdict) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td><td><button class="btn btn-sm" type="button" data-edit="' + esc(it.id) + '">Изменить</button></td></tr>';
-          }).join('') + '</tbody></table></div>' +
+        (curShown.length ? '<div class="tbl-wrap"><table><thead>' + C.intakeTableHeadHtml() + '</thead><tbody>' +
+          curShown.map(function (it) { return C.intakeTableRowHtml(it, st, 'data-edit', it.id); }).join('') +
+          '</tbody></table></div>' +
           (curFiltered.length > curShown.length ? '<button class="btn btn-block" type="button" id="i-more" style="margin-top:10px">Показать ещё (+60, осталось ' + (curFiltered.length - curShown.length) + ')</button>' : '')
           : '<div class="empty"><b>Записей пока нет</b>Внесите раздачу и остатки за сутки.</div>');
       $('#i-fgroup').onchange = function (e) { C.filters.intake = e.target.value; intakeLimit = 60; renderList(); };
@@ -313,12 +351,24 @@
           if (footSum) footSum.innerHTML = buildFooterHtml();
         };
 
+        var missingK = intakeSheetState.missingFromKepler || [];
+        var estRowsCnt = rows.filter(function (rw) { return (rw.estimatedCount || 0) > 0; }).length;
+        var incHeadsCnt = rows.filter(function (rw) { return rw.headsIncomplete; }).length;
         var unmappedHtml = unmapped.length ? '<div class="kp-unmapped-box" id="is-unmapped-box">' +
           '<div><b>Новые группы из Kepler не привязаны (' + unmapped.length + '):</b> ' +
           esc(unmapped.slice(0, 6).map(function (u) { return u.keplerName + ' (' + T.fmt(u.fedKg, 0) + ' кг)'; }).join(', ')) +
           (unmapped.length > 6 ? ' и ещё ' + (unmapped.length - 6) : '') + '</div>' +
           '<div class="actions"><button class="btn btn-sm btn-primary" type="button" id="is-quick-map">Завести в справочник и добавить в ведомость</button>' +
           '<a class="btn btn-sm" href="#/settings">Настройки</a></div></div>' : '';
+        var estWarnHtml = estRowsCnt ? '<div class="warn-inline" id="is-est-warn" style="margin:0 0 10px">' +
+          '<span>В Kepler у <b>' + estRowsCnt + '</b> групп(ы) вес выгрузки ≤ 0 — масса взята из фактической загрузки миксера (отмечено «по загр. · проверьте»).</span></div>' : '';
+        var incWarnHtml = incHeadsCnt ? '<div class="warn-inline" id="is-inc-warn" style="margin:0 0 10px">' +
+          '<span>У <b>' + incHeadsCnt + '</b> объединённ(ой/ых) групп не по всем секциям Kepler получено поголовье — неполная сумма не подставлена, проверьте поле «Голов».</span></div>' : '';
+        var missingHtml = missingK.length ? '<div class="kp-unmapped-box" id="is-missing-box" style="margin-bottom:10px">' +
+          '<div><b>Нет раздач в Kepler за ' + esc(T.ruDate(sDate)) + ' (' + missingK.length + '):</b> ' +
+          esc(missingK.slice(0, 8).join(', ')) + (missingK.length > 8 ? ' и ещё ' + (missingK.length - 8) : '') +
+          ' <span class="muted">(возможна задержка синхронизации планшета или раздача вне Kepler)</span></div>' +
+          '<div class="actions"><button class="btn btn-sm" type="button" id="is-add-missing">Добавить в ведомость</button></div></div>' : '';
 
         var renderMixerFillCell = function (rw) {
           var pct = rw.mixerFillPct;
@@ -342,21 +392,48 @@
             (sub.length ? '<span class="is-submeta">' + esc(sub.join(' · ')) + '</span>' : '');
         };
 
+        var renderHeadsSub = function (rw, idx) {
+          if (rw.headsIncomplete) {
+            return '<span class="is-submeta is-heads-sub t-warn" title="' + esc(rw.headsIncompleteNote || 'Не по всем группам Kepler получено поголовье') + '">неполн. · проверьте</span>';
+          }
+          if (rw.headsEdited && T.isNum(rw.keplerHeadsHint) && rw.keplerHeadsHint !== rw.heads) {
+            var khTitle = 'В Kepler: ' + rw.keplerHeadsHint + ' гол.' + (rw.keplerHeadsNote ? ' (' + rw.keplerHeadsNote + ')' : '') + '. Нажмите, чтобы применить';
+            return '<span class="is-submeta is-heads-sub">вручную · <button type="button" class="link-inline" data-is-apply-kh="' + idx + '" title="' + esc(khTitle) + '">Kepler: ' + rw.keplerHeadsHint + '</button></span>';
+          }
+          if (rw.headsEdited) {
+            return '<span class="is-submeta is-heads-sub">вручную</span>';
+          }
+          if (T.isNum(rw.headsPrev) && rw.headsPrev !== rw.heads) {
+            return '<span class="is-submeta is-heads-sub"' + (rw.headsKeplerNote ? ' title="' + esc(rw.headsKeplerNote) + '"' : '') + '>Kepler · было ' + rw.headsPrev + '</span>';
+          }
+          if (Array.isArray(rw.headsRange) && rw.headsRange.length === 2 && rw.headsRange[0] !== rw.headsRange[1]) {
+            var rgTitle = rw.headsKeplerNote || ('За сутки поголовье менялось: ' + rw.headsRange[0] + '–' + rw.headsRange[1] + ' гол.');
+            return '<span class="is-submeta is-heads-sub t-warn" title="' + esc(rgTitle) + '">ср. ' + rw.headsRange[0] + '–' + rw.headsRange[1] + '</span>';
+          }
+          if (rw.headsSource === 'snapshot' || rw.headsSource === 'leftovers') {
+            return '<span class="is-submeta is-heads-sub">на ' + esc(shortDate(sDate)) + '</span>';
+          }
+          if (rw.headsSource === 'current') {
+            return '<span class="is-submeta is-heads-sub t-warn" title="Исторический снимок недоступен — взят текущий справочник Kepler">тек. справ.</span>';
+          }
+          if (rw.headsSource === 'prev') {
+            return '<span class="is-submeta is-heads-sub">с пред. дня</span>';
+          }
+          return '<span class="is-submeta is-heads-sub"></span>';
+        };
+
         var tblHtml = rows.length ? '<div class="tbl-wrap"><table class="intake-sheet-tbl"><thead><tr>' +
           '<th class="l">Группа</th><th>Голов</th><th>Роздано, кг</th><th>Загрузка микс.</th><th>СВ корма, %</th><th class="is-ref-col">Остатки, кг</th><th>СВ ост., %</th><th class="l">Остаток, %</th><th>СВ/гол, кг</th>' +
           '</tr></thead><tbody>' + rows.map(function (rw, idx) {
           var c = calcRow(rw), cells = rowOutcomeCells(rw, c);
           var badge = C.groupTypeBadge(rw.group, st, 'intake');
-          var unloadSub = rw.unloadCount ? ('<span class="is-submeta">' + rw.unloadCount + '\u00A0разд.' + (rw.firstAt && rw.lastAt && rw.firstAt !== rw.lastAt ? (' ' + rw.firstAt + '–' + rw.lastAt) : (rw.firstAt ? ' ' + rw.firstAt : '')) + '</span>') : '';
-          var headsSubTxt = '';
-          if (T.isNum(rw.headsPrev) && rw.headsPrev !== rw.heads) {
-            headsSubTxt = 'Kepler · было ' + rw.headsPrev;
-          } else if (rw.headsSource === 'snapshot' || rw.headsSource === 'leftovers') {
-            headsSubTxt = 'на ' + shortDate(sDate);
-          } else if (rw.headsSource === 'current') {
-            headsSubTxt = 'тек. справ.';
+          var unloadParts = [];
+          if (rw.unloadCount) {
+            unloadParts.push(rw.unloadCount + '\u00A0разд.' + (rw.firstAt && rw.lastAt && rw.firstAt !== rw.lastAt ? (' ' + rw.firstAt + '–' + rw.lastAt) : (rw.firstAt ? ' ' + rw.firstAt : '')));
           }
-          var headsSub = headsSubTxt ? ('<span class="is-submeta is-heads-sub">' + esc(headsSubTxt) + '</span>') : '<span class="is-submeta is-heads-sub"></span>';
+          var unloadSub = (unloadParts.length ? '<span class="is-submeta">' + unloadParts.join('') + '</span>' : '') +
+            ((rw.estimatedCount || 0) > 0 ? '<span class="is-submeta is-fed-est t-warn" title="' + esc(rw.estimatedNote || 'Вес выгрузки в Kepler ≤ 0 — взята фактическая загрузка миксера') + '">по загр. · проверьте</span>' : '<span class="is-submeta is-fed-est" hidden></span>');
+          var headsSub = renderHeadsSub(rw, idx);
           var dmSub = rw.dmHint ? ('<span class="is-submeta">' + esc(rw.dmHint) + '</span>') : '';
           return '<tr data-is-row="' + idx + '">' +
             '<td class="l is-grp-cell"><b>' + esc(rw.group) + '</b><small>' + esc(badge) + '</small></td>' +
@@ -436,7 +513,7 @@
             '<input type="text" inputmode="decimal" id="is-bulk-dm" placeholder="СВ %" aria-label="СВ корма для пустых строк, %">' +
             '<button class="btn btn-sm" type="button" id="is-apply-dm">Заполнить пустые СВ</button>' +
             '</div>' : '') +
-          '</div>' + unmappedHtml + tblHtml + mixerDayHtml;
+          '</div>' + unmappedHtml + estWarnHtml + incWarnHtml + missingHtml + tblHtml + mixerDayHtml;
 
         $('#is-date', card).onchange = function (e) {
           var nextD = e.target.value;
@@ -452,104 +529,33 @@
         };
 
         var applyKeplerItemsToSheet = function (items, batches, curSt, dateIso) {
-          var batchMap = {};
-          (batches || []).forEach(function (b) { if (b && b.processId) batchMap[b.processId] = b; });
-          var byLocal = {}, stillUnmapped = [];
-          (items || []).forEach(function (it) {
-            var m = (curSt.keplerGroups || {})[it.groupId];
-            var target = '';
-            if (m) {
-              if (m.enabled === false) return;
-              target = m.localGroup || T.matchKeplerGroupToLocal(it.keplerName, curSt.groups);
-            } else {
-              if (T.isKeplerWarehouseName(it.keplerName)) return;
-              target = T.matchKeplerGroupToLocal(it.keplerName, curSt.groups);
-            }
-            if (!target) {
-              stillUnmapped.push(it);
-              return;
-            }
-            if (!byLocal[target]) {
-              byLocal[target] = {
-                group: target,
-                fedKg: 0,
-                bodies: null,
-                bodiesDated: true,
-                bodiesHasCurrent: false,
-                bodiesHasLeftovers: false,
-                bodiesHasAny: false,
-                bodiesSource: '',
-                unloadCount: 0,
-                firstAt: it.firstAt || '',
-                lastAt: it.lastAt || '',
-                processIds: [],
-                fallbackMixers: [],
-                fallbackFills: [],
-                fallbackBatchKgs: []
-              };
-            }
-            var ag = byLocal[target];
-            ag.fedKg = Math.round((ag.fedKg + (T.isNum(it.fedKg) ? it.fedKg : 0)) * 10) / 10;
-            ag.unloadCount += it.unloadCount || 0;
-            if (T.isNum(it.bodies) && it.bodies > 0) {
-              ag.bodies = (ag.bodies || 0) + Math.round(it.bodies);
-              ag.bodiesHasAny = true;
-              var bSrc = it.bodiesSource || 'current';
-              if (bSrc === 'leftovers') ag.bodiesHasLeftovers = true;
-              else if (bSrc !== 'snapshot') ag.bodiesHasCurrent = true;
-            }
-            if (it.firstAt && (!ag.firstAt || it.firstAt < ag.firstAt)) ag.firstAt = it.firstAt;
-            if (it.lastAt && (!ag.lastAt || it.lastAt > ag.lastAt)) ag.lastAt = it.lastAt;
-            if (Array.isArray(it.processIds)) {
-              it.processIds.forEach(function (pid) { if (pid && ag.processIds.indexOf(pid) < 0) ag.processIds.push(pid); });
-            }
-            if (it.mixer) ag.fallbackMixers.push(it.mixer);
-            if (T.isNum(it.mixerFillPct)) ag.fallbackFills.push(it.mixerFillPct);
-            if (T.isNum(it.batchKg)) ag.fallbackBatchKgs.push(it.batchKg);
-          });
+          var aggRes = T.aggregateKeplerItemsByLocal(items, batches, curSt);
+          var byLocal = aggRes.byLocal, stillUnmapped = aggRes.unmapped;
 
           if (!keplerPullMeta[dateIso]) keplerPullMeta[dateIso] = {};
           var rowMap = {};
           intakeSheetState.rows.forEach(function (rw) { rowMap[rw.group] = rw; });
-          var updatedCount = 0, headsChanged = 0, fallbackCurrent = 0;
+          var updatedCount = 0, headsChanged = 0, fallbackCurrent = 0, estGroups = 0, manualProtected = 0, incompleteHeads = 0;
           Object.keys(byLocal).forEach(function (grp) {
             var ag = byLocal[grp];
-            ag.bodiesDated = ag.bodiesHasAny && !ag.bodiesHasCurrent;
-            ag.bodiesSource = !ag.bodiesHasAny ? '' : (ag.bodiesHasCurrent ? 'current' : (ag.bodiesHasLeftovers ? 'leftovers' : 'snapshot'));
-            var bObjs = ag.processIds.map(function (pid) { return batchMap[pid]; }).filter(Boolean);
-            var mNames = [], fills = [], bkgs = [];
-            bObjs.forEach(function (bo) {
-              if (bo.mixerName && mNames.indexOf(bo.mixerName) < 0) mNames.push(bo.mixerName);
-              if (T.isNum(bo.batchKg) && bo.batchKg > 0) bkgs.push(bo.batchKg);
-              var fPct = bo.fillPct;
-              if (!T.isNum(fPct) && bo.mixerName && T.isNum(bo.batchKg) && bo.batchKg > 0) {
-                var spB = T.mixerSpecFor(bo.mixerName, curSt);
-                var fcB = T.mixerFillCalc(bo.batchKg, spB.volumeM3, null, spB.maxKg, curSt);
-                if (fcB) fPct = Math.round(fcB.fillPct * 10) / 10;
-              }
-              if (T.isNum(fPct) && fPct > 0) fills.push(fPct);
-            });
-            if (!mNames.length && ag.fallbackMixers.length) mNames = ag.fallbackMixers.filter(function (x, i, a) { return a.indexOf(x) === i; });
-            if (!bkgs.length && ag.fallbackBatchKgs.length) bkgs = ag.fallbackBatchKgs;
-            if (!fills.length && ag.fallbackFills.length) fills = ag.fallbackFills;
-            ag.mixer = mNames.join(', ');
-            ag.batchCount = bObjs.length || (ag.fallbackBatchKgs.length || 0);
-            ag.batchKg = bkgs.length ? Math.round(T.mean(bkgs) * 10) / 10 : null;
-            ag.mixerFillPct = fills.length ? Math.round(T.mean(fills) * 10) / 10 : null;
-            ag.mixerFillMinPct = fills.length ? Math.min.apply(null, fills) : null;
-            ag.mixerFillMaxPct = fills.length ? Math.max.apply(null, fills) : null;
+            if (ag.estimatedCount > 0) estGroups++;
 
             keplerPullMeta[dateIso][grp] = {
               unloadCount: ag.unloadCount, firstAt: ag.firstAt, lastAt: ag.lastAt,
+              estimatedCount: ag.estimatedCount, estimatedKg: ag.estimatedKg, estimatedNote: ag.estimatedNote,
               mixer: ag.mixer, batchKg: ag.batchKg, batchCount: ag.batchCount,
               mixerFillPct: ag.mixerFillPct, mixerFillMinPct: ag.mixerFillMinPct, mixerFillMaxPct: ag.mixerFillMaxPct,
-              bodiesSource: ag.bodiesSource
+              bodiesSource: ag.bodiesSource, bodiesRange: ag.bodiesRange, bodiesNote: ag.bodiesNote,
+              bodiesIncomplete: ag.bodiesIncomplete, bodiesIncompleteNote: ag.bodiesIncompleteNote
             };
             var existingRow = rowMap[grp];
             if (existingRow) {
-              // Не затираем остатки, СВ и отредактированное вручную в текущей сессии поголовье.
+              // Не затираем остатки, СВ и вручную скорректированное (в т.ч. в прошлых сессиях) поголовье.
               existingRow.fed = ag.fedKg;
               existingRow.unloadCount = ag.unloadCount;
+              existingRow.estimatedCount = ag.estimatedCount;
+              existingRow.estimatedKg = ag.estimatedKg;
+              existingRow.estimatedNote = ag.estimatedNote;
               existingRow.firstAt = ag.firstAt;
               existingRow.lastAt = ag.lastAt;
               if (ag.mixer) existingRow.mixer = ag.mixer;
@@ -560,31 +566,69 @@
                 existingRow.mixerFillMinPct = ag.mixerFillMinPct;
                 existingRow.mixerFillMaxPct = ag.mixerFillMaxPct;
               }
-              if (!existingRow.headsEdited && T.isNum(ag.bodies) && ag.bodies > 0) {
-                if (ag.bodiesDated || !existingRow.existingId) {
-                  var prevH = existingRow.heads;
-                  if (existingRow.existingId && T.isNum(prevH) && prevH !== ag.bodies) {
-                    if (!T.isNum(existingRow.headsPrev)) existingRow.headsPrev = prevH;
-                    headsChanged++;
-                  }
-                  existingRow.heads = ag.bodies;
-                  existingRow.headsSource = ag.bodiesSource;
-                  if (ag.bodiesSource === 'current') fallbackCurrent++;
-                }
-              }
+              var mh = T.mergeKeplerHeads({
+                heads: existingRow.heads,
+                existingId: existingRow.existingId,
+                headsManual: existingRow.headsEdited,
+                headsSource: existingRow.headsSource,
+                headsRange: existingRow.headsRange
+              }, ag);
+              existingRow.heads = mh.heads;
+              existingRow.headsEdited = mh.headsEdited;
+              existingRow.headsSource = mh.headsSource;
+              existingRow.headsRange = mh.headsRange;
+              existingRow.headsPrev = mh.headsPrev;
+              existingRow.headsKeplerNote = mh.headsKeplerNote;
+              existingRow.headsIncomplete = mh.headsIncomplete;
+              existingRow.headsIncompleteNote = mh.headsIncompleteNote;
+              existingRow.keplerHeadsHint = mh.keplerHeadsHint;
+              existingRow.keplerHeadsSource = mh.keplerHeadsSource;
+              existingRow.keplerHeadsRange = mh.keplerHeadsRange;
+              existingRow.keplerHeadsNote = mh.keplerHeadsNote;
+              if (mh.changed) headsChanged++;
+              if (mh.usedCurrent) fallbackCurrent++;
+              if (mh.protectedManual) manualProtected++;
+              if (mh.headsIncomplete) incompleteHeads++;
             } else {
               var dbRec = findDayRec(dateIso, grp);
               var nr = makeSheetRow(grp, dateIso, dbRec, ag);
               if (T.isNum(nr.headsPrev) && nr.headsPrev !== nr.heads) headsChanged++;
               if (nr.headsSource === 'current') fallbackCurrent++;
+              if (nr.headsEdited && T.isNum(nr.keplerHeadsHint) && nr.keplerHeadsHint !== nr.heads) manualProtected++;
+              if (nr.headsIncomplete) incompleteHeads++;
               intakeSheetState.rows.push(nr);
               rowMap[grp] = nr;
             }
             updatedCount++;
           });
+          var missingList = [];
+          var kgMap = curSt.keplerGroups || {};
+          Object.keys(kgMap).forEach(function (kid) {
+            var km = kgMap[kid];
+            if (!km || km.enabled === false) return;
+            var lg = String(km.localGroup || '').trim();
+            if (!lg || byLocal[lg] || rowMap[lg] || missingList.indexOf(lg) >= 0) return;
+            missingList.push(lg);
+          });
+          var gOrderIdx = {};
+          (curSt.groups || []).forEach(function (g, i) { gOrderIdx[g] = i; });
+          missingList.sort(function (a, b) {
+            var ia = Object.prototype.hasOwnProperty.call(gOrderIdx, a) ? gOrderIdx[a] : 999999;
+            var ib = Object.prototype.hasOwnProperty.call(gOrderIdx, b) ? gOrderIdx[b] : 999999;
+            return ia !== ib ? ia - ib : String(a).localeCompare(String(b), 'ru');
+          });
+          intakeSheetState.missingFromKepler = missingList;
           sortSheetRows(intakeSheetState.rows, curSt);
           intakeSheetState.unmapped = stillUnmapped;
-          return { updated: updatedCount, headsChanged: headsChanged, fallbackCurrent: fallbackCurrent };
+          return {
+            updated: updatedCount,
+            headsChanged: headsChanged,
+            fallbackCurrent: fallbackCurrent,
+            estGroups: estGroups,
+            manualProtected: manualProtected,
+            incompleteHeads: incompleteHeads,
+            missingCount: missingList.length
+          };
         };
 
         $('#is-pull', card).onclick = function () {
@@ -613,7 +657,11 @@
             } else if (cnt > 0) {
               S.toast('Подтянуто раздач за ' + T.ruDate(reqDate) + ': групп ' + cnt +
                 (intakeSheetState.batches.length ? ' · замесов ' + intakeSheetState.batches.length : '') +
+                (pullStat.estGroups ? ' · из загр.: ' + pullStat.estGroups : '') +
+                (pullStat.missingCount ? ' · нет в Kepler: ' + pullStat.missingCount : '') +
                 (pullStat.headsChanged ? ' · обновл. голов: ' + pullStat.headsChanged : '') +
+                (pullStat.manualProtected ? ' · защищено ручных: ' + pullStat.manualProtected : '') +
+                (pullStat.incompleteHeads ? ' · неполн. голов: ' + pullStat.incompleteHeads : '') +
                 (pullStat.fallbackCurrent ? ' · для ' + pullStat.fallbackCurrent + ' гр. тек. справочник' : ''));
             } else if (intakeSheetState.unmapped.length) {
               S.toast('В Kepler найдено новых групп: ' + intakeSheetState.unmapped.length + ' — нажмите кнопку над таблицей');
@@ -656,6 +704,31 @@
             var addedRows = qStat.updated;
             if (addedRows > 0) C.dirtyForm = true;
             S.toast('Добавлено групп: ' + mRes.addedGroups + ' · перенесено в ведомость: ' + addedRows);
+            renderSheetCard();
+          };
+        }
+
+        if ($('#is-add-missing', card)) {
+          $('#is-add-missing', card).onclick = function () {
+            st = S.settings();
+            var listM = intakeSheetState.missingFromKepler || [];
+            if (!listM.length) return;
+            var seen = {};
+            intakeSheetState.rows.forEach(function (rw) { seen[rw.group] = true; });
+            var added = 0;
+            listM.forEach(function (grp) {
+              if (!seen[grp]) {
+                intakeSheetState.rows.push(makeSheetRow(grp, intakeSheetState.date, findDayRec(intakeSheetState.date, grp), null));
+                seen[grp] = true;
+                added++;
+              }
+            });
+            intakeSheetState.missingFromKepler = [];
+            if (added) {
+              sortSheetRows(intakeSheetState.rows, st);
+              C.dirtyForm = true;
+              S.toast('Добавлено в ведомость: ' + added);
+            }
             renderSheetCard();
           };
         }
@@ -712,6 +785,26 @@
           };
         }
 
+        $$('[data-is-apply-kh]', card).forEach(function (btnKh) {
+          btnKh.onclick = function () {
+            var idxKh = +btnKh.dataset.isApplyKh;
+            var rwKh = rows[idxKh];
+            if (!rwKh || !T.isNum(rwKh.keplerHeadsHint)) return;
+            rwKh.heads = rwKh.keplerHeadsHint;
+            rwKh.headsEdited = false;
+            rwKh.headsSource = rwKh.keplerHeadsSource || 'snapshot';
+            rwKh.headsRange = rwKh.keplerHeadsRange || null;
+            rwKh.headsKeplerNote = rwKh.keplerHeadsNote || '';
+            rwKh.headsPrev = null;
+            rwKh.keplerHeadsHint = null;
+            rwKh.keplerHeadsSource = '';
+            rwKh.keplerHeadsRange = null;
+            rwKh.keplerHeadsNote = '';
+            C.dirtyForm = true;
+            renderSheetCard();
+          };
+        });
+
         $$('[data-is-field]', card).forEach(function (inp) {
           inp.oninput = function () {
             var idx = +inp.dataset.isIdx, field = inp.dataset.isField;
@@ -720,11 +813,31 @@
             rw[field] = num(inp.value);
             if (field === 'heads') {
               rw.headsEdited = inp.value.trim() !== '';
-              rw.headsSource = '';
+              rw.headsSource = rw.headsEdited ? 'manual' : '';
               rw.headsPrev = null;
+              rw.headsRange = null;
+              rw.headsKeplerNote = '';
+              rw.headsIncomplete = false;
+              rw.headsIncompleteNote = '';
+              rw.keplerHeadsHint = null;
+              rw.keplerHeadsSource = '';
+              rw.keplerHeadsRange = null;
+              rw.keplerHeadsNote = '';
               var trH = $('tr[data-is-row="' + idx + '"]', card);
               var hSub = trH && $('.is-heads-sub', trH);
-              if (hSub) hSub.textContent = '';
+              if (hSub) {
+                hSub.className = 'is-submeta is-heads-sub';
+                hSub.removeAttribute('title');
+                hSub.textContent = rw.headsEdited ? 'вручную' : '';
+              }
+            }
+            if (field === 'fed') {
+              rw.estimatedCount = 0;
+              rw.estimatedKg = 0;
+              rw.estimatedNote = '';
+              var trF = $('tr[data-is-row="' + idx + '"]', card);
+              var fSub = trF && $('.is-fed-est', trF);
+              if (fSub) { fSub.textContent = ''; fSub.hidden = true; }
             }
             if (field === 'dm') rw.dmHint = '';
             C.dirtyForm = true;
@@ -769,6 +882,19 @@
               if (T.isNum(rw.mixerFillPct) && rw.mixerFillPct > 0) recData.mixerFillPct = rw.mixerFillPct;
               if (T.isNum(rw.mixerFillMinPct) && rw.mixerFillMinPct > 0) recData.mixerFillMinPct = rw.mixerFillMinPct;
               if (T.isNum(rw.mixerFillMaxPct) && rw.mixerFillMaxPct > 0) recData.mixerFillMaxPct = rw.mixerFillMaxPct;
+              if (rw.headsEdited) {
+                recData.headsManual = true;
+                recData.headsSource = 'manual';
+              } else {
+                if (rw.headsSource) recData.headsSource = rw.headsSource;
+                if (Array.isArray(rw.headsRange) && rw.headsRange.length === 2 && rw.headsRange[0] !== rw.headsRange[1]) {
+                  recData.headsRange = [Math.round(rw.headsRange[0]), Math.round(rw.headsRange[1])];
+                }
+              }
+              if ((rw.estimatedCount || 0) > 0) {
+                recData.fedEstimated = true;
+                if (rw.estimatedNote) recData.fedEstimatedNote = String(rw.estimatedNote).slice(0, 500);
+              }
               var c = T.intakeCalc(recData, st);
               if (!c.valid) {
                 errRow = { idx: i, rw: rw, msg: c.check };
@@ -833,6 +959,17 @@
         (c.mixerFill ? '<div class="live-row"><span>Загрузка миксера' + (c.mixerFill.mixer ? ' (' + esc(c.mixerFill.mixer) + ')' : '') + '</span><span><b>' + T.fmt(c.mixerFill.pct, 0) + '\u00A0%</b> <span class="tag ' + c.mixerFill.level + '">' + esc(c.mixerFill.label) + '</span></span></div>' : '') +
         (cAll.prevCnt >= 2 && T.isNum(cAll.prevDev) ? '<div class="live-row"><span>К пред. 7\u00A0дням</span><span><b>' + T.signed(cAll.prevDev, 1) + '\u00A0%</b> <small class="muted">(ср. ' + T.fix(cAll.prevAvg7, 1) + '\u00A0кг)</small></span></div>' : '') +
         (c.check !== 'ОК' ? '<p class="small t-warn" style="margin:8px 0 0">' + esc(c.check) + '</p>' : '') +
+        (function () {
+          var srcParts = [];
+          if (cur.headsManual || cur.headsSource === 'manual') srcParts.push('поголовье скорректировано вручную');
+          else if (cur.headsSource === 'current') srcParts.push('поголовье из текущего справочника Kepler (оценочно)');
+          if (Array.isArray(cur.headsRange) && cur.headsRange.length === 2 && cur.headsRange[0] !== cur.headsRange[1]) {
+            srcParts.push('перевод за сутки: ' + cur.headsRange[0] + '–' + cur.headsRange[1] + ' гол.');
+          }
+          if (cur.fedEstimated) srcParts.push('раздача оценена по загрузке миксера');
+          if (!srcParts.length) return '';
+          return '<p class="small ' + (cur.headsSource === 'current' || cur.fedEstimated ? 't-warn' : 'muted') + '" style="margin:8px 0 0">Источник: ' + esc(srcParts.join(' · ')) + '.</p>';
+        })() +
         (T.isNum(c.refpct) && !T.isNum(cur.refdm) ? '<p class="small muted" style="margin:8px 0 0">СВ остатков принято как у корма. Остатки обычно суше, поэтому потребление слегка завышено.</p>' : '');
     };
     var updateTmrDmBtn = function () {
@@ -918,7 +1055,18 @@
         var key = inp.dataset.i;
         cur[key] = num(inp.value);
         if (key === 'dm') dmManual = inp.value.trim() !== '';
-        if (key === 'heads') headsManual = inp.value.trim() !== '';
+        if (key === 'heads') {
+          headsManual = inp.value.trim() !== '';
+          headsTouched = true;
+          cur.headsManual = headsManual;
+          cur.headsSource = headsManual ? 'manual' : '';
+          delete cur.headsRange;
+        }
+        if (key === 'fed') {
+          fedTouched = true;
+          delete cur.fedEstimated;
+          delete cur.fedEstimatedNote;
+        }
         if (key === 'batchKg') syncSingleMixerPct();
         C.dirtyForm = true;
         live();
@@ -928,6 +1076,17 @@
     $('#i-save').onclick = function () {
       st = S.settings();
       cur.stage = T.groupTypeFor(cur.group, st);
+      if ((intakeEdit && headsTouched && cur.heads !== origHeads) || (!intakeEdit && headsTouched)) {
+        cur.headsManual = true;
+        cur.headsSource = 'manual';
+        delete cur.headsRange;
+      } else if (!intakeEdit && !cur.headsSource && T.isNum(cur.heads)) {
+        cur.headsSource = 'prev';
+      }
+      if (fedTouched && cur.fed !== origFed) {
+        delete cur.fedEstimated;
+        delete cur.fedEstimatedNote;
+      }
       var c = T.intakeCalc(cur, st);
       if (!c.valid) { S.toast(c.check); return; }
       var same = recs.filter(function (r) { return r.data.date === cur.date && r.data.group === cur.group && r.id !== intakeEdit; })[0];

@@ -254,6 +254,141 @@
     });
   };
 
+  C.intakeTableHeadHtml = function () {
+    return '<tr>' +
+      '<th title="Дата кормовых суток">Дата</th>' +
+      '<th class="l" title="Группа стада и норма остатков">Группа</th>' +
+      '<th title="Поголовье группы на дату и изменение ко дню ранее">Голов</th>' +
+      '<th title="Всего роздано корма за сутки и расчёт СВ на голову">Роздано, кг</th>' +
+      '<th title="Доля утренних остатков от розданного корма">Остаток, %</th>' +
+      '<th title="Потребление сухого вещества на голову (подсветка к предыдущему дню: зелёный ≥ 0 %, рыжий до −5 %, красный < −5 %)">СВ/гол, кг</th>' +
+      '<th title="Базовое среднее СВ/гол за 7 предыдущих дней">Среднее 7 дн.</th>' +
+      '<th title="Отклонение текущего СВ/гол от 7-дневного среднего">Откл., %</th>' +
+      '<th title="Загрузка вертикальных миксеров (норма 40–85 %)">Миксер, %</th>' +
+      '<th class="l" title="Оценка остатков по норме для типа группы">Остатки</th>' +
+      '<th></th></tr>';
+  };
+
+  C.intakeTableRowHtml = function (it, st, editAttrName, editAttrVal) {
+    var c = it.calc;
+    var row = c.row || {};
+    var gt = c.stage || T.groupTypeFor(row.group, st);
+    var stageLbl = T.GROUP_TYPE_LABEL[gt] || 'Дойные';
+    var refNorm = c.refNorm || T.intakeRefNormFor(gt, st);
+    var normTxt = (refNorm && T.isNum(refNorm[0]) && T.isNum(refNorm[1])) ? (T.fmt(refNorm[0], 1) + '–' + T.fmt(refNorm[1], 1)) : '';
+    var devShown = T.isNum(c.effDev) ? c.effDev : c.dev;
+    var baseShown = c.prevCnt >= 2 ? c.prevAvg7 : c.avg7;
+
+    var dateTitle = 'Кормовые сутки ' + T.ruDate(row.date) + ' · ' + stageLbl + (row.comment ? ' · Комментарий: ' + row.comment : '');
+    var grpTitle = (row.group || '—') + ' · ' + stageLbl + (normTxt ? ' · норма остатков ' + normTxt + ' %' : '');
+
+    var headsTitle = T.isNum(row.heads) ? (T.fmt(row.heads, 0) + ' гол.') : 'Поголовье не указано';
+    if (T.isNum(row.heads) && T.isNum(c.prevDayHeads) && c.prevDayDate) {
+      var hDiff = row.heads - c.prevDayHeads;
+      headsTitle += ' (' + (hDiff === 0 ? 'без изменений' : ((hDiff > 0 ? '+' : '') + T.fmt(hDiff, 0) + ' гол.')) + ' к ' + U.shortDate(c.prevDayDate) + ')';
+    }
+    var hsMap = {
+      manual: 'скорректировано вручную',
+      snapshot: 'снимок Kepler на дату',
+      leftovers: 'остатки Kepler на дату',
+      current: 'оценочно: текущий справочник Kepler',
+      prev: 'с предыдущего дня'
+    };
+    if (row.headsManual || row.headsSource === 'manual') headsTitle += ' · ' + hsMap.manual;
+    else if (row.headsSource && hsMap[row.headsSource]) headsTitle += ' · ' + hsMap[row.headsSource];
+    var hasHeadsTransfer = Array.isArray(row.headsRange) && row.headsRange.length === 2 && row.headsRange[0] !== row.headsRange[1];
+    if (hasHeadsTransfer) headsTitle += ' · перевод за сутки: ' + row.headsRange[0] + '–' + row.headsRange[1] + ' гол.';
+    var headsWarnMark = (row.headsSource === 'current' || hasHeadsTransfer) ? ' <span class="t-warn" aria-hidden="true">≈</span>' : '';
+
+    var fedTitle = T.isNum(row.fed) ? ('Роздано ' + T.fmt(row.fed, 0) + ' кг') : 'Раздача не указана';
+    if (T.isNum(row.fed) && T.isNum(row.heads) && row.heads > 0) fedTitle += ' · ' + T.fmt(row.fed / row.heads, 1) + ' кг корма/гол';
+    if (T.isNum(c.feddm)) fedTitle += ' · ' + T.fmt(c.feddm, 1) + ' кг СВ/гол';
+    if (T.isNum(row.dm)) fedTitle += ' · СВ корма ' + T.fmt(row.dm, 1) + ' %';
+    if (row.fedEstimated) fedTitle += ' · ОЦЕНОЧНО: ' + (row.fedEstimatedNote || 'вес взят из загрузки миксера');
+    var fedWarnMark = row.fedEstimated ? ' <span class="t-warn" aria-hidden="true">≈</span>' : '';
+
+    var refTitle = T.isNum(c.refpct)
+      ? ('Остатки: ' + T.fmt(row.ref, 0) + ' кг (' + T.fmt(c.refpct, 1) + ' % от ' + T.fmt(row.fed, 0) + ' кг)' +
+          (normTxt ? ' · цель для «' + stageLbl + '»: ' + normTxt + ' %' : '') +
+          ' · СВ остатков ' + (T.isNum(row.refdm) ? (T.fmt(row.refdm, 1) + ' %') : (T.isNum(row.dm) ? 'как у корма (' + T.fmt(row.dm, 1) + ' %)' : '—')))
+      : 'Остатки не внесены — потребление СВ не рассчитано';
+
+    var dmiCell, dmiTitle;
+    if (T.isNum(c.dmi)) {
+      var trend = T.dmiDayTrendStatus(c.dayDeltaPct);
+      dmiCell = '<span class="tag' + (trend ? ' ' + trend.level : '') + '">' + T.fix(c.dmi, 1) + '</span>';
+      dmiTitle = 'Потребление: ' + T.fmt(c.dmi, 1) + ' кг СВ/гол' + (T.isNum(c.asfed) ? ' (' + T.fmt(c.asfed, 1) + ' кг корма/гол)' : '');
+      if (trend && T.isNum(c.prevDayDmi) && c.prevDayDate) {
+        dmiTitle += ' · к ' + U.shortDate(c.prevDayDate) + ' (' + T.fmt(c.prevDayDmi, 1) + ' кг): ' +
+          T.signed(c.dayDeltaKg, 1) + ' кг (' + T.signed(c.dayDeltaPct, 1) + ' %) — ' + trend.label.toLowerCase();
+      } else if (c.prevDayDate && c.prevDayGap > 7) {
+        dmiTitle += ' · пред. запись ' + T.ruDate(c.prevDayDate) + ' (> 7 дн. назад), динамика не оценивается';
+      } else {
+        dmiTitle += ' · нет предыдущего дня для сравнения';
+      }
+      if (row.headsSource === 'current' || row.fedEstimated) dmiTitle += ' · расчёт по оценочным данным';
+    } else {
+      dmiCell = '<span class="muted">роздано ' + T.fix(c.feddm, 1) + '</span>';
+      dmiTitle = T.isNum(c.feddm)
+        ? ('Роздано ' + T.fmt(c.feddm, 1) + ' кг СВ/гол · остатки не внесены')
+        : ('Недостаточно данных для расчёта СВ/гол: ' + (c.check || '—'));
+    }
+
+    var baseTitle = T.isNum(baseShown)
+      ? (c.prevCnt >= 2
+          ? ('База за предыдущие 7 суток до ' + U.shortDate(row.date) + ' (учтено дней: ' + c.prevCnt + '): ' + T.fmt(baseShown, 1) + ' кг СВ/гол')
+          : ('Скользящее среднее за 7 суток с учётом текущего дня: ' + T.fmt(baseShown, 1) + ' кг СВ/гол'))
+      : 'Недостаточно данных с остатками для расчёта 7-дневного среднего';
+
+    var devTitle = (T.isNum(devShown) && T.isNum(baseShown) && T.isNum(c.dmi))
+      ? ('Отклонение текущего СВ/гол (' + T.fmt(c.dmi, 1) + ' кг) от 7-дневного среднего (' + T.fmt(baseShown, 1) + ' кг): ' +
+          T.signed(c.dmi - baseShown, 1) + ' кг (' + T.signed(devShown, 1) + ' %)')
+      : 'Отклонение от 7-дневного среднего не рассчитано';
+
+    var mf = c.mixerFill, mfTitle, mfCell;
+    if (mf) {
+      var mxParts = [];
+      if (mf.mixer) mxParts.push(mf.mixer);
+      if (mf.batchKg) mxParts.push('замес ' + T.fmt(mf.batchKg, 0) + ' кг');
+      if (mf.batchCount) mxParts.push(mf.batchCount + ' зам.');
+      if (T.isNum(mf.minPct) && T.isNum(mf.maxPct) && Math.abs(mf.maxPct - mf.minPct) >= 1) {
+        mxParts.push('диапазон ' + T.fmt(mf.minPct, 0) + '–' + T.fmt(mf.maxPct, 0) + ' %');
+      }
+      mxParts.push(mf.label + ' (норма верт. миксеров 40–85 %)');
+      mfTitle = mxParts.join(' · ');
+      mfCell = '<span class="tag ' + mf.level + '" title="' + esc(mfTitle) + '">' + T.fmt(mf.pct, 0) + '\u00A0%</span>';
+    } else {
+      mfTitle = 'Данные по миксеру и массе замеса не указаны';
+      mfCell = '<span class="muted">—</span>';
+    }
+
+    var verdTitle, verdCell;
+    if (c.verdict) {
+      var vMeaning = c.verdict === 'В норме' ? 'кормушка в целевом коридоре'
+        : (c.verdict === 'Мало остатков' ? 'ниже цели — коровы могли доедать впроголодь' : 'выше цели — возможен избыток корма или перебор по раздаче');
+      verdTitle = c.verdict + ': ' + T.fmt(c.refpct, 1) + ' % (' + T.fmt(row.ref, 0) + ' кг)' +
+        (normTxt ? ' при норме ' + normTxt + ' % (' + stageLbl + ')' : '') + ' — ' + vMeaning;
+      verdCell = '<span class="tag ' + U.cls(c.verdict) + '" title="' + esc(verdTitle) + '">' + esc(U.nbsp(c.verdict)) + '</span>';
+    } else {
+      verdTitle = c.check || 'Остатки не оценены';
+      verdCell = '<span class="muted small">' + esc(c.check) + '</span>';
+    }
+
+    return '<tr>' +
+      '<td title="' + esc(dateTitle) + '">' + esc(T.ruDate(row.date)) + '</td>' +
+      '<td class="l" title="' + esc(grpTitle) + '">' + esc(row.group) + '</td>' +
+      '<td title="' + esc(headsTitle) + '">' + show(row.heads) + headsWarnMark + '</td>' +
+      '<td title="' + esc(fedTitle) + '">' + show(row.fed) + fedWarnMark + '</td>' +
+      '<td title="' + esc(refTitle) + '">' + T.fix(c.refpct, 1) + '</td>' +
+      '<td title="' + esc(dmiTitle) + '">' + dmiCell + '</td>' +
+      '<td title="' + esc(baseTitle) + '">' + T.fix(baseShown, 1) + '</td>' +
+      '<td title="' + esc(devTitle) + '">' + T.signed(devShown, 1) + '</td>' +
+      '<td title="' + esc(mfTitle) + '">' + mfCell + '</td>' +
+      '<td class="l" title="' + esc(verdTitle) + '">' + verdCell + '</td>' +
+      '<td><button class="btn btn-sm" type="button" ' + editAttrName + '="' + esc(editAttrVal) + '">Изменить</button></td>' +
+      '</tr>';
+  };
+
   V.setDmFeed = function (f) { C.filters.dm = f || ''; };
   V.isDirty = function () { return !!C.dirtyForm; };
   V.flushEdit = function () {

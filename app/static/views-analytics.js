@@ -84,15 +84,9 @@
       var iShown = iFilt.slice(0, histLimit);
       countText = 'Записей потребления: ' + iShown.length + ' из ' + iFilt.length;
       bodyHtml = '<div class="card"><div class="card-head"><h2>Потребление за сутки</h2><select id="h-igroup" aria-label="Фильтр по группе">' + options(iGroups, flt.intake, 'все группы') + '</select></div>' +
-        (iShown.length ? '<div class="tbl-wrap"><table><thead><tr><th>Дата</th><th class="l">Группа</th><th>Голов</th><th>Роздано, кг</th><th>Остаток, %</th><th>СВ/гол, кг</th><th>Среднее 7 дн.</th><th>Откл., %</th><th>Миксер, %</th><th class="l">Остатки</th><th></th></tr></thead><tbody>' +
-          iShown.map(function (it) {
-            var c = it.calc, devShown = T.isNum(c.effDev) ? c.effDev : c.dev, baseShown = c.prevCnt >= 2 ? c.prevAvg7 : c.avg7;
-            var mf = c.mixerFill;
-            var mfCell = mf ? ('<span class="tag ' + mf.level + '" title="' + esc((mf.mixer ? mf.mixer + ': ' : '') + (mf.batchKg ? T.fmt(mf.batchKg, 0) + ' кг · ' : '') + mf.label) + '">' + T.fmt(mf.pct, 0) + '\u00A0%</span>') : '<span class="muted">—</span>';
-            return '<tr><td>' + esc(T.ruDate(c.row.date)) + '</td><td class="l">' + esc(c.row.group) + '</td><td>' + show(c.row.heads) + '</td><td>' + show(c.row.fed) + '</td><td>' + T.fix(c.refpct, 1) + '</td><td><b>' +
-              (T.isNum(c.dmi) ? T.fix(c.dmi, 1) : '<span class="muted">роздано ' + T.fix(c.feddm, 1) + '</span>') + '</b></td><td>' + T.fix(baseShown, 1) + '</td><td>' + T.signed(devShown, 1) + '</td><td>' + mfCell + '</td><td class="l">' +
-              (c.verdict ? tag(c.verdict) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td><td><button class="btn btn-sm" type="button" data-jedit="intake:' + esc(it.id) + '">Изменить</button></td></tr>';
-          }).join('') + '</tbody></table></div>' +
+        (iShown.length ? '<div class="tbl-wrap"><table><thead>' + C.intakeTableHeadHtml() + '</thead><tbody>' +
+          iShown.map(function (it) { return C.intakeTableRowHtml(it, st, 'data-jedit', 'intake:' + it.id); }).join('') +
+          '</tbody></table></div>' +
           (iFilt.length > iShown.length ? '<button class="btn btn-block" type="button" id="h-more" style="margin-top:10px">Показать ещё (+50, осталось ' + (iFilt.length - iShown.length) + ')</button>' : '')
           : '<div class="empty"><b>Записей пока нет</b>Внесите раздачу и остатки за сутки.</div>') + '</div>';
     } else if (tab === 'walk') {
@@ -181,7 +175,8 @@
       : tile('Остатки', '#/new', 'Не просеивали', 'проба остатков покажет сортировку', '', '');
     var iDev = ch.intake ? (T.isNum(ch.intake.effDev) ? ch.intake.effDev : ch.intake.dev) : null;
     var iDevLbl = ch.intake && ch.intake.prevCnt >= 2 ? ' к пред. 7\u00A0дн.' : ' к среднему';
-    h += ch.intake ? tile('Потребление', '#/intake', T.fix(ch.intake.dmi, 1) + '\u00A0кг СВ', 'на голову; остаток ' + T.fix(ch.intake.refpct, 1) + '\u00A0%' + (T.isNum(iDev) ? ', ' + T.signed(iDev, 1) + '\u00A0%' + iDevLbl : ''),
+    var iEstLbl = ch.intake && (ch.intake.row.headsSource === 'current' || ch.intake.row.fedEstimated) ? ' · оценочно' : '';
+    h += ch.intake ? tile('Потребление', '#/intake', T.fix(ch.intake.dmi, 1) + '\u00A0кг СВ', 'на голову; остаток ' + T.fix(ch.intake.refpct, 1) + '\u00A0%' + (T.isNum(iDev) ? ', ' + T.signed(iDev, 1) + '\u00A0%' + iDevLbl : '') + iEstLbl,
       T.isNum(iDev) && iDev < -5 ? 'warn' : lvl(ch.intake.verdict), ch.intake.row.date)
       : tile('Потребление', '#/intake', 'Не вносили', 'роздано, остатки и поголовье', '', '');
     var walkHref = '#/walk/' + encodeURIComponent(group);
@@ -451,14 +446,16 @@
       var iBody = iGroups.map(function (g) {
         var rows = ia.filter(function (c) { return c.row.group === g; });
         var dmiRows = rows.filter(function (c) { return T.isNum(c.dmi); });
+        var estRows = rows.filter(function (c) { return c.row.headsSource === 'current' || c.row.fedEstimated; }).length;
         var refOk = dmiRows.filter(function (c) { return c.verdict === 'В норме'; }).length;
         var mfPcts = rows.filter(function (c) { return c.mixerFill; }).map(function (c) { return c.mixerFill.pct; });
         var mfAvg = avg(mfPcts);
         var mfSt = T.isNum(mfAvg) ? T.mixerFillStatus(mfAvg, st) : null;
+        var dmiTitleAttr = estRows ? (' title="В периоде есть оценочные записи: ' + estRows + ' из ' + rows.length + '"') : '';
         return '<tr><td class="l"><a href="#/group/' + encodeURIComponent(g) + '"><b>' + esc(g) + '</b></a></td><td>' + rows.length + '</td>' +
           '<td>' + T.fix(avg(rows.map(function (c) { return c.row.heads; })), 0) + '</td>' +
           '<td>' + T.fix(avg(rows.map(function (c) { return c.row.fed; })), 0) + '</td>' +
-          '<td><b>' + T.fix(avg(dmiRows.map(function (c) { return c.dmi; })), 1) + '</b></td>' +
+          '<td' + dmiTitleAttr + '><b>' + T.fix(avg(dmiRows.map(function (c) { return c.dmi; })), 1) + '</b>' + (estRows ? ' <span class="t-warn" aria-hidden="true">≈</span>' : '') + '</td>' +
           '<td>' + T.fix(avg(dmiRows.map(function (c) { return c.refpct; })), 1) + '</td>' +
           '<td>' + pct(refOk, dmiRows.length) + '</td>' +
           '<td class="' + (mfSt ? mfSt.level : '') + '">' + T.fix(mfAvg, 0) + '</td></tr>';

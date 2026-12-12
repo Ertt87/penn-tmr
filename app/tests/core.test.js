@@ -1007,3 +1007,139 @@ test('v2.2.0: нормы % загрузки вертикальных миксе�
   assert.strictEqual(iOver.mixerFill.status, 'overload');
   assert.strictEqual(iOver.mixerFill.level, 'bad');
 });
+
+test('v2.2.2: подсветка СВ/гол к предыдущему дню в intakeAll и dmiDayTrendStatus', () => {
+  assert.strictEqual(T.dmiDayTrendStatus(null), null);
+  assert.strictEqual(T.dmiDayTrendStatus(3).level, 'good');
+  assert.strictEqual(T.dmiDayTrendStatus(0).level, 'good');
+  assert.strictEqual(T.dmiDayTrendStatus(-2).level, 'warn');
+  assert.strictEqual(T.dmiDayTrendStatus(-5).level, 'warn');
+  assert.strictEqual(T.dmiDayTrendStatus(-5.01).level, 'bad');
+
+  const st2 = T.defaults();
+  // Потребление СВ/гол:
+  // 2026-12-01: 10.0 кг (50 кг * 50% / 2.5? нет: heads=100, fed=2500, dm=50, ref=500 -> (2500-500)*0.5/100 = 10.0 кг)
+  // 2026-12-02: 10.5 кг (+5 %, good)
+  // 2026-12-03: 10.5 кг (0 %, good)
+  // 2026-12-04: 10.0 кг (-4.76 %, warn)
+  // 2026-12-05: 9.4 кг (-6.0 %, bad)
+  // 2026-12-15: 10.0 кг (разрыв 10 дней > 7 -> dayDeltaPct = null)
+  const mkRow = (date, heads, ref) => ({ date, group: 'Г1', heads, fed: 2500, dm: 50, ref });
+  const rows = [
+    mkRow('2026-12-15', 100, 500),
+    mkRow('2026-12-01', 100, 500),
+    mkRow('2026-12-03', 100, 400),
+    mkRow('2026-12-02', 100, 400),
+    mkRow('2026-12-04', 100, 500),
+    mkRow('2026-12-05', 100, 620)
+  ];
+  const res = T.intakeAll(rows, st2);
+  const byDate = {};
+  res.forEach(c => { byDate[c.row.date] = c; });
+
+  near(byDate['2026-12-01'].dmi, 10.0, 'dmi 12-01');
+  assert.strictEqual(byDate['2026-12-01'].dayDeltaPct, null);
+
+  near(byDate['2026-12-02'].dmi, 10.5, 'dmi 12-02');
+  assert.strictEqual(byDate['2026-12-02'].prevDayDate, '2026-12-01');
+  near(byDate['2026-12-02'].dayDeltaKg, 0.5, 'delta 12-02');
+  near(byDate['2026-12-02'].dayDeltaPct, 5.0, 'pct 12-02');
+  assert.strictEqual(T.dmiDayTrendStatus(byDate['2026-12-02'].dayDeltaPct).level, 'good');
+
+  assert.strictEqual(byDate['2026-12-03'].dayDeltaPct, 0);
+  assert.strictEqual(T.dmiDayTrendStatus(byDate['2026-12-03'].dayDeltaPct).level, 'good');
+
+  near(byDate['2026-12-04'].dayDeltaPct, -0.5 / 10.5 * 100, 'pct 12-04');
+  assert.strictEqual(T.dmiDayTrendStatus(byDate['2026-12-04'].dayDeltaPct).level, 'warn');
+
+  near(byDate['2026-12-05'].dmi, 9.4, 'dmi 12-05');
+  near(byDate['2026-12-05'].dayDeltaPct, -6.0, 'pct 12-05');
+  assert.strictEqual(T.dmiDayTrendStatus(byDate['2026-12-05'].dayDeltaPct).level, 'bad');
+
+  assert.strictEqual(byDate['2026-12-15'].prevDayDate, '2026-12-05');
+  assert.strictEqual(byDate['2026-12-15'].prevDayGap, 10);
+  assert.strictEqual(byDate['2026-12-15'].dayDeltaPct, null);
+});
+
+test('v2.2.2: защита ручного поголовья, полнота объединённых групп Kepler и оценочные флаги', () => {
+  const st = T.defaults();
+  st.groups = ['Дойные АБ', 'Новотел 1'];
+  st.keplerGroups = {
+    '101': { name: 'Группа А', localGroup: 'Дойные АБ', enabled: true },
+    '102': { name: 'Группа Б', localGroup: 'Дойные АБ', enabled: true }
+  };
+
+  // 1. mergeKeplerHeads: ручное поголовье защищено от перезаписи снимком Kepler
+  const keptManual = T.mergeKeplerHeads(
+    { heads: 100, existingId: 'int1', headsManual: true, headsSource: 'manual' },
+    { bodies: 90, bodiesDated: true, bodiesSource: 'snapshot', bodiesRange: null, bodiesNote: '' }
+  );
+  assert.strictEqual(keptManual.heads, 100);
+  assert.strictEqual(keptManual.headsEdited, true);
+  assert.strictEqual(keptManual.headsSource, 'manual');
+  assert.strictEqual(keptManual.protectedManual, true);
+  assert.strictEqual(keptManual.keplerHeadsHint, 90);
+
+  // 2. mergeKeplerHeads: неручная запись обновляется свежим снимком (фиксируется headsPrev),
+  // но не перезаписывается fallback 'current'
+  const updatedSnap = T.mergeKeplerHeads(
+    { heads: 100, existingId: 'int2', headsManual: false, headsSource: 'snapshot' },
+    { bodies: 104, bodiesDated: true, bodiesSource: 'snapshot', bodiesRange: [100, 108], bodiesNote: 'перевод' }
+  );
+  assert.strictEqual(updatedSnap.heads, 104);
+  assert.strictEqual(updatedSnap.headsPrev, 100);
+  assert.strictEqual(updatedSnap.changed, true);
+  assert.deepStrictEqual(updatedSnap.headsRange, [100, 108]);
+
+  const skippedCurrent = T.mergeKeplerHeads(
+    { heads: 100, existingId: 'int2', headsManual: false, headsSource: 'snapshot' },
+    { bodies: 95, bodiesDated: false, bodiesSource: 'current' }
+  );
+  assert.strictEqual(skippedCurrent.heads, 100);
+  assert.strictEqual(skippedCurrent.changed, false);
+
+  // 3. aggregateKeplerItemsByLocal: неполное поголовье при объединении групп Kepler не суммируется
+  const incAgg = T.aggregateKeplerItemsByLocal([
+    { groupId: '101', keplerName: 'Группа А', fedKg: 5000, bodies: 100, bodiesSource: 'snapshot', unloadCount: 1 },
+    { groupId: '102', keplerName: 'Группа Б', fedKg: 2500, bodies: null, bodiesSource: 'current', unloadCount: 1 }
+  ], [], st);
+  const agInc = incAgg.byLocal['Дойные АБ'];
+  assert.ok(agInc);
+  assert.strictEqual(agInc.fedKg, 7500);
+  assert.strictEqual(agInc.bodiesIncomplete, true);
+  assert.strictEqual(agInc.bodies, null);
+  assert.strictEqual(agInc.bodiesDated, false);
+  assert.match(agInc.bodiesIncompleteNote, /Группа Б/);
+
+  const incMerged = T.mergeKeplerHeads({ heads: 150, existingId: 'int3', headsManual: false, headsSource: 'snapshot' }, agInc);
+  assert.strictEqual(incMerged.headsIncomplete, true);
+  assert.strictEqual(incMerged.heads, 150);
+
+  // Когда у обеих объединённых групп есть снимки -> суммируется корректно
+  const fullAgg = T.aggregateKeplerItemsByLocal([
+    { groupId: '101', keplerName: 'Группа А', fedKg: 5000, bodies: 100, bodiesSource: 'snapshot', unloadCount: 1 },
+    { groupId: '102', keplerName: 'Группа Б', fedKg: 2500, bodies: 50, bodiesSource: 'snapshot', unloadCount: 1 }
+  ], [], st);
+  const agFull = fullAgg.byLocal['Дойные АБ'];
+  assert.strictEqual(agFull.bodiesIncomplete, false);
+  assert.strictEqual(agFull.bodies, 150);
+  assert.strictEqual(agFull.bodiesDated, true);
+  assert.strictEqual(agFull.bodiesSource, 'snapshot');
+
+  // 4. groupInsights: при падении потребления на оценочной записи добавляется предупреждение
+  const estIntakes = [
+    { date: '2026-12-01', group: 'Дойные АБ', heads: 100, fed: 5000, dm: 50, ref: 500 },
+    { date: '2026-12-02', group: 'Дойные АБ', heads: 100, fed: 5000, dm: 50, ref: 500 },
+    { date: '2026-12-03', group: 'Дойные АБ', heads: 100, fed: 5000, dm: 50, ref: 1000, headsSource: 'current', fedEstimated: true }
+  ];
+  const ins = T.groupInsights('Дойные АБ', {
+    sessions: [],
+    intakes: estIntakes,
+    walks: [{ date: '2026-12-03', group: 'Дойные АБ', chewing: 18, resting: 12 }],
+    manures: []
+  }, st);
+  const dropItem = ins.items.find(it => it.title === 'Потребление упало');
+  assert.ok(dropItem);
+  assert.match(dropItem.text, /оценочн/i);
+  assert.match(dropItem.basis, /оценочно/);
+});

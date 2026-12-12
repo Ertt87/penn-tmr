@@ -1073,8 +1073,11 @@ class TestExcelTelegramAndImport(ServerTestBase):
 
         res1 = self.get_json('/api/kepler/unloads?date=2026-12-02')
         by_id = {it['groupId']: it for it in res1['items']}
-        self.assertEqual(by_id['2070']['bodies'], 102)
+        # 2070: 1800 @ 104 + 2200 @ 102 -> взвешенное гармоническое 102.89 -> 103
+        self.assertEqual(by_id['2070']['bodies'], 103)
         self.assertEqual(by_id['2070']['bodiesSource'], 'snapshot')
+        self.assertEqual(by_id['2070']['bodiesRange'], [102, 104])
+        self.assertIn('104 → 102', by_id['2070']['bodiesNote'])
         self.assertEqual(by_id['2071']['bodies'], 82)
         self.assertEqual(by_id['2071']['bodiesSource'], 'snapshot')
         self.assertEqual(by_id['2082']['bodies'], 67)
@@ -1087,7 +1090,7 @@ class TestExcelTelegramAndImport(ServerTestBase):
         # Повторный запрос: снимки 501 и 502 берутся из кэша (503 не кэшировался, т.к. 404)
         snap_calls.clear()
         res2 = self.get_json('/api/kepler/unloads?date=2026-12-02')
-        self.assertEqual({it['groupId']: it['bodies'] for it in res2['items']}, {'2070': 102, '2071': 82, '2082': 67, '2090': 120})
+        self.assertEqual({it['groupId']: it['bodies'] for it in res2['items']}, {'2070': 103, '2071': 82, '2082': 67, '2090': 120})
         self.assertNotIn('501', snap_calls)
         self.assertNotIn('502', snap_calls)
 
@@ -1096,6 +1099,215 @@ class TestExcelTelegramAndImport(ServerTestBase):
         snap_calls.clear()
         self.get_json('/api/kepler/unloads?date=2026-12-02')
         self.assertIn('502', snap_calls)
+
+    def test_kepler_zero_and_negative_unload_recovery_from_loads(self):
+        secret = '4|KP-RECOVER-LOADS'
+
+        class RecoverKeplerStub(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if (self.headers.get('Authorization') or '') != 'Bearer ' + secret:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                path = urllib.parse.urlparse(self.path).path
+                if path == '/api/external/v1/feeding-references/groups':
+                    payload = {
+                        'success': True,
+                        'data': [
+                            {'id': 2084, 'name': 'Гр 15', 'bodies': 100, 'archived': False},
+                            {'id': 2089, 'name': 'Гр 21', 'bodies': 110, 'archived': False},
+                            {'id': 2093, 'name': 'Гр 25', 'bodies': 80, 'archived': False},
+                            {'id': 2130, 'name': 'Гр 26', 'bodies': 75, 'archived': False},
+                            {'id': 2070, 'name': 'Гр 2', 'bodies': 98, 'archived': False},
+                            {'id': 2071, 'name': 'Гр 3', 'bodies': 85, 'archived': False},
+                            {'id': 2083, 'name': 'Гр 11', 'bodies': 23, 'archived': False},
+                            {'id': 2099, 'name': 'Гр 32', 'bodies': 60, 'archived': False},
+                        ],
+                        'meta': {'per_page': 200, 'count': 8, 'next_cursor': None, 'has_more': False},
+                    }
+                elif path == '/api/external/v1/feeding-references/feed-mixers':
+                    payload = {'success': True, 'data': [{'id': 189, 'name': 'Koblik 18', 'payload': 6000, 'archived': False}], 'meta': {'per_page': 200, 'count': 1, 'next_cursor': None, 'has_more': False}}
+                elif path == '/api/external/v1/loads':
+                    payload = {
+                        'success': True,
+                        'data': [
+                            {'id': 1, 'process_id': 'p-zero', 'feed_mixer_id': 189, 'weight': 2292, 'occurred_at': '2026-12-10T12:00:00Z'},
+                            {'id': 2, 'process_id': 'p-neg', 'feed_mixer_id': 189, 'weight': 1875, 'occurred_at': '2026-12-10T13:50:00Z'},
+                            {'id': 3, 'process_id': 'p-pair', 'feed_mixer_id': 189, 'weight': 2182, 'occurred_at': '2026-12-10T10:42:00Z'},
+                            {'id': 4, 'process_id': 'p-trio', 'feed_mixer_id': 189, 'weight': 5494, 'occurred_at': '2026-12-10T08:20:00Z'},
+                        ],
+                        'meta': {'per_page': 200, 'count': 4, 'next_cursor': None, 'has_more': False},
+                    }
+                elif path == '/api/external/v1/unloads':
+                    payload = {
+                        'success': True,
+                        'data': [
+                            # Одиночный замес 0 кг при загрузке 2292 кг
+                            {'id': 11, 'process_id': 'p-zero', 'feed_mixer_id': 189, 'group_id': 2084, 'snapshot_id': 601, 'weight': 0, 'occurred_at': '2026-12-10T12:08:00Z', 'data_issues': []},
+                            # Одиночный замес -66 кг при загрузке 1875 кг
+                            {'id': 12, 'process_id': 'p-neg', 'feed_mixer_id': 189, 'group_id': 2089, 'snapshot_id': 602, 'weight': -66, 'occurred_at': '2026-12-10T13:55:00Z', 'data_issues': []},
+                            # Совместный замес на 2 группы, обе <= 0, загрузка 2182 кг, план 1000 и 2000 (1:2) -> ~727.3 и ~1454.7
+                            {'id': 13, 'process_id': 'p-pair', 'feed_mixer_id': 189, 'group_id': 2093, 'snapshot_id': 603, 'weight': -6, 'occurred_at': '2026-12-10T10:48:00Z', 'data_issues': []},
+                            {'id': 14, 'process_id': 'p-pair', 'feed_mixer_id': 189, 'group_id': 2130, 'snapshot_id': 603, 'weight': -73, 'occurred_at': '2026-12-10T10:49:00Z', 'data_issues': []},
+                            # Совместный замес на 3 группы: 2070 положительная (2902), остаток 5494-2902=2592 делится между 2071 и 2083 в пропорции 3:1 (1944 и 648)
+                            {'id': 15, 'process_id': 'p-trio', 'feed_mixer_id': 189, 'group_id': 2070, 'snapshot_id': 604, 'weight': 2902, 'occurred_at': '2026-12-10T08:27:00Z', 'data_issues': []},
+                            {'id': 16, 'process_id': 'p-trio', 'feed_mixer_id': 189, 'group_id': 2071, 'snapshot_id': 604, 'weight': -1072, 'occurred_at': '2026-12-10T08:35:00Z', 'data_issues': []},
+                            {'id': 17, 'process_id': 'p-trio', 'feed_mixer_id': 189, 'group_id': 2083, 'snapshot_id': 604, 'weight': -315, 'occurred_at': '2026-12-10T08:26:00Z', 'data_issues': []},
+                            # Пустой отменённый замес (нет load, weight=-5) не должен попадать в items
+                            {'id': 18, 'process_id': 'p-empty', 'feed_mixer_id': 189, 'group_id': 2099, 'snapshot_id': 605, 'weight': -5, 'occurred_at': '2026-12-10T15:00:00Z', 'data_issues': []},
+                        ],
+                        'meta': {'per_page': 200, 'count': 8, 'next_cursor': None, 'has_more': False},
+                    }
+                elif path.startswith('/api/external/v1/feeding-snapshots/'):
+                    sid = path.rsplit('/', 1)[-1]
+                    snaps = {
+                        '601': [{'group_id': 2084, 'bodies': 111, 'planned_weight': 2405}],
+                        '602': [{'group_id': 2089, 'bodies': 117, 'planned_weight': 1502}],
+                        '603': [{'group_id': 2093, 'bodies': 85, 'planned_weight': 1000}, {'group_id': 2130, 'bodies': 78, 'planned_weight': 2000}],
+                        '604': [{'group_id': 2070, 'bodies': 98, 'planned_weight': 1600}, {'group_id': 2071, 'bodies': 85, 'planned_weight': 1500}, {'group_id': 2083, 'bodies': 23, 'planned_weight': 500}],
+                        '605': [{'group_id': 2099, 'bodies': 68, 'planned_weight': 1700}],
+                    }
+                    payload = {'success': True, 'data': {'id': int(sid), 'groups': snaps.get(sid, [])}}
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        stub = ThreadingHTTPServer(('127.0.0.1', 0), RecoverKeplerStub)
+        threading.Thread(target=stub.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (stub.shutdown(), stub.server_close()))
+        self.post_json('/api/kepler/config', {'url': 'http://127.0.0.1:%d' % stub.server_address[1], 'token': secret})
+
+        res = self.get_json('/api/kepler/unloads?date=2026-12-10')
+        by_id = {it['groupId']: it for it in res['items']}
+
+        # Отменённый пустой замес (2099) не создал ложную строку
+        self.assertNotIn('2099', by_id)
+
+        # Одиночные непровешенные замесы берут массу из loads
+        self.assertEqual(by_id['2084']['fedKg'], 2292.0)
+        self.assertEqual(by_id['2084']['bodies'], 111)
+        self.assertEqual(by_id['2084']['estimatedCount'], 1)
+        self.assertIn('2292', by_id['2084']['estimatedNote'])
+        self.assertIn('2405', by_id['2084']['estimatedNote'])
+
+        self.assertEqual(by_id['2089']['fedKg'], 1875.0)
+        self.assertEqual(by_id['2089']['bodies'], 117)
+        self.assertEqual(by_id['2089']['estimatedCount'], 1)
+
+        # Совместный замес (1:2 от 2182 кг)
+        self.assertAlmostEqual(by_id['2093']['fedKg'] + by_id['2130']['fedKg'], 2182.0, delta=0.2)
+        self.assertAlmostEqual(by_id['2093']['fedKg'], 727.3, delta=0.1)
+        self.assertAlmostEqual(by_id['2130']['fedKg'], 1454.7, delta=0.1)
+        self.assertEqual(by_id['2093']['estimatedCount'], 1)
+        self.assertEqual(by_id['2130']['estimatedCount'], 1)
+
+        # Трио: 2070 штатно 2902 кг, остаток 2592 делён 3:1 -> 1944 и 648
+        self.assertEqual(by_id['2070']['fedKg'], 2902.0)
+        self.assertEqual(by_id['2070']['estimatedCount'], 0)
+        self.assertEqual(by_id['2071']['fedKg'], 1944.0)
+        self.assertEqual(by_id['2071']['estimatedCount'], 1)
+        self.assertEqual(by_id['2083']['fedKg'], 648.0)
+        self.assertEqual(by_id['2083']['estimatedCount'], 1)
+        self.assertEqual(res['estimatedSummary'], {'groups': 6, 'unloads': 6})
+
+    def test_kepler_intraday_transfer_and_intake_metadata_validation(self):
+        import openpyxl
+        secret = '5|KP-INTRADAY-META'
+
+        class TransferStub(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if (self.headers.get('Authorization') or '') != 'Bearer ' + secret:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                path = urllib.parse.urlparse(self.path).path
+                if path == '/api/external/v1/feeding-references/groups':
+                    payload = {'success': True, 'data': [{'id': 2071, 'name': 'Гр 3', 'bodies': 100, 'archived': False}], 'meta': {'has_more': False}}
+                elif path == '/api/external/v1/feeding-references/feed-mixers':
+                    payload = {'success': True, 'data': [], 'meta': {'has_more': False}}
+                elif path == '/api/external/v1/loads':
+                    payload = {'success': True, 'data': [], 'meta': {'has_more': False}}
+                elif path == '/api/external/v1/unloads':
+                    payload = {
+                        'success': True,
+                        'data': [
+                            {'id': 1, 'process_id': 't1', 'group_id': 2071, 'snapshot_id': 701, 'weight': 2199, 'occurred_at': '2026-12-07T08:35:00Z', 'data_issues': []},
+                            {'id': 2, 'process_id': 't2', 'group_id': 2071, 'snapshot_id': 702, 'weight': 2691, 'occurred_at': '2026-12-07T14:43:00Z', 'data_issues': []},
+                        ],
+                        'meta': {'has_more': False},
+                    }
+                elif path == '/api/external/v1/feeding-snapshots/701':
+                    payload = {'success': True, 'data': {'id': 701, 'groups': [{'group_id': 2071, 'bodies': 85}]}}
+                elif path == '/api/external/v1/feeding-snapshots/702':
+                    payload = {'success': True, 'data': {'id': 702, 'groups': [{'group_id': 2071, 'bodies': 98}]}}
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        stub = ThreadingHTTPServer(('127.0.0.1', 0), TransferStub)
+        threading.Thread(target=stub.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (stub.shutdown(), stub.server_close()))
+        self.post_json('/api/kepler/config', {'url': 'http://127.0.0.1:%d' % stub.server_address[1], 'token': secret})
+
+        res = self.get_json('/api/kepler/unloads?date=2026-12-07')
+        it = res['items'][0]
+        # 4890 / (2199/85 + 2691/98) = 4890 / 53.3296 = 91.69 -> 92
+        self.assertEqual(it['bodies'], 92)
+        self.assertEqual(it['bodiesSource'], 'snapshot')
+        self.assertEqual(it['bodiesRange'], [85, 98])
+        self.assertIn('85 → 98', it['bodiesNote'])
+
+        # Валидация новых полей intake при /api/push
+        ok_push = self.post_json('/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {'groups': ['Гр 3']}},
+            {'id': 'int-meta-ok', 'kind': 'intake', 'data': {
+                'date': '2026-12-07', 'group': 'Гр 3', 'heads': 92, 'fed': 4890, 'dm': 45, 'ref': 300,
+                'headsSource': 'current', 'headsManual': False, 'headsRange': [85, 98],
+                'fedEstimated': True, 'fedEstimatedNote': 'вес взят из загрузки',
+            }},
+        ]})
+        self.assertEqual(len(ok_push['saved']), 2)
+
+        for bad_patch in (
+            {'headsSource': 'bad'},
+            {'headsManual': 'yes'},
+            {'headsRange': [100, 80]},
+            {'headsRange': [100]},
+            {'fedEstimated': 1},
+        ):
+            rec_data = {'date': '2026-12-07', 'group': 'Гр 3', 'heads': 92, 'fed': 4890, 'dm': 45}
+            rec_data.update(bad_patch)
+            self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+                {'id': 'int-meta-bad', 'kind': 'intake', 'data': rec_data},
+            ]})
+
+        # Экспорт в Excel добавляет оценочные/переводные пометки в комментарий листа «Потребление»
+        raw_xlsx, _ = self.get_bytes('/api/export.xlsx?sections=intake')
+        wb = openpyxl.load_workbook(io.BytesIO(raw_xlsx))
+        comment_val = str(wb['Потребление'].cell(4, 16).value or '')
+        self.assertIn('тек. справочника Kepler', comment_val)
+        self.assertIn('перевод за сутки: 85–98 гол.', comment_val)
+        self.assertIn('раздача оценена по загрузке миксера', comment_val)
 
 
 if __name__ == '__main__':

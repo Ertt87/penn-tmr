@@ -21,7 +21,7 @@
     }
   };
 
-  var NEED_SERVER = '2.2.2';
+  var NEED_SERVER = '2.2.3';
   var state = {
     recs: LS.get('tmr.recs', {}),
     outbox: LS.get('tmr.outbox', []),

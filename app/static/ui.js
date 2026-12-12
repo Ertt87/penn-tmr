@@ -34,8 +34,8 @@
     if (/^(Допустимо|Мало|Много|Нет остатков|Ниже нормы|Выше нормы|Ниже цели|Разброс баллов|СВ рациона не задано)/.test(text)) return 'warn';
     return 'bad';
   }
-  function tag(text) {
-    return text && text !== '—' ? '<span class="tag ' + cls(text) + '">' + esc(nbsp(text)) + '</span>' : '';
+  function tag(text, title) {
+    return text && text !== '—' ? '<span class="tag ' + cls(text) + '"' + (title ? ' title="' + esc(title) + '"' : '') + '>' + esc(nbsp(text)) + '</span>' : '';
   }
   function cvClass(v, st) {
     return !T.isNum(v) ? '' : v <= st.p.cvTarget ? 'good' : v <= st.p.cvLimit ? 'warn' : 'bad';
@@ -104,10 +104,48 @@
     var s = rec.data, c = T.sessionCalc(s, st);
     var title = (s.group || 'без группы') + (s.loadNo && s.loadNo !== 1 ? ' · замес ' + s.loadNo : '');
     var line2 = T.ruDate(s.date) + ' · ' + (c.kind === 'TMR' ? 'TMR' : c.kind) + ' · проб: ' + c.n + (c.nref ? ' + остатки' : '');
-    var right = c.n >= st.p.nMin && c.kind === 'TMR' && T.isNum(c.worst) ? '<span class="tag ' + cvClass(c.worst, st) + '">CV ' + T.fix(c.worst, 1) + '\u00A0%</span>' : '';
-    return '<a class="item" href="#/s/' + esc(encodeURIComponent(rec.id)) + '"><div><div class="item-title">' + esc(title) + '</div><div class="item-meta">' + esc(line2) +
+    var cvTip = (c.n >= st.p.nMin && c.kind === 'TMR' && T.isNum(c.worst))
+      ? ('Худший CV замеса: CV 8 мм ' + T.fix(c.cv8, 2) + ' %, CV (4 мм + поддон) ' + T.fix(c.cvBot, 2) +
+         ' % · цель ≤ ' + T.fmt(st.p.cvTarget, 1) + ' %, допустимо ≤ ' + T.fmt(st.p.cvLimit, 1) + ' %')
+      : '';
+    var right = cvTip ? '<span class="tag ' + cvClass(c.worst, st) + '" title="' + esc(cvTip) + '">CV ' + T.fix(c.worst, 1) + '\u00A0%</span>' : '';
+    var who = [];
+    if (s.mixer) who.push('миксер ' + s.mixer);
+    if (s.oper) who.push('оператор ' + s.oper);
+    if (T.isNum(s.mixmin)) who.push('смеш. ' + T.fmt(s.mixmin, 1) + ' мин');
+    if (T.isNum(s.loadkg)) who.push('загр. ' + T.fmt(s.loadkg, 0) + ' кг');
+    var tipParts = [T.ruDate(s.date) + ' · ' + title + ' (' + (c.kind === 'TMR' ? 'TMR' : c.kind) + ')'];
+    if (who.length) tipParts.push(who.join(', '));
+    if (c.n) {
+      tipParts.push('сита 19/8/4/поддон: ' + c.mean.map(function (v) { return T.fmt(v, 1); }).join(' / ') + ' %');
+      tipParts.push('> 4 мм: ' + T.fmt(c.pef, 1) + ' %' + (T.isNum(c.pendf) ? ', peNDF ' + T.fmt(c.pendf, 1) + ' % СВ' : ''));
+    }
+    if (s.comment) tipParts.push('Комментарий: ' + s.comment);
+    var structTip = '', unifTip = '', sortTip = '';
+    if (c.n) {
+      structTip = 'Структура (' + c.n + ' проб): ' + T.SIEVES.map(function (nm, i) {
+        var lo = c.norms[2 * i], hi = c.norms[2 * i + 1];
+        var b = (T.isNum(lo) || T.isNum(hi)) ? ' (' + (T.isNum(lo) ? T.fmt(lo, 0) : '0') + '–' + (T.isNum(hi) ? T.fmt(hi, 0) : '…') + ')' : '';
+        return nm + ' ' + T.fmt(c.mean[i], 1) + '%' + b;
+      }).join(', ') + ' · > 4 мм: ' + T.fmt(c.pef, 1) + ' %' + (c.normLabel ? ' · ' + c.normLabel : '');
+      if (c.kind === 'TMR') {
+        unifTip = (T.isNum(c.cv8) && T.isNum(c.cvBot))
+          ? ('Однородность (проб: ' + c.n + ', мин. ' + st.p.nMin + '): CV 8 мм ' + T.fix(c.cv8, 2) +
+             ' %, CV (4 мм + поддон) ' + T.fix(c.cvBot, 2) + ' % · цель ≤ ' + T.fmt(st.p.cvTarget, 1) +
+             ' %, доп. ≤ ' + T.fmt(st.p.cvLimit, 1) + ' %' +
+             (c.mixerFill ? ' · миксер ' + T.fmt(c.mixerFill.fillPct, 0) + ' % (' + c.mixerFill.label + ')' : ''))
+          : ('Проб: ' + c.n + ' из ' + st.p.nMin + ' минимальных для расчёта CV');
+      }
+      if (c.sort) {
+        sortTip = c.delta
+          ? ('Отклонение остатков от свежего корма (порог ±' + T.fmt(st.p.sortThr, 1) + ' п.п.): ' +
+             T.SIEVES.map(function (nm, i) { return nm + ' ' + T.signed(c.delta[i], 1); }).join(', ') + ' п.п.')
+          : c.sort;
+      }
+    }
+    return '<a class="item" href="#/s/' + esc(encodeURIComponent(rec.id)) + '" title="' + esc(tipParts.join(' · ')) + '"><div><div class="item-title">' + esc(title) + '</div><div class="item-meta">' + esc(line2) +
       (rec.author ? ' · ' + esc(rec.author) : '') + '</div></div><div>' + right + '</div><div class="item-tags">' +
-      (c.n ? tag(c.struct) + (c.kind === 'TMR' ? tag(c.unif) : '') + tag(c.sort) : '<span class="tag">нет проб</span>') + '</div></a>';
+      (c.n ? tag(c.struct, structTip) + (c.kind === 'TMR' ? tag(c.unif, unifTip) : '') + tag(c.sort, sortTip) : '<span class="tag" title="В замесе пока нет заполненных проб">нет проб</span>') + '</div></a>';
   }
 
   var tipTimer = null;

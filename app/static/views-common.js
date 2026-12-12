@@ -92,10 +92,10 @@
     return lbl;
   };
 
-  C.dmOpTag = function (c, rowData) {
+  C.dmOpTag = function (c, rowData, title) {
     if (!c || !c.valid) return '';
-    if (c.needsAdj) return tag(rowData && rowData.applied ? 'Обновлено в Kepler' : 'Пора обновить СВ в Kepler');
-    return tag(c.opStatus);
+    if (c.needsAdj) return tag(rowData && rowData.applied ? 'Обновлено в Kepler' : 'Пора обновить СВ в Kepler', title);
+    return tag(c.opStatus, title);
   };
 
   C.mixerOptionsHtml = function (st, curVal) {

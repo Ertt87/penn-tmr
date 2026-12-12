@@ -6,6 +6,36 @@
   var nbsp = U.nbsp, cls = U.cls, tag = U.tag, cvClass = U.cvClass;
 
   var alertsExpanded = false;
+  var HOME_GROUPS_KEY = 'tmr.homeGroups';
+  var closeHomeMenuClick = null, closeHomeMenuKey = null;
+
+  function clearHomeMenuListeners() {
+    if (typeof document === 'undefined' || !document.removeEventListener) return;
+    if (closeHomeMenuClick) { document.removeEventListener('click', closeHomeMenuClick); closeHomeMenuClick = null; }
+    if (closeHomeMenuKey) { document.removeEventListener('keydown', closeHomeMenuKey); closeHomeMenuKey = null; }
+  }
+
+  function loadHomeGroupFilter() {
+    var saved = S.LS.get(HOME_GROUPS_KEY, null);
+    if (!Array.isArray(saved)) return null;
+    var out = [], seen = {};
+    saved.forEach(function (g) {
+      var s = String(g || '');
+      if (s && !seen[s]) { seen[s] = true; out.push(s); }
+    });
+    return out;
+  }
+
+  function saveHomeGroupFilter(selectedArr, allGroups) {
+    if (!Array.isArray(selectedArr)) {
+      S.LS.set(HOME_GROUPS_KEY, null);
+      return;
+    }
+    var selSet = {};
+    selectedArr.forEach(function (g) { selSet[g] = true; });
+    var hasAll = allGroups && allGroups.length > 0 && allGroups.every(function (g) { return !!selSet[g]; });
+    S.LS.set(HOME_GROUPS_KEY, hasAll ? null : selectedArr.slice());
+  }
 
   function viewWho() {
     var st = S.settings(), vEl = C.getView(), hasUsers = st.users.length > 0;
@@ -115,6 +145,7 @@
       quickActions + '</div>';
 
     if (!hasAny) {
+      clearHomeMenuListeners();
       html += '<div class="card"><h2>С чего начать</h2><ol class="steps">' +
         '<li>Откройте «Настройки» и добавьте группы коров и основные корма (траншеи, рукава, партии).</li>' +
         '<li>Вносите замеры СВ силоса, сенажа и готового TMR — приложение подскажет, когда пора обновить СВ в Kepler.</li>' +
@@ -282,13 +313,24 @@
         '</div>';
     }
 
+    var groupItems = [], groupCardsMap = {};
     if (allGroups.length) {
-      html += '<div class="sec-head"><h2>Группы коров <small class="muted" style="font:400 13px var(--body)">нажмите — подробная картина и графики</small></h2>' +
-        '<a class="link-pill" style="text-decoration:none" href="#/summary">Сводка за период →</a></div>' +
-        '<div class="' + (allGroups.length === 1 ? 'grid' : 'grid cols-2') + '">';
+      var savedFilter = loadHomeGroupFilter();
+      var selectedMap = {};
+      if (savedFilter === null) {
+        allGroups.forEach(function (g) { selectedMap[g] = true; });
+      } else {
+        var fSet = {};
+        savedFilter.forEach(function (g) { fSet[g] = true; });
+        allGroups.forEach(function (g) { if (fSet[g]) selectedMap[g] = true; });
+      }
+
+      var typeCounts = {};
       allGroups.forEach(function (g) {
         var ic = intakeMap[g], tm = tmrByGroup[g], wk = walkByGroup[g], mn = manureByGroup[g];
         var tmrDm = S.latestTmrDm ? S.latestTmrDm(g, today) : null;
+        var gType = T.groupTypeFor(g, st);
+        typeCounts[gType] = (typeCounts[gType] || 0) + 1;
 
         var intakeMain = ic && T.isNum(ic.dmi) ? T.fix(ic.dmi, 1) + '\u00A0кг СВ' : (ic && T.isNum(ic.feddm) ? 'роздано ' + T.fix(ic.feddm, 1) + '\u00A0кг' : '—');
         var intakeSub = ic ? ((T.isNum(ic.refpct) ? 'ост. ' + T.fix(ic.refpct, 1) + '\u00A0% · ' : '') + (ic.mixerFill ? 'микс. ' + T.fmt(ic.mixerFill.pct, 0) + '\u00A0% · ' : '') + agoLabel(ic.row.date)) : 'не вносили';
@@ -322,7 +364,7 @@
         var gLevel = isBad ? 'bad' : isWarn ? 'warn' : hasData ? 'good' : '';
         var gTag = isBad ? '<span class="tag bad">внимание</span>' : isWarn ? '<span class="tag warn">проверить</span>' : hasData ? '<span class="tag good">в норме</span>' : '<span class="tag">нет данных</span>';
 
-        html += '<a class="card group-card ' + gLevel + '" href="#/group/' + encodeURIComponent(g) + '">' +
+        var cardHtml = '<a class="card group-card ' + gLevel + '" href="#/group/' + encodeURIComponent(g) + '">' +
           '<h2><span>' + esc(g) + '</span>' + gTag + '</h2>' +
           '<div class="g-metrics">' +
           '<div class="g-m"><span>Потребление</span><b>' + esc(intakeMain) + '</b><small>' + esc(intakeSub) + '</small></div>' +
@@ -331,8 +373,50 @@
           '<div class="g-m"><span>Промывка навоза</span><b>' + esc(manMain) + '</b><small>' + esc(manSub) + '</small></div>' +
           '<div class="g-m wide"><span>Обход (жвачка и балл 1–5)</span><b>' + esc(walkMain) + '</b><small>' + esc(walkSub) + '</small></div>' +
           '</div></a>';
+        var item = {
+          name: g,
+          type: gType,
+          typeLabel: T.GROUP_TYPE_LABEL[gType] || 'Дойные',
+          level: gLevel,
+          cardHtml: cardHtml
+        };
+        groupItems.push(item);
+        groupCardsMap[g] = item;
       });
-      html += '</div>';
+
+      var presentTypes = T.GROUP_TYPES.filter(function (gt) { return (typeCounts[gt[0]] || 0) > 0; });
+      var typeBtnsHtml = presentTypes.length >= 2 ? presentTypes.map(function (gt) {
+        return '<button type="button" class="link-pill" data-hgrp-type="' + esc(gt[0]) + '" title="' +
+          esc('Отметить или снять все группы типа «' + gt[1] + '» (' + typeCounts[gt[0]] + ')') + '">' +
+          esc(gt[1]) + '</button>';
+      }).join('') : '';
+
+      var menuItemsHtml = groupItems.map(function (it) {
+        var on = !!selectedMap[it.name];
+        return '<label class="home-grp-item">' +
+          '<input type="checkbox" data-hgrp="' + esc(it.name) + '"' + (on ? ' checked' : '') + '>' +
+          '<span class="home-grp-dot ' + esc(it.level) + '" aria-hidden="true"></span>' +
+          '<span class="home-grp-name">' + esc(it.name) + '</span>' +
+          '<small class="muted">' + esc(it.typeLabel) + '</small></label>';
+      }).join('');
+
+      html += '<div class="sec-head home-groups-head"><h2>Группы коров <small class="muted" style="font:400 13px var(--body)">нажмите — подробная картина и графики</small></h2>' +
+        '<div class="home-groups-ctrl">' +
+        '<div class="home-grp-dd" id="home-grp-dd">' +
+        '<button type="button" class="btn btn-sm home-grp-btn" id="home-grp-btn" aria-expanded="false" aria-haspopup="true" title="Выбрать группы, карточки которых отображаются на главной"><span id="home-grp-lbl"></span> <span aria-hidden="true">▾</span></button>' +
+        '<div class="home-grp-menu" id="home-grp-menu" hidden>' +
+        '<div class="home-grp-tools">' +
+        '<button type="button" class="link-pill" data-hgrp-act="all">Все</button>' +
+        '<button type="button" class="link-pill" data-hgrp-act="none">Сбросить</button>' +
+        typeBtnsHtml +
+        '</div>' +
+        '<div class="home-grp-list">' + menuItemsHtml + '</div>' +
+        '<div class="home-grp-foot"><span class="small muted" id="home-grp-stat"></span>' +
+        '<button type="button" class="btn btn-sm btn-primary" id="home-grp-done">Готово</button></div>' +
+        '</div></div>' +
+        '<a class="link-pill" style="text-decoration:none" href="#/summary">Сводка за период →</a>' +
+        '</div></div>' +
+        '<div id="home-groups-wrap"></div>';
     }
 
     if (forageItems.length) {
@@ -428,8 +512,108 @@
         '<div class="actions" style="margin-top:12px"><a class="btn btn-ghost" href="#/history">Весь журнал</a><a class="btn btn-ghost" href="#/summary">Сводка за период</a></div>';
     }
     vEl.innerHTML = html + '</div>';
+    clearHomeMenuListeners();
     if ($('#alerts-toggle')) {
       $('#alerts-toggle').onclick = function () { alertsExpanded = !alertsExpanded; viewHome(); };
+    }
+    if (allGroups.length) {
+      var dd = $('#home-grp-dd', vEl), btnMenu = $('#home-grp-btn', vEl), menuEl = $('#home-grp-menu', vEl);
+      var lblEl = $('#home-grp-lbl', vEl), statEl = $('#home-grp-stat', vEl), wrapEl = $('#home-groups-wrap', vEl);
+
+      var setMenuOpen = function (open) {
+        if (!menuEl || !btnMenu) return;
+        menuEl.hidden = !open;
+        btnMenu.setAttribute('aria-expanded', open ? 'true' : 'false');
+      };
+
+      var syncGroupsUi = function (persist) {
+        var selectedList = allGroups.filter(function (g) { return !!selectedMap[g]; });
+        if (persist) saveHomeGroupFilter(selectedList, allGroups);
+
+        if (wrapEl) {
+          if (selectedList.length) {
+            wrapEl.innerHTML = '<div class="' + (selectedList.length === 1 ? 'grid' : 'grid cols-2') + '">' +
+              selectedList.map(function (g) { return groupCardsMap[g].cardHtml; }).join('') + '</div>';
+          } else {
+            wrapEl.innerHTML = '<div class="card"><div class="empty" style="padding:18px 12px"><b>Карточки групп скрыты</b>' +
+              'Отметьте нужные группы в выпадающем меню «Группы» выше.<br><br>' +
+              '<button type="button" class="btn btn-sm" id="home-grp-show-all">Показать все группы</button></div></div>';
+            if ($('#home-grp-show-all', wrapEl)) {
+              $('#home-grp-show-all', wrapEl).onclick = function () {
+                allGroups.forEach(function (g) { selectedMap[g] = true; });
+                syncGroupsUi(true);
+              };
+            }
+          }
+        }
+
+        if (lblEl) {
+          lblEl.textContent = selectedList.length === allGroups.length
+            ? ('Группы: все (' + allGroups.length + ')')
+            : (selectedList.length === 0
+              ? ('Группы: скрыты (0 из ' + allGroups.length + ')')
+              : ('Группы: ' + selectedList.length + ' из ' + allGroups.length));
+        }
+        if (btnMenu) btnMenu.classList.toggle('is-filtered', selectedList.length < allGroups.length);
+        if (statEl) statEl.textContent = 'Показано ' + selectedList.length + ' из ' + allGroups.length;
+
+        $$('[data-hgrp]', menuEl).forEach(function (cb) {
+          cb.checked = !!selectedMap[cb.dataset.hgrp];
+        });
+        $$('[data-hgrp-type]', menuEl).forEach(function (tb) {
+          var tp = tb.dataset.hgrpType;
+          var ofType = groupItems.filter(function (it) { return it.type === tp; });
+          var allTypeOn = ofType.length > 0 && ofType.every(function (it) { return !!selectedMap[it.name]; });
+          tb.classList.toggle('is-on', allTypeOn);
+        });
+      };
+
+      syncGroupsUi(false);
+
+      if (btnMenu) {
+        btnMenu.onclick = function (e) {
+          if (e && e.stopPropagation) e.stopPropagation();
+          setMenuOpen(Boolean(menuEl && menuEl.hidden));
+        };
+      }
+      if ($('#home-grp-done', menuEl)) {
+        $('#home-grp-done', menuEl).onclick = function () { setMenuOpen(false); };
+      }
+      $$('[data-hgrp]', menuEl).forEach(function (cb) {
+        cb.onchange = function () {
+          selectedMap[cb.dataset.hgrp] = !!cb.checked;
+          syncGroupsUi(true);
+        };
+      });
+      $$('[data-hgrp-act]', menuEl).forEach(function (ab) {
+        ab.onclick = function () {
+          var on = ab.dataset.hgrpAct === 'all';
+          allGroups.forEach(function (g) { selectedMap[g] = on; });
+          syncGroupsUi(true);
+        };
+      });
+      $$('[data-hgrp-type]', menuEl).forEach(function (tb) {
+        tb.onclick = function () {
+          var tp = tb.dataset.hgrpType;
+          var ofType = groupItems.filter(function (it) { return it.type === tp; });
+          var allOn = ofType.length > 0 && ofType.every(function (it) { return !!selectedMap[it.name]; });
+          ofType.forEach(function (it) { selectedMap[it.name] = !allOn; });
+          syncGroupsUi(true);
+        };
+      });
+
+      if (typeof document !== 'undefined' && document.addEventListener) {
+        closeHomeMenuClick = function (e) {
+          if (!menuEl || menuEl.hidden) return;
+          if (dd && dd.contains && e && e.target && dd.contains(e.target)) return;
+          setMenuOpen(false);
+        };
+        closeHomeMenuKey = function (e) {
+          if (e && e.key === 'Escape' && menuEl && !menuEl.hidden) setMenuOpen(false);
+        };
+        document.addEventListener('click', closeHomeMenuClick);
+        document.addEventListener('keydown', closeHomeMenuKey);
+      }
     }
   }
 

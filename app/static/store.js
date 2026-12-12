@@ -21,7 +21,7 @@
     }
   };
 
-  var NEED_SERVER = '2.2.3';
+  var NEED_SERVER = '2.2.4';
   var state = {
     recs: LS.get('tmr.recs', {}),
     outbox: LS.get('tmr.outbox', []),
@@ -721,6 +721,10 @@
       if (state.lastGroup === oldN) {
         state.lastGroup = newN;
         LS.set('tmr.lastGroup', newN);
+      }
+      var hg = LS.get('tmr.homeGroups', null);
+      if (Array.isArray(hg) && hg.indexOf(oldN) >= 0) {
+        LS.set('tmr.homeGroups', hg.map(function (x) { return x === oldN ? newN : x; }));
       }
     } else {
       ['intake', 'walk'].forEach(function (kind) {

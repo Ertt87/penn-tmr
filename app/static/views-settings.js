@@ -296,8 +296,37 @@
         '<details class="more" id="trash-box"><summary>Корзина (удалённые записи)</summary><div id="trash-body" class="small muted" style="margin-top:8px">Раскройте, чтобы посмотреть удалённые записи.</div></details></div>';
     }
 
+    var qObj = S.quarantine ? S.quarantine() : null;
+    var quarantineHtml = qObj ? ('<div class="card" id="quarantine-banner" style="border-left:6px solid var(--bad);margin-bottom:14px">' +
+      '<h2>Локальные правки в карантине <span class="tag bad">' + qObj.records.length + '</span></h2>' +
+      '<p class="small" style="margin:6px 0 10px">Серверная база данных была восстановлена или изменена (' + esc(shortDate(String(qObj.at || '').slice(0, 10))) + '). ' +
+      'Чтобы не затереть восстановленную базу автоматически, несинхронизированные локальные записи (' + qObj.records.length + ' шт.) помещены в карантин.</p>' +
+      '<div class="actions">' +
+        '<button type="button" class="btn btn-sm btn-primary" id="q-apply-btn">Применить поверх текущей базы</button>' +
+        '<button type="button" class="btn btn-sm btn-danger" id="q-discard-btn">Отбросить устаревшие правки</button>' +
+      '</div></div>') : '';
+
     vEl.innerHTML = '<div class="fade-in"><div class="page-head"><div><h1>Настройки</h1><p>Общие для всех устройств: правка сразу видна остальным.</p></div></div>' +
-      tabBarHtml + tabBodyHtml + '</div>';
+      quarantineHtml + tabBarHtml + tabBodyHtml + '</div>';
+
+    if ($('#q-apply-btn')) {
+      $('#q-apply-btn').onclick = function () {
+        if (!confirm('Отправить отложенные локальные правки поверх восстановленной базы?')) return;
+        var appliedN = S.applyQuarantine ? S.applyQuarantine() : 0;
+        S.toast('В очередь отправки возвращено записей: ' + appliedN);
+        if (root.App && root.App.updateBadges) root.App.updateBadges(true);
+        viewSettings();
+      };
+    }
+    if ($('#q-discard-btn')) {
+      $('#q-discard-btn').onclick = function () {
+        if (!confirm('Удалить несинхронизированные локальные правки из карантина без восстановления?')) return;
+        if (S.discardQuarantine) S.discardQuarantine();
+        S.toast('Карантин очищен');
+        if (root.App && root.App.updateBadges) root.App.updateBadges(true);
+        viewSettings();
+      };
+    }
 
     $$('[data-stab]', vEl).forEach(function (b) {
       b.onclick = function () {

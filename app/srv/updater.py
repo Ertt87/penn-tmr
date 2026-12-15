@@ -465,6 +465,7 @@ def _powershell_helper_script():
 $target = $env:TMR_UPD_TARGET
 $staged = $env:TMR_UPD_STAGED
 $oldPid = [int]$env:TMR_UPD_PID
+$updPort = $env:TMR_UPD_PORT
 $argsList = @()
 if ($env:TMR_UPD_ARGS_JSON) {
     $parsed = ConvertFrom-Json -InputObject $env:TMR_UPD_ARGS_JSON
@@ -512,17 +513,51 @@ if (-not $swapped) {
 Remove-Item Env:TMR_UPD_TARGET -ErrorAction SilentlyContinue
 Remove-Item Env:TMR_UPD_STAGED -ErrorAction SilentlyContinue
 Remove-Item Env:TMR_UPD_PID -ErrorAction SilentlyContinue
+Remove-Item Env:TMR_UPD_PORT -ErrorAction SilentlyContinue
 Remove-Item Env:TMR_UPD_ARGS_JSON -ErrorAction SilentlyContinue
 Remove-Item Env:_MEIPASS2 -ErrorAction SilentlyContinue
 $env:PYINSTALLER_RESET_ENVIRONMENT = "1"
 $workDir = Split-Path -Parent $target
+$proc = $null
 if ($argsList.Count -gt 0) {
-    Start-Process -FilePath $target -ArgumentList $argsList -WorkingDirectory $workDir
+    $proc = Start-Process -FilePath $target -ArgumentList $argsList -WorkingDirectory $workDir -PassThru
 } else {
-    Start-Process -FilePath $target -WorkingDirectory $workDir
+    $proc = Start-Process -FilePath $target -WorkingDirectory $workDir -PassThru
 }
-Start-Sleep -Milliseconds 1500
-if (Test-Path -LiteralPath $backup) {
+$startedOk = $false
+$crashedEarly = $false
+for ($i = 0; $i -lt 20; $i++) {
+    Start-Sleep -Milliseconds 500
+    if ($proc -and $proc.HasExited) {
+        $crashedEarly = $true
+        break
+    }
+    if ($updPort) {
+        try {
+            $resp = Invoke-RestMethod -Uri ("http://127.0.0.1:" + $updPort + "/api/info") -TimeoutSec 2 -ErrorAction Stop
+            if ($resp -and $resp.version) {
+                $startedOk = $true
+                break
+            }
+        } catch {}
+    }
+}
+if ($crashedEarly -and (Test-Path -LiteralPath $backup)) {
+    try {
+        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue }
+        Move-Item -LiteralPath $backup -Destination $target -Force -ErrorAction Stop
+        $logDir = Join-Path (Split-Path -Parent $target) "data"
+        if (Test-Path -LiteralPath $logDir) {
+            $msg = "[$(Get-Date -Format s)] Rolled back to previous TMR.exe after startup failure`r`n"
+            Add-Content -LiteralPath (Join-Path $logDir "update.log") -Value $msg -Encoding UTF8 -ErrorAction SilentlyContinue
+        }
+        if ($argsList.Count -gt 0) {
+            Start-Process -FilePath $target -ArgumentList $argsList -WorkingDirectory $workDir
+        } else {
+            Start-Process -FilePath $target -WorkingDirectory $workDir
+        }
+    } catch {}
+} elseif ((-not $crashedEarly) -and (Test-Path -LiteralPath $backup)) {
     Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
 }
 """.strip()
@@ -543,6 +578,7 @@ def _spawn_windows_swap_helper(target_exe, staged_path, restart_args):
     env['TMR_UPD_TARGET'] = os.path.abspath(target_exe)
     env['TMR_UPD_STAGED'] = os.path.abspath(staged_path)
     env['TMR_UPD_PID'] = str(os.getpid())
+    env['TMR_UPD_PORT'] = str(int(state.NET_INFO.get('port') or state.CONFIG.get('port') or 8090))
     env['TMR_UPD_ARGS_JSON'] = json.dumps(list(restart_args), ensure_ascii=False)
 
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0x00000200)

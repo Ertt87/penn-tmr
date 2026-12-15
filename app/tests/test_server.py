@@ -1196,8 +1196,12 @@ class TestExcelTelegramAndImport(ServerTestBase):
         res = self.get_json('/api/kepler/unloads?date=2026-12-10')
         by_id = {it['groupId']: it for it in res['items']}
 
-        # Отменённый пустой замес (2099) не создал ложную строку
-        self.assertNotIn('2099', by_id)
+        # Невосстановимый пустой/отрицательный замес (2099) фиксируется в контроле качества как проблема, не завышая вес
+        self.assertIn('2099', by_id)
+        self.assertEqual(by_id['2099']['fedKg'], 0.0)
+        self.assertEqual(by_id['2099']['unloadCount'], 0)
+        self.assertEqual(by_id['2099']['unrecoveredZeroCount'], 1)
+        self.assertEqual(by_id['2099']['issuesCount'], 1)
 
         # Одиночные непровешенные замесы берут массу из loads
         self.assertEqual(by_id['2084']['fedKg'], 2292.0)
@@ -1508,7 +1512,11 @@ class TestExcelTelegramAndImport(ServerTestBase):
             {'id': 'kp_2026-12-13', 'kind': 'kepler_day', 'data': {'date': '2026-12-14', 'tier': 'A'}},
         ]})
         self.assertHttpError(422, self.post_json, '/api/push', {'records': [
-            {'id': 'kp_2026-12-13', 'kind': 'kepler_day', 'data': {'date': '2026-12-13', 'tier': 'A', 'groups': [{'gid': '1', 'g': 'X' * 200}] * 80}},
+            {'id': 'kp_2026-12-13', 'kind': 'kepler_day', 'data': {
+                'date': '2026-12-13', 'tier': 'A',
+                'groups': [{'gid': '1', 'kn': 'Y' * 200, 'g': 'X' * 200}] * 100,
+                'batches': [{'pid': 'p1', 'mx': 'M' * 200, 'grps': [{'gid': '1', 'kn': 'K' * 200, 'g': 'G' * 200}] * 2}] * 40,
+            }},
         ]})
         self.assertHttpError(422, self.post_json, '/api/push', {'records': [
             {'id': 'settings', 'kind': 'settings', 'data': {'feedingSchedule': {'Д1': ['99:99']}}},
@@ -1685,9 +1693,9 @@ class TestExcelTelegramAndImport(ServerTestBase):
                         payload = {'tag_name': 'v9.9.9', 'draft': False, 'prerelease': True, 'assets': []}
                     elif m == 'untrusted_host':
                         payload = {
-                            'tag_name': 'v2.3.1',
-                            'name': 'v2.3.1',
-                            'html_url': 'https://github.com/Ertt87/penn-tmr/releases/tag/v2.3.1',
+                            'tag_name': 'v2.9.9',
+                            'name': 'v2.9.9',
+                            'html_url': 'https://github.com/Ertt87/penn-tmr/releases/tag/v2.9.9',
                             'draft': False,
                             'prerelease': False,
                             'assets': [{'name': 'TMR.exe', 'size': len(valid_exe_bytes), 'browser_download_url': 'https://evil.example/TMR.exe'}],
@@ -1703,10 +1711,10 @@ class TestExcelTelegramAndImport(ServerTestBase):
                         if dl_dig:
                             asset_obj['digest'] = dl_dig
                         payload = {
-                            'tag_name': 'v2.3.1',
-                            'name': 'Анализ кормления v2.3.1',
+                            'tag_name': 'v2.9.9',
+                            'name': 'Анализ кормления v2.9.9',
                             'body': 'Новые возможности',
-                            'html_url': 'https://github.com/Ertt87/penn-tmr/releases/tag/v2.3.1',
+                            'html_url': 'https://github.com/Ertt87/penn-tmr/releases/tag/v2.9.9',
                             'published_at': '2026-12-14T10:00:00Z',
                             'draft': False,
                             'prerelease': False,
@@ -1764,17 +1772,17 @@ class TestExcelTelegramAndImport(ServerTestBase):
         stub_state['mode'] = 'good'
         c3 = self.get_json('/api/update/check?force=1')
         self.assertTrue(c3['updateAvailable'])
-        self.assertEqual(c3['latestVersion'], '2.3.1')
+        self.assertEqual(c3['latestVersion'], '2.9.9')
         self.assertTrue(c3['hasSha256'])
         self.assertEqual(stub_state['api_calls'], 2)
 
         # 4. Security checks: cross-origin CSRF POST rejected with 403; source mode POST returns 400
         with self.assertRaises(urllib.error.HTTPError) as ctx_csrf:
-            self.post_json('/api/update/apply', {'expectedVersion': '2.3.1'}, headers={'Origin': 'https://evil.example'})
+            self.post_json('/api/update/apply', {'expectedVersion': '2.9.9'}, headers={'Origin': 'https://evil.example'})
         self.assertEqual(ctx_csrf.exception.code, 403)
 
         with self.assertRaises(urllib.error.HTTPError) as ctx_src:
-            self.post_json('/api/update/apply', {'expectedVersion': '2.3.1'})
+            self.post_json('/api/update/apply', {'expectedVersion': '2.9.9'})
         self.assertEqual(ctx_src.exception.code, 400)
 
         # 5. Pre-release & untrusted download host & corrupt PE & wrong SHA-256 rejections
@@ -1796,12 +1804,12 @@ class TestExcelTelegramAndImport(ServerTestBase):
 
         stub_state['mode'] = 'bad_pe'
         with self.assertRaises(state.HttpError):
-            updater.stage_verified_update(fake_exe, expected_version='2.3.1')
+            updater.stage_verified_update(fake_exe, expected_version='2.9.9')
         self.assertEqual([n for n in os.listdir(stage_dir) if '.download.' in n], [])
 
         stub_state['mode'] = 'wrong_sha'
         with self.assertRaises(state.HttpError):
-            updater.stage_verified_update(fake_exe, expected_version='2.3.1')
+            updater.stage_verified_update(fake_exe, expected_version='2.9.9')
         self.assertEqual([n for n in os.listdir(stage_dir) if '.download.' in n], [])
 
         # 6. Happy path staging: valid PE + matching SHA-256 + automatic tmr-premigrate SQLite backup
@@ -1809,7 +1817,7 @@ class TestExcelTelegramAndImport(ServerTestBase):
             {'id': 'upd-s1', 'kind': 'session', 'data': {'date': '2026-12-10', 'group': 'Д1', 'samples': [{'type': 'fresh', 'point': 1, 'w': [30, 210, 80, 180]}]}},
         ]})
         stub_state['mode'] = 'good'
-        staged = updater.stage_verified_update(fake_exe, expected_version='2.3.1')
+        staged = updater.stage_verified_update(fake_exe, expected_version='2.9.9')
         self.assertEqual(staged['sha256'], valid_sha)
         self.assertTrue(os.path.isfile(fake_exe + '.new'))
         with open(fake_exe + '.new', 'rb') as f:
@@ -1880,6 +1888,120 @@ class TestExcelTelegramAndImport(ServerTestBase):
         recs_clean = {r['data']['group']: r['data'] for r in db.all_records('intake')}
         self.assertIn('Д1', recs_clean)
         self.assertEqual(recs_clean['Д1'].get('milk'), 35.0)
+
+    def test_v231_kepler_slots_zero_size_db_dedupe_excel_2001_and_updater(self):
+        from srv import db, excel_io, kepler, updater
+        import build_journal as bj
+
+        # 1. Выравнивание _split_unload_slots при единственной выгрузке в 18:00
+        t1, t2, times = kepler._split_unload_slots([{'occ': '2026-12-10 18:00:00'}], '18:00', '18:00')
+        self.assertEqual((t1, t2, times), ('18:00', '', ['18:00']))
+
+        # 2. Нулевая невосстановимая выгрузка учитывается в unrecoveredZeroCount и issuesCount, а кэш снимков пишется 1 раз на партию
+        stub_data = {
+            'unloads': [
+                {'id': 1, 'process_id': 'pz1', 'group_id': 10, 'feeding_snapshot_id': 'sn1', 'weight': 2500, 'occurred_at': '2026-12-10 08:00:00'},
+                {'id': 2, 'process_id': 'pz2', 'group_id': 10, 'feeding_snapshot_id': 'sn2', 'weight': 0, 'occurred_at': '2026-12-10 18:00:00'},
+            ],
+            'loads': [],
+            'snaps': {
+                'sn1': [{'group_id': 10, 'bodies': 100, 'planned_weight': 2500}],
+                'sn2': [{'group_id': 10, 'bodies': 100, 'planned_weight': 2500}],
+                'sn3': [{'group_id': 10, 'bodies': 100, 'planned_weight': 2500}],
+            },
+        }
+        save_calls = [0]
+        orig_req = kepler._kepler_request_json
+        orig_save = kepler._save_cache_locked
+        try:
+            kepler._SNAPSHOT_CACHE.clear()
+            kepler._SNAPSHOT_CACHE_LOADED = True
+
+            def fake_req(url, token, timeout=15):
+                if '/unloads' in url:
+                    return {'data': stub_data['unloads'], 'meta': {'current_page': 1, 'last_page': 1}}
+                if '/loads' in url:
+                    return {'data': stub_data['loads'], 'meta': {'current_page': 1, 'last_page': 1}}
+                if '/leftovers' in url:
+                    return {'data': [], 'meta': {'current_page': 1, 'last_page': 1}}
+                if '/feeding-snapshots/' in url:
+                    sid = url.rsplit('/', 1)[-1]
+                    return {'data': {'groups': stub_data['snaps'].get(sid, [])}}
+                if '/groups' in url:
+                    return {'data': [{'id': 10, 'name': 'Д1', 'bodies': 100}]}
+                if '/feed-mixers' in url:
+                    return {'data': []}
+                return {'data': []}
+
+            def spy_save():
+                save_calls[0] += 1
+
+            kepler._kepler_request_json = fake_req
+            kepler._save_cache_locked = spy_save
+            server.CONFIG['kepler'] = {'url': 'https://farm.gstar.su', 'token': 'stub-tok'}
+
+            kepler._kepler_fetch_snapshots_batch('https://farm.gstar.su', 'stub-tok', ['sn1', 'sn2', 'sn3'])
+            self.assertEqual(save_calls[0], 1)
+
+            res_u = kepler.kepler_fetch_daily_unloads('2026-12-10')
+            it10 = [x for x in res_u['items'] if x['groupId'] == '10'][0]
+            self.assertEqual(it10['unrecoveredZeroCount'], 1)
+            self.assertGreaterEqual(it10['issuesCount'], 1)
+            self.assertEqual(it10['unloadTimes'], ['08:00'])
+
+            # 3. kepler_day до 64 КБ (крупный набор из 24 групп проходит валидацию)
+            big_groups = [{'gid': str(i), 'kn': 'Группа Kepler %02d высокопродуктивные' % i, 'g': 'Г%02d' % i, 'fed': 5000, 'n': 2, 't1': '08:00', 't2': '18:00', 'times': ['08:00', '18:00']} for i in range(1, 25)]
+            big_batches = [{'pid': 'P%02d' % i, 'mx': 'М1', 'loadKg': 15000, 'unlKg': 15000, 'effUnlKg': 15000, 'grps': [{'gid': str(g), 'kn': 'Группа Kepler %02d высокопродуктивные' % g, 'g': 'Г%02d' % g, 'rawKg': 5000, 'effKg': 5000} for g in range(i, min(i + 3, 25))]} for i in range(1, 25, 3)]
+            r_big = self.post_json('/api/push', {'records': [{'id': 'kp_2026-12-11', 'kind': 'kepler_day', 'data': {'date': '2026-12-11', 'tier': 'A', 'groups': big_groups, 'batches': big_batches}}]})
+            self.assertEqual(len(r_big['saved']), 1)
+        finally:
+            kepler._kepler_request_json = orig_req
+            kepler._save_cache_locked = orig_save
+
+        # 4. Серверная дедупликация (group, date) в db.push
+        self.post_json('/api/push', {'records': [{'id': 'dedup-a', 'kind': 'intake', 'data': {'date': '2026-12-12', 'group': 'Д1', 'heads': 100, 'fed': 4600, 'dm': 50, 'ref': 100}}]})
+        self.post_json('/api/push', {'records': [{'id': 'dedup-b', 'kind': 'intake', 'data': {'date': '2026-12-12', 'group': 'Д1', 'heads': 105, 'fed': 4700, 'dm': 50, 'ref': 100}}]})
+        d12_recs = [r for r in db.all_records('intake') if r['data'].get('date') == '2026-12-12' and r['data'].get('group') == 'Д1']
+        self.assertEqual(len(d12_recs), 1)
+        self.assertEqual(d12_recs[0]['id'], 'dedup-b')
+
+        # 5. Импорт книги Excel с 2 001 строкой потребления + 2 одноимёнными событиями в разных группах + linkedCauseKey
+        import datetime as _dt
+        big_src = {
+            'journal': {},
+            'intake': {},
+            'manure': {},
+            'dm': {},
+            'walk': {},
+            'groups': ['Д1', 'Д2'],
+            'mixers': ['Миксер 1'],
+            'opers': ['Тест'],
+            'events': [
+                {'id': 'ev_dup_1', 'date': _dt.date(2026, 12, 10), 'type': 'ration', 'title': 'Проверка раздачи', 'groups': 'Д1', 'linked_cause': 'MIXER_DOSING'},
+                {'id': 'ev_dup_2', 'date': _dt.date(2026, 12, 10), 'type': 'ration', 'title': 'Проверка раздачи', 'groups': 'Д2', 'linked_cause': 'PEN_LOCAL'},
+            ],
+        }
+        for i in range(2001):
+            day_i = _dt.date(2020, 1, 1) + _dt.timedelta(days=i // 2)
+            g_i = 'Д1' if (i % 2 == 0) else 'Д2'
+            big_src['intake'][bj.I0 + i] = {'date': day_i, 'group': g_i, 'heads': 100, 'fed': 4500, 'dm': 50, 'ref': 100}
+
+        big_xlsx = os.path.join(self.tmp, 'big_2001.xlsx')
+        bj.build(big_xlsx, demo=False, src=big_src)
+        with db.db_tx(write=True) as con:
+            con.execute('delete from rec')
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            excel_io.import_book(big_xlsx, force=True)
+        self.assertEqual(len(db.all_records('intake')), 2001)
+        evs_imp = db.all_records('event')
+        self.assertEqual(len(evs_imp), 2)
+        self.assertEqual({e['data'].get('linkedCauseKey') for e in evs_imp}, {'MIXER_DOSING', 'PEN_LOCAL'})
+
+        # 6. Updater PS-скрипт проверяет /api/info и умеет откатывать .old
+        ps_txt = updater._powershell_helper_script()
+        self.assertIn('/api/info', ps_txt)
+        self.assertIn('Rolled back to previous TMR.exe', ps_txt)
 
 
 if __name__ == '__main__':

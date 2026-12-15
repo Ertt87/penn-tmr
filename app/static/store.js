@@ -21,7 +21,7 @@
     }
   };
 
-  var NEED_SERVER = '2.3.0';
+  var NEED_SERVER = '2.3.1';
   var state = {
     recs: LS.get('tmr.recs', {}),
     outbox: LS.get('tmr.outbox', []),
@@ -32,6 +32,7 @@
     online: null,
     busy: false,
     syncAgain: false,
+    storageError: false,
     info: {},
     draft: null,
     lastGroup: LS.get('tmr.lastGroup', ''),
@@ -64,11 +65,34 @@
   }
 
   function persist() {
-    LS.set('tmr.recs', _pruneRecsForStorage());
-    LS.set('tmr.outbox', state.outbox);
-    LS.set('tmr.rev', state.rev);
-    LS.set('tmr.dbId', state.dbId);
-    LS.set('tmr.epoch', state.epoch);
+    var okRecs = LS.set('tmr.recs', _pruneRecsForStorage());
+    if (!okRecs) {
+      state.storageError = true;
+      return false;
+    }
+    state.storageError = false;
+    var okMeta = LS.set('tmr.outbox', state.outbox);
+    okMeta = LS.set('tmr.rev', state.rev) && okMeta;
+    okMeta = LS.set('tmr.dbId', state.dbId) && okMeta;
+    okMeta = LS.set('tmr.epoch', state.epoch) && okMeta;
+    return okMeta;
+  }
+
+  function _quarantineKey() { return 'tmr.outboxQuarantine'; }
+  function quarantine() {
+    var q = LS.get(_quarantineKey(), null);
+    return (q && Array.isArray(q.records) && q.records.length) ? q : null;
+  }
+  function discardQuarantine() {
+    try { localStorage.removeItem(_quarantineKey()); } catch (e) {}
+  }
+  function applyQuarantine() {
+    var q = quarantine();
+    if (!q) return 0;
+    var batch = q.records.filter(function (r) { return r && r.id && r.kind; });
+    discardQuarantine();
+    if (batch.length) saveBatch(batch);
+    return batch.length;
   }
 
   function save(rec) {
@@ -175,7 +199,8 @@
 
   function applySyncResponse(res, fullReset) {
     var changed = !!fullReset;
-    res.records.forEach(function (r) {
+    var prevRev = state.rev, prevDbId = state.dbId, prevEpoch = state.epoch;
+    (res.records || []).forEach(function (r) {
       if (state.outbox.indexOf(r.id) >= 0) return;          // своя неотправленная правка важнее
       var mine = state.recs[r.id];
       if (r.deleted) {
@@ -185,19 +210,46 @@
         changed = true;
       }
     });
+    var metaChanged = (res.rev !== prevRev) ||
+      Boolean(res.dbId && res.dbId !== prevDbId) ||
+      Boolean(res.epoch !== undefined && res.epoch !== null && String(res.epoch) !== String(prevEpoch));
+    if (!changed && !metaChanged) {
+      state.online = true;
+      return;
+    }
     state.rev = res.rev;
     if (res.dbId) state.dbId = res.dbId;
     if (res.epoch !== undefined && res.epoch !== null) state.epoch = String(res.epoch);
     state.online = true;
     if (changed) bumpDataVer();
-    persist();
+    if (!persist()) {
+      state.rev = prevRev;
+    }
     if (changed && onRemoteCallback) onRemoteCallback();
   }
 
   function resetAndFullPull(newDbId, newEpoch) {
-    var kept = {};
-    state.outbox.forEach(function (id) { if (state.recs[id]) kept[id] = state.recs[id]; });
-    state.recs = kept;
+    var qRecs = [];
+    state.outbox.forEach(function (id) {
+      if (state.recs[id]) qRecs.push(_cloneRec(state.recs[id]));
+    });
+    if (qRecs.length) {
+      var prevQ = quarantine();
+      var mergedMap = {};
+      if (prevQ && Array.isArray(prevQ.records)) prevQ.records.forEach(function (r) { if (r && r.id) mergedMap[r.id] = r; });
+      qRecs.forEach(function (r) { mergedMap[r.id] = r; });
+      var mergedList = Object.keys(mergedMap).map(function (k) { return mergedMap[k]; });
+      LS.set(_quarantineKey(), {
+        fromDbId: state.dbId || '',
+        fromEpoch: state.epoch || '',
+        toDbId: newDbId || '',
+        toEpoch: newEpoch !== undefined && newEpoch !== null ? String(newEpoch) : '',
+        at: new Date().toISOString(),
+        records: mergedList
+      });
+    }
+    state.outbox = [];
+    state.recs = {};
     state.rev = 0;
     state.dbId = newDbId || '';
     state.epoch = newEpoch !== undefined && newEpoch !== null ? String(newEpoch) : '';
@@ -231,7 +283,7 @@
       if (infoDbChanged || infoEpochChanged) {
         var hadOutbox = state.outbox.length > 0;
         return resetAndFullPull(state.info.dbId, state.info.epoch).then(function () {
-          if (hadOutbox) toast('База на сервере обновилась — неотправленные записи сохранены в очереди.');
+          if (hadOutbox) toast('База на сервере обновилась — локальные правки перенесены в карантин (см. Настройки).');
         });
       }
 
@@ -259,7 +311,7 @@
             state.info = i;
             return resetAndFullPull(i.dbId, i.epoch);
           }).then(function () {
-            toast('База на сервере обновилась — локальные записи сохранены в очереди.');
+            toast('База на сервере обновилась — локальные правки перенесены в карантин (см. Настройки).');
             return { aborted: true };
           });
         }
@@ -682,10 +734,24 @@
   function getRec(id) {
     return state.recs[id] && !state.recs[id].deleted ? state.recs[id] : (state.draft && state.draft.id === id ? state.draft : null);
   }
+  function intakeAllCalc() {
+    if (!memo.intakeAll || memo.intakeAllVer !== dataVer) {
+      var st = settings();
+      var all = T.intakeAll(list('intake').map(function (r) { return r.data; }), st);
+      var byDG = {};
+      all.forEach(function (c) {
+        if (c && c.row && c.row.date && c.row.group) byDG[c.row.date + '|' + c.row.group] = c;
+      });
+      memo.intakeAll = all;
+      memo.intakeByDG = byDG;
+      memo.intakeAllVer = dataVer;
+    }
+    return memo.intakeAll;
+  }
   function intakeFor(date, group) {
-    var st = settings(), all = T.intakeAll(list('intake').map(function (r) { return r.data; }), st);
-    for (var i = 0; i < all.length; i++) if (all[i].row.date === date && all[i].row.group === group) return all[i];
-    return null;
+    if (!date || !group) return null;
+    intakeAllCalc();
+    return (memo.intakeByDG && memo.intakeByDG[date + '|' + group]) || null;
   }
   function ensureInList(key, value, extra) {
     if (!value) return;
@@ -822,6 +888,23 @@
             changed.push(c);
           }
         });
+      });
+      if (st.feedingSchedule && Object.prototype.hasOwnProperty.call(st.feedingSchedule, oldN)) {
+        if (!st.feedingSchedule[newN]) st.feedingSchedule[newN] = st.feedingSchedule[oldN];
+        delete st.feedingSchedule[oldN];
+      }
+      list('event').forEach(function (r) {
+        var d = r.data || {};
+        if (Array.isArray(d.groups) && d.groups.indexOf(oldN) >= 0) {
+          var c = _cloneRec(r);
+          var outG = [];
+          c.data.groups.forEach(function (gItem) {
+            var nextG = gItem === oldN ? newN : gItem;
+            if (nextG && outG.indexOf(nextG) < 0) outG.push(nextG);
+          });
+          c.data.groups = outG;
+          changed.push(c);
+        }
       });
       list('dm').forEach(function (r) {
         var d = r.data || {};
@@ -1015,6 +1098,9 @@
     LS: LS,
     state: state,
     persist: persist,
+    quarantine: quarantine,
+    discardQuarantine: discardQuarantine,
+    applyQuarantine: applyQuarantine,
     save: save,
     saveBatch: saveBatch,
     api: api,
@@ -1046,6 +1132,7 @@
     allData: allData,
     walkAfter: walkAfter,
     getRec: getRec,
+    intakeAllCalc: intakeAllCalc,
     intakeFor: intakeFor,
     ensureInList: ensureInList,
     setGroupType: setGroupType,

@@ -204,12 +204,13 @@ def restore_record(rid, target_rev=None, author=''):
         return {'ok': True, 'rev': rev, 'record': rec_json(new_row)}
 
 
-def push(records, expected_db_id=None, expected_epoch=None):
+def push(records, expected_db_id=None, expected_epoch=None, max_records=None):
     """Сохранить записи. Побеждает последняя запись; прежняя версия уходит в history."""
     if not isinstance(records, list):
         raise state.HttpError('Поле records должно быть списком', 400)
-    if len(records) > state.MAX_RECORDS_PER_PUSH:
-        raise state.HttpError('Слишком много записей в одном пакете (макс. %d)' % state.MAX_RECORDS_PER_PUSH, 413)
+    limit = state.MAX_RECORDS_PER_PUSH if max_records is None else max_records
+    if limit and len(records) > limit:
+        raise state.HttpError('Слишком много записей в одном пакете (макс. %d)' % limit, 413)
     clean = [validate_record(r) for r in records]
     saved = []
     now = datetime.datetime.now().isoformat(timespec='seconds')
@@ -238,6 +239,22 @@ def push(records, expected_db_id=None, expected_epoch=None):
                     continue
                 con.execute('insert into history values (?,?,?,?,?,?,?)',
                             (old['id'], old['rev'], old['data'], old['updated_at'], old['author'], old['deleted'], now))
+            if kind == 'intake' and not r['deleted']:
+                d_date = str(data_obj.get('date') or '')
+                d_grp = str(data_obj.get('group') or '')
+                if d_date and d_grp:
+                    dup_rows = con.execute(
+                        "select * from rec where kind = 'intake' and deleted = 0 and id != ? "
+                        "and json_extract(data, '$.date') = ? and json_extract(data, '$.group') = ?",
+                        (rid, d_date, d_grp),
+                    ).fetchall()
+                    for dup in dup_rows:
+                        con.execute('insert into history values (?,?,?,?,?,?,?)',
+                                    (dup['id'], dup['rev'], dup['data'], dup['updated_at'], dup['author'], dup['deleted'], now))
+                        rev += 1
+                        con.execute('update rec set deleted = 1, rev = ?, updated_at = ?, author = ? where id = ?',
+                                    (rev, now, r['author'] or dup['author'] or '', dup['id']))
+                        saved.append({'id': dup['id'], 'rev': rev})
             rev += 1
             con.execute('insert or replace into rec (id, kind, data, rev, updated_at, author, deleted) values (?,?,?,?,?,?,?)',
                         (rid, kind, data_str, rev, r['updatedAt'] or now, r['author'], 1 if r['deleted'] else 0))

@@ -80,6 +80,16 @@
     var clearSheetDraft = function () {
       S.LS.set('tmr.intakeSheetDraft', null);
     };
+    var pruneSheetDraftGroup = function (date, group) {
+      var dr = S.LS.get('tmr.intakeSheetDraft', null);
+      if (!dr || dr.date !== date || !Array.isArray(dr.rows)) return;
+      var left = dr.rows.filter(function (r) { return r && r.group !== group; });
+      var hasDirty = left.some(function (r) {
+        return (r.dirtyFields && Object.keys(r.dirtyFields).length > 0) || !r.existingId;
+      });
+      if (!left.length || !hasDirty) clearSheetDraft();
+      else S.LS.set('tmr.intakeSheetDraft', { date: date, rows: left });
+    };
 
     var makeSheetRow = function (group, date, existingRec, ov) {
       var prev = findPrevRec(group, date, existingRec ? existingRec.id : '');
@@ -145,6 +155,9 @@
       var dmHint = (existingRec && T.isNum(d.dm)) ? '' : dmInfo.hint;
       return {
         existingId: existingRec ? existingRec.id : '',
+        baseRev: existingRec ? (existingRec.rev || 0) : 0,
+        baseUpdatedAt: existingRec ? (existingRec.updatedAt || '') : '',
+        dirtyFields: {},
         group: group,
         heads: heads,
         headsEdited: headsEdited,
@@ -206,8 +219,53 @@
       var restoredDraft = false;
       var savedDraft = S.LS.get('tmr.intakeSheetDraft', null);
       if (savedDraft && savedDraft.date === date && Array.isArray(savedDraft.rows) && savedDraft.rows.length) {
-        rows = savedDraft.rows;
-        restoredDraft = true;
+        var freshByG = {};
+        rows.forEach(function (fr) { freshByG[fr.group] = fr; });
+        var hasDirtyAny = false;
+        savedDraft.rows.forEach(function (dr) {
+          if (!dr || !dr.group) return;
+          var fresh = freshByG[dr.group];
+          var df = (dr.dirtyFields && typeof dr.dirtyFields === 'object') ? dr.dirtyFields : null;
+          if (fresh) {
+            var sameBase = !fresh.existingId || (
+              (dr.baseRev || 0) === (fresh.baseRev || 0) &&
+              String(dr.baseUpdatedAt || '') === String(fresh.baseUpdatedAt || '')
+            );
+            var fieldsToApply = df ? Object.keys(df).filter(function (k) { return df[k]; }) : ['heads', 'fed', 'dm', 'ref', 'refdm', 'milk', 'comment'];
+            if (fieldsToApply.length) {
+              fieldsToApply.forEach(function (fk) {
+                if (!sameBase && (fk === 'heads' || fk === 'fed')) return;
+                if (fk === 'heads' && !sameBase && fresh.headsEdited) return;
+                fresh[fk] = dr[fk];
+                fresh.dirtyFields = fresh.dirtyFields || {};
+                fresh.dirtyFields[fk] = true;
+                if (fk === 'heads') {
+                  fresh.headsEdited = Boolean(dr.headsEdited);
+                  fresh.headsSource = dr.headsSource || (fresh.headsEdited ? 'manual' : '');
+                  fresh.headsIncomplete = Boolean(dr.headsIncomplete);
+                  fresh.headsPartial = Boolean(dr.headsPartial);
+                } else if (fk === 'fed') {
+                  fresh.estimatedCount = dr.estimatedCount || 0;
+                  fresh.estimatedKg = dr.estimatedKg || 0;
+                  fresh.estimatedNote = dr.estimatedNote || '';
+                } else if (fk === 'dm') {
+                  fresh.dmHint = dr.dmHint || '';
+                }
+              });
+              hasDirtyAny = true;
+            }
+          } else {
+            var hasVal = T.isNum(dr.fed) || T.isNum(dr.ref) || T.isNum(dr.dm) || T.isNum(dr.milk) || (df && Object.keys(df).length);
+            if (hasVal) {
+              rows.push(dr);
+              freshByG[dr.group] = dr;
+              hasDirtyAny = true;
+            }
+          }
+        });
+        sortSheetRows(rows, st);
+        restoredDraft = hasDirtyAny;
+        if (!hasDirtyAny) clearSheetDraft();
       }
       intakeSheetState = {
         date: date,
@@ -304,6 +362,8 @@
         var nextM = btn.dataset.imode;
         if (nextM === intakeMode) return;
         if (C.dirtyForm && !confirm('Есть несохранённые изменения. Переключить режим без сохранения?')) return;
+        clearSheetDraft();
+        intakeSheetState = null;
         intakeMode = nextM;
         C.dirtyForm = false;
         viewIntake();
@@ -328,6 +388,9 @@
       $$('[data-edit]', listCard).forEach(function (b) {
         b.onclick = function () {
           if (C.dirtyForm && !confirm('Есть несохранённые изменения. Перейти к другой записи без сохранения?')) return;
+          clearSheetDraft();
+          intakeSheetState = null;
+          C.dirtyForm = false;
           intakeEdit = b.dataset.edit;
           intakeMode = 'single';
           viewIntake();
@@ -898,6 +961,8 @@
               if (!T.isNum(rw.dm)) {
                 rw.dm = val;
                 rw.dmHint = 'общ.';
+                rw.dirtyFields = rw.dirtyFields || {};
+                rw.dirtyFields.dm = true;
                 filled++;
                 var inp = $('input[data-is-idx="' + idx + '"][data-is-field="dm"]', card);
                 if (inp) inp.value = show(val);
@@ -935,6 +1000,8 @@
             rwKh.keplerHeadsNote = '';
             rwKh.keplerHeadsPartial = false;
             rwKh.keplerHeadsPartialNote = '';
+            rwKh.dirtyFields = rwKh.dirtyFields || {};
+            rwKh.dirtyFields.heads = true;
             C.dirtyForm = true;
             saveSheetDraft();
             renderSheetCard();
@@ -961,6 +1028,8 @@
             rwCh.keplerHeadsNote = '';
             rwCh.keplerHeadsPartial = false;
             rwCh.keplerHeadsPartialNote = '';
+            rwCh.dirtyFields = rwCh.dirtyFields || {};
+            rwCh.dirtyFields.heads = true;
             C.dirtyForm = true;
             saveSheetDraft();
             renderSheetCard();
@@ -973,6 +1042,8 @@
             var rw = rows[idx];
             if (!rw) return;
             rw[field] = num(inp.value);
+            rw.dirtyFields = rw.dirtyFields || {};
+            rw.dirtyFields[field] = true;
             if (field === 'heads') {
               rw.headsEdited = inp.value.trim() !== '';
               rw.headsSource = rw.headsEdited ? 'manual' : '';
@@ -1289,6 +1360,7 @@
       var id = intakeEdit || (same ? same.id : uid());
       if (same && intakeEdit) { same.deleted = true; S.save(same); }
       S.save({ id: id, kind: 'intake', data: cur });
+      pruneSheetDraftGroup(cur.date, cur.group);
       intakeSheetState = null;
       intakeEdit = null;
       C.dirtyForm = false;
@@ -1299,6 +1371,7 @@
     if ($('#i-del')) $('#i-del').onclick = function () {
       if (!confirm('Удалить запись?')) return;
       var r = S.state.recs[intakeEdit]; r.deleted = true; S.save(r);
+      pruneSheetDraftGroup(cur.date, cur.group);
       intakeSheetState = null;
       intakeEdit = null; C.dirtyForm = false; viewIntake();
     };

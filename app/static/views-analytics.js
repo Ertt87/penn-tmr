@@ -887,7 +887,7 @@
       : tile('Остатки', '#/new', 'Не просеивали', 'проба остатков покажет сортировку', '', '');
     var iDev = ch.intake ? (T.isNum(ch.intake.effDev) ? ch.intake.effDev : ch.intake.dev) : null;
     var iDevLbl = ch.intake && ch.intake.prevCnt >= 2 ? ' к пред. 7\u00A0дн.' : ' к среднему';
-    var iEstLbl = ch.intake && (ch.intake.row.headsSource === 'current' || ch.intake.row.fedEstimated) ? ' · оценочно' : '';
+    var iEstLbl = ch.intake && T.intakeDataQuality(ch.intake.row).isEstimated ? ' · оценочно' : '';
     h += ch.intake ? tile('Потребление', '#/intake', T.fix(ch.intake.dmi, 1) + '\u00A0кг СВ', 'на голову; остаток ' + T.fix(ch.intake.refpct, 1) + '\u00A0%' + (T.isNum(iDev) ? ', ' + T.signed(iDev, 1) + '\u00A0%' + iDevLbl : '') + iEstLbl,
       T.isNum(iDev) && iDev < -5 ? 'warn' : lvl(ch.intake.verdict), ch.intake.row.date)
       : tile('Потребление', '#/intake', 'Не вносили', 'роздано, остатки и поголовье', '', '');
@@ -1320,7 +1320,8 @@
       var iBody = iGroups.map(function (g) {
         var rows = ia.filter(function (c) { return c.row.group === g; });
         var dmiRows = rows.filter(function (c) { return T.isNum(c.dmi); });
-        var estRows = rows.filter(function (c) { return c.row.headsSource === 'current' || c.row.fedEstimated; }).length;
+        var estRows = rows.filter(function (c) { return T.intakeDataQuality(c.row).isEstimated; }).length;
+        var wGrp = T.weightedIntakeStats(rows);
         var refOk = dmiRows.filter(function (c) { return c.verdict === 'В норме'; }).length;
         var refLow = dmiRows.filter(function (c) { return c.verdict === 'Мало остатков'; }).length;
         var refHigh = dmiRows.filter(function (c) { return c.verdict === 'Много остатков'; }).length;
@@ -1339,13 +1340,13 @@
           ? ('Среднесуточная раздача: ' + T.fix(fedAvg, 0) + ' кг' + (fedRng ? ' (' + fedRng + ')' : '') +
              (T.isNum(fedPerHead) ? ' · ~' + T.fmt(fedPerHead, 1) + ' кг корма/гол' : ''))
           : 'Раздача не указана';
-        var dmiVals = dmiRows.map(function (c) { return c.dmi; }), dmiAvg = avg(dmiVals), dmiRng = fmtRange(dmiVals, 1, 'кг');
-        var milkVals = rows.map(function (c) { return c.milk; }).filter(T.isNum), milkAvg = avg(milkVals);
-        var feVals = dmiRows.map(function (c) { return c.fe; }).filter(T.isNum), feAvg = avg(feVals);
+        var dmiVals = dmiRows.map(function (c) { return c.dmi; }), dmiAvg = T.isNum(wGrp.dmiWeighted) ? wGrp.dmiWeighted : avg(dmiVals), dmiRng = fmtRange(dmiVals, 1, 'кг');
+        var milkAvg = wGrp.milkWeighted;
+        var feAvg = wGrp.feWeighted;
         var dmiTitle = T.isNum(dmiAvg)
-          ? ('Среднее потребление СВ: ' + T.fix(dmiAvg, 1) + ' кг/гол по ' + dmiRows.length + ' сут.' + (dmiRng ? ' (' + dmiRng + ')' : '') +
+          ? ('Средневзвешенное потребление СВ: ' + T.fix(dmiAvg, 1) + ' кг/гол (' + wGrp.rowsCount + ' сут., ' + T.fmt(wGrp.headDays, 0) + ' гол.-сут.)' + (dmiRng ? ' (' + dmiRng + ')' : '') +
              (T.isNum(milkAvg) ? (' · ср. надой ' + T.fmt(milkAvg, 1) + ' кг') : '') +
-             (T.isNum(feAvg) ? (' · ср. FE ' + T.fmt(feAvg, 2)) : '') +
+             (T.isNum(feAvg) ? (' · FE ' + T.fmt(feAvg, 2) + ' (' + wGrp.feRowsCount + ' дн.)') : '') +
              (estRows ? ' · оценочных записей: ' + estRows + ' из ' + rows.length : ''))
           : 'Остатки не внесены — потребление СВ не рассчитано';
         var refVals = dmiRows.map(function (c) { return c.refpct; }), refAvg = avg(refVals), refRng = fmtRange(refVals, 1, '%');
@@ -1592,14 +1593,15 @@
       var ssRated = ss.filter(function (x) { return x.c.n >= st.p.nMin; });
       var ssUnifOk = ssRated.filter(function (x) { return x.c.unif === 'Однородно'; }).length;
       var iaDmiRows = ia.filter(function (c) { return T.isNum(c.dmi); });
-      var iaDmiAvg = avg(iaDmiRows.map(function (c) { return c.dmi; }));
+      var wSum = T.weightedIntakeStats(iaDmiRows);
+      var iaDmiAvg = wSum.dmiWeighted;
       var iaRefOk = iaDmiRows.filter(function (c) { return c.verdict === 'В норме'; }).length;
       var waRumRows = wa.filter(function (x) { return x.c.hasRum; });
       var waRumOk = waRumRows.filter(function (x) { return x.c.rumVerdict === 'В норме'; }).length;
       var dmAdjCnt = dma.filter(function (x) { return x.c.needsAdj && !x.row.applied; }).length;
       sumKpisHtml = '<div class="kpis" style="margin-bottom:14px">' +
         '<div class="kpi"><span>Просевов TMR</span><b>' + ss.length + '</b><small>' + (ssRated.length ? ('однородных: ' + pct(ssUnifOk, ssRated.length)) : 'за период') + '</small></div>' +
-        '<div class="kpi"><span>Среднее СВ/гол</span><b>' + (T.isNum(iaDmiAvg) ? (T.fix(iaDmiAvg, 1) + '\u00A0кг') : '—') + '</b><small>' + (iaDmiRows.length ? ('ост. в норме: ' + pct(iaRefOk, iaDmiRows.length)) : 'нет замеров с ост.') + '</small></div>' +
+        '<div class="kpi" title="' + (wSum.headDays ? ('Взвешено по ' + T.fmt(wSum.headDays, 0) + ' гол.-сут.') : '') + '"><span>Среднее СВ/гол</span><b>' + (T.isNum(iaDmiAvg) ? (T.fix(iaDmiAvg, 1) + '\u00A0кг') : '—') + '</b><small>' + (iaDmiRows.length ? ('взвеш. · ост. в норме: ' + pct(iaRefOk, iaDmiRows.length)) : 'нет замеров с ост.') + '</small></div>' +
         '<div class="kpi"><span>Обходов групп</span><b>' + wa.length + '</b><small>' + (waRumRows.length ? ('жвачка в норме: ' + pct(waRumOk, waRumRows.length)) : 'за период') + '</small></div>' +
         '<div class="kpi"><span>Замеров СВ</span><b>' + dma.length + '</b><small>' + (dmAdjCnt ? ('к обновл. в Kepler: ' + dmAdjCnt) : 'отклонений нет') + '</small></div></div>';
 

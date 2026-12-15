@@ -321,7 +321,8 @@ def export_source(filters=None):
 
     events_out = []
     if 'events' in sections:
-        for d in sorted((r['data'] for r in db.all_records('event')), key=lambda d: (d.get('date') or '', d.get('title') or '')):
+        for r_ev in sorted(db.all_records('event'), key=lambda r: ((r.get('data') or {}).get('date') or '', (r.get('data') or {}).get('title') or '')):
+            d = r_ev.get('data') or {}
             if not d.get('date') or not d.get('title'):
                 continue
             if not in_date(d.get('date')):
@@ -331,6 +332,7 @@ def export_source(filters=None):
                 continue
             etype = str(d.get('eventType') or 'pit_layer')
             events_out.append({
+                'id': r_ev['id'],
                 'date': as_date(d['date']),
                 'type': etype,
                 'type_label': state.EVENT_TYPE_TO_RU.get(etype, etype),
@@ -488,7 +490,10 @@ def import_book(path, force=False):
     man_by_key = {(r['data'].get('date') or '', r['data'].get('group') or ''): r for r in existing_manures}
     dm_by_key = {(r['data'].get('date') or '', r['data'].get('feed') or ''): r for r in existing_dms}
     walk_by_key = {(r['data'].get('date') or '', r['data'].get('group') or ''): r for r in existing_walks}
-    event_by_key = {(r['data'].get('date') or '', r['data'].get('eventType') or '', r['data'].get('title') or ''): r for r in existing_events}
+    event_by_id = {r['id']: r for r in existing_events}
+    def _ev_grp_key(gl):
+        return tuple(sorted(str(x).strip() for x in (gl or []) if str(x).strip()))
+    event_by_key = {(r['data'].get('date') or '', r['data'].get('eventType') or '', r['data'].get('title') or '', _ev_grp_key(r['data'].get('groups'))): r for r in existing_events}
 
     sessions, order = {}, []
     for r in sorted(src['journal']):
@@ -746,7 +751,7 @@ def import_book(path, force=False):
         recs.append({'id': rid, 'kind': 'walk', 'data': rec, 'updatedAt': now, 'author': 'импорт из Excel'})
         n_walk += 1
     ev_type_from_ru = {v.lower(): k for k, v in state.EVENT_TYPE_TO_RU.items()}
-    seen_ev = set()
+    seen_ev_keys = set()
     for ev_d in (src.get('events') or []):
         if not isinstance(ev_d, dict) or not ev_d.get('date') or not ev_d.get('title'):
             continue
@@ -754,22 +759,33 @@ def import_book(path, force=False):
         raw_t = str(ev_d.get('type') or '').strip()
         etype = raw_t if raw_t in state.VALID_EVENT_TYPES else ev_type_from_ru.get(raw_t.lower(), 'pit_layer')
         title_s = str(ev_d['title']).strip()[:200]
-        ek = (iso_date, etype, title_s)
-        if not title_s or ek in seen_ev:
+        gl = [g.strip() for g in str(ev_d.get('groups') or '').split(',') if g.strip()] if ev_d.get('groups') else []
+        gkey = _ev_grp_key(gl)
+        raw_ev_id = str(ev_d.get('id') or '').strip()
+        ek = (iso_date, etype, title_s, gkey)
+        dedup_key = ('id', raw_ev_id) if (raw_ev_id and state.ID_RE.match(raw_ev_id)) else ('k', ek)
+        if not title_s or dedup_key in seen_ev_keys:
             continue
-        seen_ev.add(ek)
+        seen_ev_keys.add(dedup_key)
         rec = {'date': iso_date, 'eventType': etype, 'title': title_s}
-        if ev_d.get('groups'):
-            gl = [g.strip() for g in str(ev_d['groups']).split(',') if g.strip()]
-            if gl:
-                rec['groups'] = gl[:100]
+        if gl:
+            rec['groups'] = gl[:100]
         for src_k, dst_k, lim in (('mixer', 'mixer', 200), ('feed', 'feed', 200), ('linked_cause', 'linkedCauseKey', 120), ('note', 'note', 500)):
             sv = str(ev_d.get(src_k) or '').strip()
             if sv:
                 rec[dst_k] = sv[:lim]
         if str(ev_d.get('is_fix') or '').strip().lower() in ('да', 'yes', 'true', '1'):
             rec['isFix'] = True
-        rid = event_by_key[ek]['id'] if ek in event_by_key else _import_id('event', *ek)
+        if raw_ev_id and raw_ev_id in event_by_id:
+            rid = raw_ev_id
+        elif raw_ev_id and state.ID_RE.match(raw_ev_id):
+            rid = raw_ev_id
+        elif ek in event_by_key:
+            rid = event_by_key[ek]['id']
+        elif gkey:
+            rid = _import_id('event', iso_date, etype, title_s, ','.join(gkey))
+        else:
+            rid = _import_id('event', iso_date, etype, title_s)
         recs.append({'id': rid, 'kind': 'event', 'data': rec, 'updatedAt': now, 'author': 'импорт из Excel'})
     if not next((r for r in db.all_records('settings')), None):
         st = {'groups': src.get('groups') or [], 'mixers': [str(x) for x in src.get('mixers') or []],
@@ -812,6 +828,6 @@ def import_book(path, force=False):
                 'spreadThr': wn[6], 'looseMax': wn[7],
             }
         recs.append({'id': 'settings', 'kind': 'settings', 'data': st, 'updatedAt': now, 'author': 'импорт из Excel'})
-    db.push(recs)
+    db.push(recs, max_records=0)
     print('Загружено: замесов %d, строк потребления %d, промывок %d, замеров СВ %d, обходов %d' % (
         len(order), sum(1 for r in recs if r['kind'] == 'intake'), n_manure, n_dm, n_walk))

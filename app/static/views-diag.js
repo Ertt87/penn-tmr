@@ -41,6 +41,19 @@
 
   function cellToneAndText(c, metric) {
     if (!c || c.status === 'empty') return { cls: 'is-empty', txt: '—', dots: '' };
+    if (c.status === 'incomplete') {
+      var incDots = [];
+      if (c.sift) incDots.push('<i class="dc-dot ' + (c.sift.c.unif === 'Неоднородно' ? 'is-bad' : 'is-sift') + '" title="Просев: CV ' + T.fix(c.sift.c.worst, 1) + '%"></i>');
+      if (c.walk) incDots.push('<i class="dc-dot ' + (c.walk.c.level !== 'good' ? 'is-warn' : 'is-good') + '" title="Обход группы"></i>');
+      if (c.manure) incDots.push('<i class="dc-dot ' + (c.manure.c.verdict !== 'В норме' || c.manure.c.starchHigh ? 'is-bad' : 'is-good') + '" title="Промывка навоза"></i>');
+      if (metric === 'status') return { cls: 'is-empty', txt: 'ост.?', dots: incDots.join('') };
+      if (metric === 'mixer') {
+        var mTxt = T.isNum(c.fillPct) ? T.fmt(c.fillPct, 0) + '%' : '—';
+        var mCls = !T.isNum(c.fillPct) ? 'is-empty' : ((c.fillPct > 95 || c.fillPct < 30) ? 'is-bad' : ((c.fillPct > 85 || c.fillPct < 40) ? 'is-warn' : 'is-good'));
+        return { cls: mCls, txt: mTxt, dots: incDots.join('') };
+      }
+      return { cls: 'is-empty', txt: '—', dots: incDots.join('') };
+    }
     var cls = c.status === 'confounder' ? 'is-info'
       : (c.status === 'bad' ? 'is-bad' : (c.status === 'warn' ? 'is-warn' : 'is-good'));
     var txt = '—';
@@ -75,8 +88,8 @@
 
   function renderInspector(c, diag, st) {
     if (!c) return '<div class="card empty"><b>Выберите ячейку матрицы</b>Нажмите на любой день группы в таблице, чтобы увидеть причины, замеры и ссылки.</div>';
-    var badgeCls = c.status === 'confounder' ? '' : (c.status === 'bad' ? 'bad' : (c.status === 'warn' ? 'warn' : (c.status === 'good' ? 'good' : '')));
-    var badgeTxt = c.status === 'confounder' ? 'конфаундер' : (c.status === 'bad' ? 'критично' : (c.status === 'warn' ? 'проверить' : (c.status === 'good' ? 'в норме' : 'нет замеров')));
+    var badgeCls = c.status === 'confounder' ? '' : (c.status === 'bad' ? 'bad' : ((c.status === 'warn' || c.status === 'incomplete') ? 'warn' : (c.status === 'good' ? 'good' : '')));
+    var badgeTxt = c.status === 'confounder' ? 'конфаундер' : (c.status === 'bad' ? 'критично' : (c.status === 'warn' ? 'проверить' : (c.status === 'incomplete' ? 'ожидаются остатки' : (c.status === 'good' ? 'в норме' : 'нет замеров'))));
     var nearEvs = (diag.events || []).filter(function (ev) {
       var df = T.dayNum(c.date) - T.dayNum(ev.date);
       return df >= 0 && df <= 3 && (!ev.groups || !ev.groups.length || ev.groups.indexOf(c.group) >= 0);
@@ -87,6 +100,9 @@
     if (c.confounder === 'regroup') {
       why = c.qualityNote + ' Исключено фильтром конфаундеров — не является сбоем корма или миксера.';
       whyCls = '';
+    } else if (c.status === 'incomplete') {
+      why = 'Раздача внесена, но остатки не указаны — потребление СВ не рассчитано. Внесите утренние остатки.';
+      whyCls = 'warn';
     } else if (c.confidence > 0 && c.confidence < 55 && T.isNum(c.dmiDev) && c.dmiDev <= -5) {
       why = (c.qualityNote || 'Данные основаны на неполных снимках или оценочной выгрузке Kepler.') + ' Проверьте исходные цифры в Kepler.';
       whyCls = 'warn';
@@ -106,7 +122,7 @@
     return '<div class="card diag-insp">' +
       '<div class="card-head"><div><small class="muted">' + esc(T.ruDate(c.date)) + ' · ' + esc(c.stageLabel) + (T.isNum(c.heads) ? ' · ' + T.fmt(c.heads, 0) + '\u00A0гол.' : '') + '</small>' +
       '<h2><a href="#/group/' + encodeURIComponent(c.group) + '">' + esc(c.group) + '</a></h2></div>' +
-      '<div class="actions">' + (c.confidence > 0 ? '<span class="tag" title="Достоверность расчёта">дост.\u00A0' + c.confidence + '%</span>' : '') +
+      '<div class="actions">' + (c.confidence > 0 ? '<span class="tag" title="Индекс качества исходных данных (не является вероятностью диагноза)">кач.\u00A0' + c.confidence + '%</span>' : '') +
       '<span class="tag ' + badgeCls + '">' + badgeTxt + '</span></div></div>' +
       '<div class="insight ' + whyCls + '" style="margin-bottom:12px"><p>' + esc(why) + '</p></div>' +
       '<div class="gm-grid" style="margin-bottom:10px">' +
@@ -116,18 +132,19 @@
         '<small>' + (c.lostDmKg > 0 ? 'потери −' + c.lostDmKg + '\u00A0кг СВ' : 'в допуске/н.д.') + '</small></div>' +
         '<div class="gm-cell"><span>Миксер</span><b>' + (T.isNum(c.fillPct) ? T.fmt(c.fillPct, 0) + '\u00A0%' : '—') + '</b>' +
         '<small>' + esc(c.mixer || 'не указан') + (T.isNum(c.batchKg) ? ' · ' + T.fmt(c.batchKg, 0) + '\u00A0кг' : '') + '</small></div>' +
-        '<div class="gm-cell"><span>График (Kepler)</span><b>' + (c.kepler ? hmFmt(c.kepler.dl.t1Fact) : '—') + '</b>' +
-        '<small>' + (c.kepler ? ('сдвиг ' + (c.delayT1 >= 0 ? '+' : '') + c.delayT1 + 'м' + (c.missedT2 ? ' · пропуск 2-й' : (c.kepler.dl.t2Fact ? ' · 2-я ' + c.kepler.dl.t2Fact : ''))) : 'нет раздачи Kepler') + '</small></div>' +
+        '<div class="gm-cell"><span>График (Kepler)</span><b>' + (c.kepler && c.kepler.dl.t1Fact ? hmFmt(c.kepler.dl.t1Fact) : '—') + '</b>' +
+        '<small>' + (c.kepler && (c.kepler.dl.t1Fact || c.missedT2) ? ((T.isNum(c.delayT1) ? ('сдвиг ' + (c.delayT1 >= 0 ? '+' : '') + c.delayT1 + 'м') : 'без сдвига') + (c.missedT2 ? ' · пропуск 2-й' : (c.kepler.dl.t2Fact ? ' · 2-я ' + c.kepler.dl.t2Fact : ''))) : 'нет графика Kepler') + '</small></div>' +
       '</div>' +
       '<div class="small" style="display:grid;gap:5px;border-top:1px solid var(--soft);padding-top:8px">' +
         '<div><b>Просев TMR:</b> ' + (c.sift ? ('CV ' + T.fix(c.sift.c.worst, 1) + '\u00A0% · ' + esc(c.sift.c.unif) + ' · ' + esc(c.sift.c.struct)) : 'нет за этот день') + '</div>' +
         '<div><b>Обход группы:</b> ' + (c.walk ? ((c.walk.c.hasRum ? 'жвачка ' + T.fix(c.walk.c.rumPct, 0) + '\u00A0% · ' : '') + (c.walk.c.hasScore ? 'навоз ' + T.fix(c.walk.c.scoreAvg, 2) + '\u00A0б.' : '')) : 'нет за этот день') + '</div>' +
         '<div><b>Промывка навоза:</b> ' + (c.manure ? ('верх ' + T.fix(c.manure.c.p[0], 1) + '\u00A0%' + (T.isNum(c.manure.m.starch) ? ' · крахмал ' + T.fmt(c.manure.m.starch, 1) + '\u00A0%' : '')) : 'нет за этот день') + '</div>' +
       '</div>' +
-      (nearEvs.length ? '<div style="margin-top:10px;display:grid;gap:5px">' + nearEvs.map(function (ev) {
+      (nearEvs.length ? '<div class="alert-list" style="margin-top:10px;gap:5px">' + nearEvs.map(function (ev) {
         return '<div class="alert-row warn"><span class="alert-txt"><b>' + esc(shortDate(ev.date)) + ' · ' + esc(T.EVENT_TYPE_LABEL[ev.eventType] || ev.eventType) + ':</b> ' + esc(ev.title) + '</span></div>';
       }).join('') + '</div>' : '') +
       '<div class="actions" style="margin-top:12px">' +
+        (c.hasIntakeNoRef ? '<a class="btn btn-sm btn-primary" href="#/intake">Внести остатки →</a>' : '') +
         '<a class="btn btn-sm" href="#/group/' + encodeURIComponent(c.group) + '">Карточка группы →</a>' +
         '<button type="button" class="btn btn-sm" data-insp-fix="' + esc(c.group) + '|' + esc(c.date) + '">＋ Записать меру</button>' +
       '</div></div>';
@@ -139,10 +156,14 @@
       fixHtml = '<div class="card" style="border-left:6px solid var(--good)"><div class="card-head"><h2>Контроль эффекта принятых мер (До → После)</h2><small class="muted">Окно 3 дня до меры против 0–2 дней после</small></div>' +
         '<div class="grid cols-2">' + diag.fixEffects.map(function (fe) {
           var stLbl = fe.status === 'confirmed' ? '<span class="tag good">эффект подтверждён</span>'
-            : (fe.status === 'partial' ? '<span class="tag warn">частичный отклик</span>' : '<span class="tag">ожидание 24–48 ч</span>');
+            : (fe.status === 'partial' ? '<span class="tag warn">частичный отклик</span>'
+              : (fe.status === 'unchanged' ? '<span class="tag">без изменений</span>'
+                : (fe.status === 'worse' ? '<span class="tag bad">ухудшение</span>'
+                  : '<span class="tag">ожидание 24–48 ч</span>')));
           return '<div class="g-m"><div style="display:flex;justify-content:space-between;gap:6px;align-items:center;flex-wrap:wrap"><b>' + esc(shortDate(fe.date) + ' · ' + fe.title) + '</b>' + stLbl + '</div>' +
             '<small style="margin-top:6px">' +
-            (T.isNum(fe.beforeDev) || T.isNum(fe.afterDev) ? ('Откл. DMI: ' + (T.isNum(fe.beforeDev) ? T.signed(fe.beforeDev, 1) + '%' : '—') + ' → ' + (T.isNum(fe.afterDev) ? T.signed(fe.afterDev, 1) + '%' : '—') + ' · ') : '') +
+            (T.isNum(fe.beforeDmi) || T.isNum(fe.afterDmi) ? ('DMI: ' + (T.isNum(fe.beforeDmi) ? T.fix(fe.beforeDmi, 1) : '—') + ' → ' + (T.isNum(fe.afterDmi) ? T.fix(fe.afterDmi, 1) : '—') + '\u00A0кг · ') : '') +
+            (T.isNum(fe.beforeDev) || T.isNum(fe.afterDev) ? ('Откл.: ' + (T.isNum(fe.beforeDev) ? T.signed(fe.beforeDev, 1) + '%' : '—') + ' → ' + (T.isNum(fe.afterDev) ? T.signed(fe.afterDev, 1) + '%' : '—') + ' · ') : '') +
             (T.isNum(fe.beforeFill) || T.isNum(fe.afterFill) ? ('Бункер: ' + (T.isNum(fe.beforeFill) ? fe.beforeFill + '%' : '—') + ' → ' + (T.isNum(fe.afterFill) ? fe.afterFill + '%' : '—') + ' · ') : '') +
             (T.isNum(fe.beforeCv) || T.isNum(fe.afterCv) ? ('CV: ' + (T.isNum(fe.beforeCv) ? T.fix(fe.beforeCv, 1) + '%' : '—') + ' → ' + (T.isNum(fe.afterCv) ? T.fix(fe.afterCv, 1) + '%' : '—')) : '') +
             '</small></div>';
@@ -162,8 +183,9 @@
     }
 
     var rootsSection = '<section class="diag-sec"><div class="sec-head"><div><h2>Коренные причины (по потерям кг СВ/сут)</h2>' +
-      '<p class="muted small" style="margin:2px 0 0">Суммарный риск: <b>−' + diag.totalLostDmKg + '\u00A0кг СВ/сут</b>' +
+      '<p class="muted small" style="margin:2px 0 0">Суммарный риск на ' + esc(T.ruDate(diag.anchorDate || todayIso())) + ': <b>−' + diag.totalLostDmKg + '\u00A0кг СВ/сут</b>' +
       (diag.totalMilkRiskKg > 0 ? ' (~' + diag.totalMilkRiskKg + '\u00A0кг молока/сут)' : '') +
+      (diag.peakLostDmKg > diag.totalLostDmKg ? ' · пик периода: −' + diag.peakLostDmKg + '\u00A0кг (' + esc(shortDate(diag.peakLostDate)) + ')' : '') +
       (diag.confounders.length ? ' · исключено перегруппировок: ' + diag.confounders.length : '') + '</p></div>' +
       '<div class="actions">' + (activeRoot ? '<button type="button" class="btn btn-sm" id="d-clear-root">Сбросить подсветку</button>' : '') + '</div></div>' +
       (roots.length ? '<div class="rc-grid">' + roots.map(function (rc) {
@@ -364,7 +386,7 @@
 
     var kpis = '<div class="kpis" style="margin-bottom:14px">' +
       '<div class="kpi"><span>' + (isTierB ? 'Дозировка компонентов' : 'Раздача группе (Снимок)') + '</span><b>' + (isTierB ? pct(ks.kpis.compOkPct) : pct(ks.kpis.delivOkPct)) + '</b><small>' + (isTierB ? 'концентраты ±2%, грубые ±3,5%' : (T.isNum(ks.kpis.delivAbsAvg) ? 'ср. откл. ' + T.fix(ks.kpis.delivAbsAvg, 1) + '%' : 'по снимкам/норме')) + '</small></div>' +
-      '<div class="kpi"><span>График раздач (±30м)</span><b>' + pct(ks.kpis.schedOkPct) + '</b><small>пик ' + (ks.kpis.maxDelay >= 0 ? '+' : '') + ks.kpis.maxDelay + 'м · пропусков 2-й: ' + ks.kpis.missedCount + '</small></div>' +
+      '<div class="kpi"><span>График раздач (±30м)</span><b>' + pct(ks.kpis.schedOkPct) + '</b><small>пик ' + (ks.kpis.maxDelay >= 0 ? '+' : '') + ks.kpis.maxDelay + 'м · пропусков кормл.: ' + ks.kpis.missedCount + '</small></div>' +
       '<div class="kpi"><span>Бункер (40–85%)</span><b>' + pct(ks.kpis.fillOkPct) + '</b><small>перегрузов >85%: ' + ks.kpis.fillOver + ' · малых: ' + ks.kpis.fillLow + '</small></div>' +
       '<div class="kpi"><span>Баланс process_id (±2%)</span><b>' + pct(ks.kpis.residOkPct) + '</b><small>сбоев весов / 0 кг: ' + ks.kpis.sensorIssues + '</small></div>' +
     '</div>';

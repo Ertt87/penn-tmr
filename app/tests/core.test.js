@@ -1429,3 +1429,116 @@ test('v2.3.0 intakeCalc: надой (milk), Feed Efficiency (FE) и диапаз
   assert.strictEqual(T.feStatus(1.5, 'fresh').level, 'good');
   assert.strictEqual(T.feStatus(1.5, 'dry1'), null);
 });
+
+test('v2.3.1 аудит диагностики: без двойного учёта потерь СВ, честный До->После и неполные остатки', () => {
+  const cfg = T.defaults();
+  cfg.groups = ['Группа А', 'Группа Б'];
+  cfg.groupTypes = { 'Группа А': 'lact', 'Группа Б': 'lact' };
+  cfg.mixers = ['М1', 'М2'];
+  cfg.mixerSpecs = { 'М1': { maxKg: 5500 }, 'М2': { maxKg: 5500 } };
+
+  const intakes = [];
+  for (let d = 1; d <= 7; d++) {
+    const iso = '2026-12-0' + d;
+    intakes.push({ date: iso, group: 'Группа А', heads: 100, fed: 5000, dm: 50, ref: 0, mixer: 'М1', batchKg: 4200 });
+    intakes.push({ date: iso, group: 'Группа Б', heads: 100, fed: 5000, dm: 50, ref: 0, mixer: 'М2', batchKg: 4200 });
+  }
+  // День 8: просадка обеих групп 25 -> 20 кг (500 + 500 = 1000 кг СВ) + перегруз обоих миксеров 97%
+  intakes.push({ date: '2026-12-08', group: 'Группа А', heads: 100, fed: 5000, dm: 50, ref: 1000, mixer: 'М1', batchKg: 5350 });
+  intakes.push({ date: '2026-12-08', group: 'Группа Б', heads: 100, fed: 5000, dm: 50, ref: 1000, mixer: 'М2', batchKg: 5350 });
+
+  const d8 = T.diagnoseFarm({ intakes, sessions: [], events: [], walks: [], manures: [], dms: [], keplerDays: [] }, cfg, { days: 14, today: '2026-12-08' });
+  assert.ok(d8.roots.some(r => r.code === 'FEED_WEATHER'));
+  assert.ok(d8.roots.some(r => r.code === 'MIXER_DOSING'));
+  assert.strictEqual(d8.totalLostDmKg, 1000, 'Потери не должны суммироваться дважды между гипотезами');
+  assert.strictEqual(d8.totalMilkRiskKg, 1600);
+
+  // День 9: восстановление к 25 кг -> текущий риск 0, пик периода сохранён
+  intakes.push({ date: '2026-12-09', group: 'Группа А', heads: 100, fed: 5000, dm: 50, ref: 0, mixer: 'М1', batchKg: 4200 });
+  intakes.push({ date: '2026-12-09', group: 'Группа Б', heads: 100, fed: 5000, dm: 50, ref: 0, mixer: 'М2', batchKg: 4200 });
+  const d9 = T.diagnoseFarm({ intakes, sessions: [], events: [], walks: [], manures: [], dms: [], keplerDays: [] }, cfg, { days: 14, today: '2026-12-09' });
+  assert.strictEqual(d9.totalLostDmKg, 0);
+  assert.strictEqual(d9.peakLostDmKg, 1000);
+  assert.strictEqual(d9.peakLostDate, '2026-12-08');
+
+  // Сценарий 20 -> 20 кг без изменений: мера 12.12 не должна получать "confirmed"
+  const flatInt = [];
+  for (let d = 1; d <= 14; d++) {
+    const iso = '2026-12-' + String(d).padStart(2, '0');
+    const isDrop = d >= 8;
+    flatInt.push({ date: iso, group: 'Группа А', heads: 100, fed: 5000, dm: 50, ref: isDrop ? 1000 : 0, mixer: 'М1', batchKg: 3850 });
+  }
+  const dFlat = T.diagnoseFarm({
+    intakes: flatInt, sessions: [], walks: [], manures: [], dms: [], keplerDays: [],
+    events: [{ id: 'ev_flat', date: '2026-12-12', eventType: 'fix', title: 'Мера при стабильных 20 кг', groups: ['Группа А'], isFix: true }]
+  }, cfg, { days: 14, today: '2026-12-14' });
+  assert.strictEqual(dFlat.fixEffects.length, 1);
+  assert.strictEqual(dFlat.fixEffects[0].status, 'unchanged');
+
+  // Пустые остатки (dmi == null) не должны получать status === 'good'
+  const incDiag = T.diagnoseFarm({
+    intakes: [{ date: '2026-12-14', group: 'Группа А', heads: 100, fed: 4600, dm: 50 }],
+    sessions: [], walks: [], manures: [], dms: [], keplerDays: [], events: []
+  }, cfg, { days: 7, today: '2026-12-14' });
+  assert.strictEqual(incDiag.cells['Группа А|2026-12-14'].status, 'incomplete');
+  assert.strictEqual(T.intakeDataQuality({ headsPartial: true }).isEstimated, true);
+  assert.strictEqual(T.intakeDataQuality({ headsIncomplete: true }).isEstimated, true);
+});
+
+test('v2.3.1 взвешенные DMI/FE, график раздач кормоцеха и смешанные источники Kepler', () => {
+  const st = T.defaults();
+  const cA = T.intakeCalc({ date: '2026-12-10', group: 'Д1', heads: 50, fed: 2000, dm: 50, ref: 200, milk: 30.0 }, st); // dmi=18, milk=30 -> FE=1.667
+  const cB = T.intakeCalc({ date: '2026-12-10', group: 'Д2', heads: 150, fed: 8000, dm: 50, ref: 200, milk: 41.0 }, st); // dmi=26, milk=41 -> FE=1.577
+  const wStats = T.weightedIntakeStats([
+    Object.assign(cA, { row: { date: '2026-12-10', group: 'Д1', heads: 50, milk: 30.0 } }),
+    Object.assign(cB, { row: { date: '2026-12-10', group: 'Д2', heads: 150, milk: 41.0 } })
+  ]);
+  near(wStats.dmiWeighted, 24.0, 'взвешенное СВ/гол по стаду');
+  near(wStats.feWeighted, 7650 / 4800, 'взвешенная конверсия FE по стаду');
+
+  // Единственная выгрузка в 18:00: t2 пустое (совпадает с Python)
+  const slots18 = T.clusterUnloadSlots([{ occ: '2026-12-10 18:00:00' }], '18:00', '18:00');
+  assert.strictEqual(slots18.t1, '18:00');
+  assert.strictEqual(slots18.t2, '');
+
+  // Две утренние выгрузки 08:00 и 08:10 при графике 08:00, 18:00 -> пропуск вечера!
+  st.groups = ['Д1'];
+  st.feedingSchedule = { 'Д1': ['08:00', '18:00'] };
+  const kDays1 = [{
+    date: '2026-12-10', tier: 'A',
+    groups: [{ gid: '1', g: 'Д1', fed: 4000, n: 2, t1: '08:00', t2: '', times: ['08:00', '08:10'], bodies: 100 }],
+    batches: [{ pid: 'P1', mx: 'М1', loadKg: 4000, unlKg: 4000, effUnlKg: 4000, t1: '08:00', grps: [{ gid: '1', g: 'Д1', rawKg: 4000, effKg: 4000, t: '08:00' }] }]
+  }];
+  const ksMiss = T.analyzeKeplerPeriod(kDays1, [], [], st, { days: 7, endDate: '2026-12-10' });
+  assert.strictEqual(ksMiss.kpis.missedCount, 1);
+  assert.strictEqual(ksMiss.kpis.schedOkPct, 0);
+
+  // Перестановка двух секций одной локальной группы не должна менять результат пропуска
+  st.keplerGroups = { '10': { name: 'Секц А', localGroup: 'Д1', enabled: true }, '11': { name: 'Секц Б', localGroup: 'Д1', enabled: true } };
+  const secA = { gid: '10', g: 'Д1', fed: 2000, n: 2, t1: '08:00', t2: '18:00', times: ['08:00', '18:00'] };
+  const secB = { gid: '11', g: 'Д1', fed: 1000, n: 1, t1: '08:00', t2: '', times: ['08:00'] };
+  const batchSec = [{ pid: 'P2', mx: 'М1', loadKg: 3000, unlKg: 3000, effUnlKg: 3000, t1: '08:00', grps: [{ gid: '10', g: 'Д1', rawKg: 2000, effKg: 2000, t: '08:00' }] }];
+  const ksOrder1 = T.analyzeKeplerPeriod([{ date: '2026-12-10', groups: [secA, secB], batches: batchSec }], [], [], st, { days: 7, endDate: '2026-12-10' });
+  const ksOrder2 = T.analyzeKeplerPeriod([{ date: '2026-12-10', groups: [secB, secA], batches: batchSec }], [], [], st, { days: 7, endDate: '2026-12-10' });
+  assert.strictEqual(ksOrder1.kpis.missedCount, 1);
+  assert.strictEqual(ksOrder2.kpis.missedCount, 1);
+  assert.strictEqual(ksOrder1.kpis.schedOkPct, ksOrder2.kpis.schedOkPct);
+
+  // 3-разовое кормление: 2 из 3 -> пропуск
+  const m3 = T.matchScheduleSlots([480, 780, 1080], [480, 780]);
+  assert.strictEqual(m3.missedCount, 1);
+  assert.strictEqual(m3.onTime, false);
+
+  // Смешанные источники поголовья (snapshot + leftovers) -> bodiesPartial=true и защита полного snapshot в mergeKeplerHeads
+  const aggMix = T.aggregateKeplerItemsByLocal([
+    { groupId: '10', keplerName: 'Секц А', fedKg: 2000, bodies: 100, bodiesSource: 'snapshot', unloadCount: 1, unloadObs: [{ occ: '2026-12-10 08:00:00', sid: 's1', fedKg: 2000, bodies: 100 }] },
+    { groupId: '11', keplerName: 'Секц Б', fedKg: 2000, bodies: 117, bodiesSource: 'leftovers', unloadCount: 1, unloadObs: [] }
+  ], [], st, {});
+  assert.strictEqual(aggMix.byLocal['Д1'].bodiesPartial, true);
+  const keptSnap = T.mergeKeplerHeads(
+    { existingId: 'r1', heads: 200, headsSource: 'snapshot', headsPartial: false, headsIncomplete: false },
+    { bodies: 217, bodiesDated: true, bodiesSource: 'leftovers', bodiesPartial: true, bodiesPartialNote: 'смешанные источники' }
+  );
+  assert.strictEqual(keptSnap.heads, 200);
+  assert.strictEqual(keptSnap.keplerHeadsHint, 217);
+});

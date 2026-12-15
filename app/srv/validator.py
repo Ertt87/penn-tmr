@@ -68,8 +68,8 @@ def _validate_kepler_day_data(rid, data):
     if tier not in ('A', 'B'):
         raise state.HttpError('Некорректный режим Kepler tier: %r' % (tier,), 422)
     encoded = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-    if len(encoded) > 16384:
-        raise state.HttpError('Размер суточной сводки Kepler превышает 16 КБ', 422)
+    if len(encoded) > 65536:
+        raise state.HttpError('Размер суточной сводки Kepler превышает 64 КБ', 422)
     groups = data.get('groups')
     if groups is not None:
         if not isinstance(groups, list) or len(groups) > 100:
@@ -86,9 +86,15 @@ def _validate_kepler_day_data(rid, data):
             for tk in ('t1', 't2'):
                 if g.get(tk) not in (None, ''):
                     _check_hhmm(g[tk], tk)
+            gtimes = g.get('times')
+            if gtimes is not None:
+                if not isinstance(gtimes, list) or len(gtimes) > 12:
+                    raise state.HttpError('Некорректный список времён раздачи группы Kepler', 422)
+                for gt_val in gtimes:
+                    _check_hhmm(gt_val, 'время раздачи (times)')
             for nk in ('fed', 'plan', 'planCov'):
                 _check_num(g.get(nk), nk, lo=0, hi=100000000)
-            for ik in ('n', 'est', 'sCov', 'sTot', 'iss', 'bodies'):
+            for ik in ('n', 'est', 'sCov', 'sTot', 'iss', 'bodies', 'unrecZero'):
                 _check_num(g.get(ik), ik, lo=0, hi=1000000, integer=True)
     batches = data.get('batches')
     if batches is not None:

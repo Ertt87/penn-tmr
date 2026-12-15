@@ -728,6 +728,9 @@
                 : (ag.bodiesHasRange ? 'Снимки секций сняты в разное время — суммарное поголовье оценочное, проверьте' : '');
             }
           } else {
+            if (!allSnapSource && gids.length >= 2) {
+              partialNotes.push('Смешанные источники поголовья секций (снимки + остатки/справочник) — суммарное поголовье оценочное');
+            }
             ag.bodiesPartial = partialNotes.length > 0;
             ag.bodiesPartialNote = partialNotes.join('; ');
           }
@@ -819,6 +822,33 @@
       };
     }
     if (inB && (inc.bodiesDated || !hasDb)) {
+      var incomingApprox = Boolean(inc.bodiesPartial) || (Boolean(inc.bodiesSource) && inc.bodiesSource !== 'snapshot');
+      var existingFullSnap = Boolean(hasDb && exHeads !== null && ex.headsSource === 'snapshot' && !ex.headsPartial && !ex.headsIncomplete);
+      if (existingFullSnap && incomingApprox) {
+        var differsApprox = inB !== exHeads;
+        return {
+          heads: exHeads,
+          headsEdited: false,
+          headsSource: 'snapshot',
+          headsRange: ex.headsRange || null,
+          headsPrev: null,
+          headsKeplerNote: ex.headsKeplerNote || '',
+          headsIncomplete: false,
+          headsIncompleteNote: '',
+          headsPartial: false,
+          headsPartialNote: '',
+          keplerHeadsHint: differsApprox ? inB : null,
+          keplerHeadsSource: differsApprox ? (inc.bodiesSource || '') : '',
+          keplerHeadsRange: differsApprox ? (inc.bodiesRange || null) : null,
+          keplerHeadsNote: differsApprox ? (inc.bodiesPartialNote || inc.bodiesNote || 'Новые данные Kepler оценочные — прежний полный снимок сохранён') : '',
+          keplerHeadsPartial: differsApprox ? Boolean(inc.bodiesPartial) : false,
+          keplerHeadsPartialNote: differsApprox ? (inc.bodiesPartialNote || '') : '',
+          changed: false,
+          usedCurrent: false,
+          protectedManual: differsApprox,
+          partialHeads: false
+        };
+      }
       var changed = Boolean(hasDb && exHeads !== null && exHeads !== inB);
       var isPart = Boolean(inc.bodiesPartial);
       return {
@@ -969,6 +999,71 @@
     if (fe < 1.35) return { status: 'below', level: 'warn', label: 'Ниже оптимума (1,2–1,35)' };
     if (fe <= 1.8) return { status: 'ok', level: 'good', label: 'Оптимальная конверсия (1,35–1,8)' };
     return { status: 'high', level: 'warn', label: 'Высокая (> 1,8 — возможна потеря упитанности или ошибка в СВ)' };
+  }
+
+  function intakeDataQuality(row) {
+    if (!row) return { level: 'incomplete', reasons: ['Нет данных'], hasRef: false, isEstimated: false };
+    var hasRef = isNum(row.ref);
+    var reasons = [];
+    if (row.headsSource === 'current') reasons.push('поголовье из текущего справочника Kepler');
+    if (row.fedEstimated) reasons.push(row.fedEstimatedNote || 'масса раздачи оценена по загрузке миксера');
+    if (row.headsPartial) reasons.push(row.headsPartialNote || 'частичные снимки поголовья Kepler');
+    if (row.headsIncomplete) reasons.push(row.headsIncompleteNote || 'неполное поголовье секций Kepler');
+    if (isNum(row.unrecoveredZeroCount) && row.unrecoveredZeroCount > 0) {
+      reasons.push('невосстановленная нулевая выгрузка Kepler');
+    }
+    var isEstimated = reasons.length > 0;
+    if (!hasRef) reasons.unshift('не внесены остатки');
+    return {
+      level: !hasRef ? 'incomplete' : (isEstimated ? 'approx' : 'ok'),
+      reasons: reasons,
+      hasRef: hasRef,
+      isEstimated: isEstimated
+    };
+  }
+
+  function weightedIntakeStats(calcRows) {
+    var dedup = {};
+    var order = [];
+    (calcRows || []).forEach(function (c) {
+      if (!c || !c.row) return;
+      var k = (c.row.group || '') + '|' + (c.row.date || '');
+      if (!k || k === '|') {
+        order.push(c);
+        return;
+      }
+      if (!(k in dedup)) order.push(k);
+      dedup[k] = c;
+    });
+    var dmSum = 0, dmHeads = 0, dmDays = 0;
+    var mSum = 0, mDmSum = 0, mHeads = 0, feDays = 0;
+    order.forEach(function (item) {
+      var c = typeof item === 'string' ? dedup[item] : item;
+      if (!c || !c.row) return;
+      var h = c.row.heads;
+      if (!isNum(h) || h <= 0) return;
+      if (isNum(c.dmi)) {
+        dmSum += c.dmi * h;
+        dmHeads += h;
+        dmDays++;
+        if (isNum(c.milk) && c.milk > 0 && c.dmi > 0) {
+          mSum += c.milk * h;
+          mDmSum += c.dmi * h;
+          mHeads += h;
+          feDays++;
+        }
+      }
+    });
+    return {
+      dmiWeighted: dmHeads > 0 ? (dmSum / dmHeads) : null,
+      totalDmKg: dmSum,
+      headDays: dmHeads,
+      rowsCount: dmDays,
+      milkWeighted: mHeads > 0 ? (mSum / mHeads) : null,
+      feWeighted: mDmSum > 0 ? (mSum / mDmSum) : null,
+      feHeadDays: mHeads,
+      feRowsCount: feDays
+    };
   }
 
   function dayNum(iso) {
@@ -2058,7 +2153,7 @@
     return Math.round(d);
   }
 
-  function clusterUnloadSlots(unloadObs, firstAt, lastAt) {
+  function clusterUnloadSlots(unloadObs, firstAt, lastAt, extraTimes) {
     var mins = [];
     (unloadObs || []).forEach(function (o) {
       var occ = String((o && o.occ) || '');
@@ -2066,24 +2161,85 @@
       var m = parseHmMin(hm);
       if (isNum(m) && mins.indexOf(m) < 0) mins.push(m);
     });
+    if (!mins.length && Array.isArray(extraTimes)) {
+      extraTimes.forEach(function (t) {
+        var m = parseHmMin(t);
+        if (isNum(m) && mins.indexOf(m) < 0) mins.push(m);
+      });
+    }
     mins.sort(function (a, b) { return a - b; });
     if (!mins.length) {
       var m1 = parseHmMin(firstAt), m2 = parseHmMin(lastAt);
       var has2 = isNum(m2) && isNum(m1) && m2 !== m1 && m2 >= 720;
+      var t1s = isNum(m1) ? fmtHmMin(m1) : '';
+      var t2s = has2 ? fmtHmMin(m2) : '';
+      var outT = [];
+      if (t1s) outT.push(t1s);
+      if (t2s) outT.push(t2s);
       return {
-        t1: isNum(m1) ? fmtHmMin(m1) : '',
-        t2: has2 ? fmtHmMin(m2) : '',
-        mealsCount: (isNum(m1) ? 1 : 0) + (has2 ? 1 : 0)
+        t1: t1s,
+        t2: t2s,
+        times: outT,
+        mealsCount: (t1s ? 1 : 0) + (t2s ? 1 : 0)
       };
     }
     var morning = mins.filter(function (m) { return m < 720; });
     var later = mins.filter(function (m) { return m >= 720; });
     var t1m = morning.length ? morning[0] : mins[0];
-    var t2m = later.length ? later[0] : null;
+    var t2m = (later.length && later[0] !== t1m) ? later[0] : null;
     return {
       t1: fmtHmMin(t1m),
-      t2: isNum(t2m) && t2m !== t1m ? fmtHmMin(t2m) : '',
+      t2: isNum(t2m) ? fmtHmMin(t2m) : '',
+      times: mins.slice(0, 12).map(fmtHmMin),
       mealsCount: (morning.length ? 1 : 0) + (later.length ? 1 : 0) || 1
+    };
+  }
+
+  function matchScheduleSlots(planMinsRaw, factMinsRaw, opts) {
+    var plans = (planMinsRaw || []).filter(isNum).slice().sort(function (a, b) { return a - b; });
+    if (!plans.length) return null;
+    var facts = [];
+    (factMinsRaw || []).filter(isNum).sort(function (a, b) { return a - b; }).forEach(function (m) {
+      if (!facts.length || facts[facts.length - 1] !== m) facts.push(m);
+    });
+    var o = opts || {};
+    var isToday = Boolean(o.isToday);
+    var nowMin = isNum(o.nowMin) ? o.nowMin : null;
+    var slots = [], matchedCount = 0, missedCount = 0, pendingCount = 0, maxAbsDelay = 0, worstSignedDelay = 0;
+    for (var i = 0; i < plans.length; i++) {
+      var p = plans[i];
+      var lo = i === 0 ? Math.max(0, p - 210) : Math.round((plans[i - 1] + p) / 2);
+      var hi = i === plans.length - 1 ? Math.min(1439, p + 210) : Math.round((p + plans[i + 1]) / 2) - 1;
+      var bestF = null, bestAbs = Infinity;
+      facts.forEach(function (f) {
+        if (f >= lo && f <= hi) {
+          var ad = Math.abs(f - p);
+          if (ad < bestAbs) { bestAbs = ad; bestF = f; }
+        }
+      });
+      if (bestF !== null) {
+        var del = Math.round(bestF - p);
+        matchedCount++;
+        if (Math.abs(del) > maxAbsDelay) maxAbsDelay = Math.abs(del);
+        if (Math.abs(del) > Math.abs(worstSignedDelay)) worstSignedDelay = del;
+        slots.push({ planMin: p, factMin: bestF, delayMin: del, status: 'matched' });
+      } else if (isToday && nowMin !== null && nowMin <= Math.min(1439, p + 45)) {
+        pendingCount++;
+        slots.push({ planMin: p, factMin: null, delayMin: 0, status: 'pending' });
+      } else {
+        missedCount++;
+        slots.push({ planMin: p, factMin: null, delayMin: 0, status: 'missed' });
+      }
+    }
+    return {
+      slots: slots,
+      planCount: plans.length,
+      matchedCount: matchedCount,
+      missedCount: missedCount,
+      pendingCount: pendingCount,
+      maxAbsDelay: maxAbsDelay,
+      worstSignedDelay: worstSignedDelay,
+      onTime: missedCount === 0 && maxAbsDelay <= 30 && (matchedCount > 0 || pendingCount === plans.length)
     };
   }
 
@@ -2111,7 +2267,7 @@
       var gid = String(it.groupId || ''), kn = String(it.keplerName || '');
       var loc = resolveLocal(gid, kn);
       if (!loc && !kgMap[gid] && isKeplerWarehouseName(kn)) return;
-      var slots = clusterUnloadSlots(it.unloadObs, it.firstAt, it.lastAt);
+      var slots = clusterUnloadSlots(it.unloadObs, it.firstAt, it.lastAt, it.unloadTimes);
       var ge = {
         gid: gid.slice(0, 40), kn: kn.slice(0, 200), g: (loc || kn).slice(0, 200),
         fed: Math.round((it.fedKg || 0) * 10) / 10,
@@ -2121,6 +2277,7 @@
         sTot: Math.round((it.snapCoveredUnloads || 0) + (it.snapMissingUnloads || 0)),
         iss: Math.round(it.issuesCount || 0)
       };
+      if (isNum(it.unrecoveredZeroCount) && it.unrecoveredZeroCount > 0) ge.unrecZero = Math.round(it.unrecoveredZeroCount);
       if (isNum(it.bodies) && it.bodies > 0) ge.bodies = Math.round(it.bodies);
       if (isNum(it.plannedKg) && it.plannedKg > 0) {
         ge.plan = Math.round(it.plannedKg * 10) / 10;
@@ -2129,6 +2286,7 @@
       }
       if (slots.t1) ge.t1 = slots.t1;
       if (slots.t2) ge.t2 = slots.t2;
+      if (slots.times && slots.times.length) ge.times = slots.times;
       groupsOut.push(ge);
     });
     var batchesOut = (unloadsRes.batches || []).slice(0, 120).map(function (b) {
@@ -2226,44 +2384,70 @@
       return String(gRaw || kn || '').trim();
     };
 
-    // Сбор базовых медианных окон кормления по каждой группе (zero-config)
-    var slot1ObsByGrp = {}, slot2ObsByGrp = {}, mealCountsByGrp = {};
+    // Сбор базовых окон кормления по каждой группе (от 1 до 4 слотов)
+    var slotObsByGrp = {}, mealCountsByGrp = {};
     var kDayMap = {};
+    var extractGrpFactMins = function (g) {
+      if (g && Array.isArray(g.times) && g.times.length) {
+        return g.times.map(parseHmMin).filter(isNum).sort(function (a, b) { return a - b; });
+      }
+      return [g && g.t1, g && g.t2].map(parseHmMin).filter(isNum).sort(function (a, b) { return a - b; });
+    };
     keplerList.forEach(function (d) {
       if (!dateSet[d.date]) return;
       kDayMap[d.date] = d;
       (d.groups || []).forEach(function (g) {
         var loc = resolveLocal(g.gid, g.kn, g.g);
         if (!loc) return;
-        var m1 = parseHmMin(g.t1), m2 = parseHmMin(g.t2);
-        if (isNum(m1)) (slot1ObsByGrp[loc] = slot1ObsByGrp[loc] || []).push(m1);
-        if (isNum(m2)) (slot2ObsByGrp[loc] = slot2ObsByGrp[loc] || []).push(m2);
-        var mc = (isNum(m1) ? 1 : 0) + (isNum(m2) ? 1 : 0);
-        if (mc > 0) (mealCountsByGrp[loc] = mealCountsByGrp[loc] || []).push(mc);
+        var fms = extractGrpFactMins(g);
+        if (!fms.length) return;
+        if (!slotObsByGrp[loc]) slotObsByGrp[loc] = [];
+        for (var si = 0; si < Math.min(4, fms.length); si++) {
+          if (!slotObsByGrp[loc][si]) slotObsByGrp[loc][si] = [];
+          slotObsByGrp[loc][si].push(fms[si]);
+        }
+        (mealCountsByGrp[loc] = mealCountsByGrp[loc] || []).push(Math.min(4, fms.length));
       });
     });
 
     var baselineByGrp = {};
-    Object.keys(slot1ObsByGrp).concat(Object.keys(fSched)).forEach(function (loc) {
+    Object.keys(slotObsByGrp).concat(Object.keys(fSched)).forEach(function (loc) {
       if (baselineByGrp[loc]) return;
-      var custom = Array.isArray(fSched[loc]) ? fSched[loc].map(parseHmMin).filter(isNum) : [];
-      var b1 = custom.length >= 1 ? custom[0] : medianNum(slot1ObsByGrp[loc] || []);
-      var b2 = custom.length >= 2 ? custom[1] : medianNum(slot2ObsByGrp[loc] || []);
+      var custom = Array.isArray(fSched[loc]) ? fSched[loc].map(parseHmMin).filter(isNum).sort(function (a, b) { return a - b; }).slice(0, 4) : [];
+      var histSlots = (slotObsByGrp[loc] || []).map(function (arr) { return arr && arr.length ? Math.round(medianNum(arr)) : null; }).filter(isNum);
       var mArr = mealCountsByGrp[loc] || [];
-      var bMeals = custom.length ? custom.length : (mArr.length ? Math.round(medianNum(mArr)) : (isNum(b2) ? 2 : 1));
-      baselineByGrp[loc] = { t1Min: b1, t2Min: b2, meals: Math.max(1, bMeals), isCustom: custom.length > 0 };
+      var bMeals = custom.length ? custom.length : (mArr.length ? Math.max(1, Math.min(4, Math.round(medianNum(mArr)))) : Math.max(1, histSlots.length));
+      var planMins = custom.length ? custom : histSlots.slice(0, bMeals);
+      baselineByGrp[loc] = {
+        t1Min: isNum(planMins[0]) ? planMins[0] : null,
+        t2Min: isNum(planMins[1]) ? planMins[1] : null,
+        planMins: planMins,
+        meals: Math.max(1, planMins.length || bMeals),
+        isCustom: custom.length > 0
+      };
     });
 
     var batches = [];
     var hasCompsAny = false;
+    var todayNowIso = o.todayIso || '';
+    var todayNowMin = isNum(o.nowMin) ? o.nowMin : null;
     dates.forEach(function (dIso) {
       var kd = kDayMap[dIso];
       if (!kd) return;
-      var kGrpDay = {};
+      var kGrpSections = {};
       (kd.groups || []).forEach(function (g) {
         var loc = resolveLocal(g.gid, g.kn, g.g);
-        if (loc) kGrpDay[loc] = g;
+        if (!loc) return;
+        if (!kGrpSections[loc]) kGrpSections[loc] = [];
+        kGrpSections[loc].push(g);
       });
+      Object.keys(kGrpSections).forEach(function (loc) {
+        kGrpSections[loc].sort(function (a, b) {
+          return String(a.gid || '').localeCompare(String(b.gid || '')) ||
+            String(a.kn || a.g || '').localeCompare(String(b.kn || b.g || ''), 'ru');
+        });
+      });
+
       (kd.batches || []).forEach(function (b) {
         var mx = String(b.mx || 'Миксер').trim();
         var op = String(b.op || '').trim();
@@ -2275,20 +2459,62 @@
 
         var grps = (b.grps || []).map(function (dl) {
           var loc = resolveLocal(dl.gid, dl.kn, dl.g) || String(dl.g || dl.kn || '');
-          var kgInfo = kGrpDay[loc] || {};
+          var secs = kGrpSections[loc] || [];
+          var matchedSec = (dl.gid && secs.filter(function (s0) { return String(s0.gid || '') === String(dl.gid); })[0]) || secs[0] || null;
+          var checkSecs = matchedSec && secs.length <= 1 ? [matchedSec] : (secs.length ? secs : (matchedSec ? [matchedSec] : []));
           var base = baselineByGrp[loc] || {};
-          var t1Fact = kgInfo.t1 || dl.t || b.t1 || '';
-          var t2Fact = kgInfo.t2 || '';
-          var d1 = (t1Fact && isNum(base.t1Min)) ? hmDiffSigned(parseHmMin(t1Fact), base.t1Min) : 0;
-          var d2 = (t2Fact && isNum(base.t2Min)) ? hmDiffSigned(parseHmMin(t2Fact), base.t2Min) : 0;
-          var missed2 = base.meals >= 2 && !t2Fact && (kgInfo.n || 1) < base.meals;
+          var planMins = Array.isArray(base.planMins) ? base.planMins : [];
+          var d1 = 0, d2 = 0, missedSlots = 0, maxDelayAbsGrp = 0, worstSignedGrp = 0;
+          var schedOnTime = true, hasSchedEval = false;
+          var primaryInfo = matchedSec || {};
+          var t1Fact = primaryInfo.t1 || dl.t || b.t1 || '';
+          var t2Fact = primaryInfo.t2 || '';
+
+          if (planMins.length && checkSecs.length) {
+            hasSchedEval = true;
+            checkSecs.forEach(function (secInfo) {
+              var fms = extractGrpFactMins(secInfo);
+              if (!fms.length && (dl.t || b.t1)) {
+                var fbM = parseHmMin(dl.t || b.t1);
+                if (isNum(fbM)) fms = [fbM];
+              }
+              var ms = matchScheduleSlots(planMins, fms, {
+                isToday: Boolean(todayNowIso && dIso === todayNowIso),
+                nowMin: todayNowMin
+              });
+              if (ms) {
+                if (ms.missedCount > 0) missedSlots = Math.max(missedSlots, ms.missedCount);
+                if (!ms.onTime) schedOnTime = false;
+                if (ms.maxAbsDelay > maxDelayAbsGrp) maxDelayAbsGrp = ms.maxAbsDelay;
+                if (Math.abs(ms.worstSignedDelay) > Math.abs(worstSignedGrp)) worstSignedGrp = ms.worstSignedDelay;
+                if (ms.slots[0] && ms.slots[0].status === 'matched' && Math.abs(ms.slots[0].delayMin) >= Math.abs(d1)) {
+                  d1 = ms.slots[0].delayMin;
+                }
+                if (ms.slots[1] && ms.slots[1].status === 'matched' && Math.abs(ms.slots[1].delayMin) >= Math.abs(d2)) {
+                  d2 = ms.slots[1].delayMin;
+                }
+              }
+            });
+          } else {
+            d1 = (t1Fact && isNum(base.t1Min)) ? hmDiffSigned(parseHmMin(t1Fact), base.t1Min) : 0;
+            d2 = (t2Fact && isNum(base.t2Min)) ? hmDiffSigned(parseHmMin(t2Fact), base.t2Min) : 0;
+            if ((base.meals || 1) >= 2 && !t2Fact) missedSlots = 1;
+            maxDelayAbsGrp = Math.max(Math.abs(d1), Math.abs(d2));
+            schedOnTime = missedSlots === 0 && maxDelayAbsGrp <= 30;
+            hasSchedEval = Boolean(t1Fact || missedSlots > 0);
+          }
+
+          var missed2 = missedSlots > 0;
           var gPlan = isNum(dl.planKg) && dl.planKg > 0 ? dl.planKg : null;
           var errPct = (gPlan && isNum(dl.effKg)) ? Math.round(((dl.effKg / gPlan) - 1) * 1000) / 10 : null;
           return {
             gid: dl.gid || '', group: loc, rawKg: dl.rawKg || 0, effKg: dl.effKg || 0,
             planKg: gPlan, errPct: errPct, estimated: Boolean(dl.est),
             t1Plan: fmtHmMin(base.t1Min), t1Fact: t1Fact, delayT1: d1,
-            t2Plan: fmtHmMin(base.t2Min), t2Fact: t2Fact, delayT2: d2, missedT2: missed2
+            t2Plan: fmtHmMin(base.t2Min), t2Fact: t2Fact, delayT2: d2,
+            missedT2: missed2, missedSlots: missedSlots, planSlotsCount: planMins.length || (base.meals || 1),
+            onTime: schedOnTime, hasSchedEval: hasSchedEval, maxDelayAbs: maxDelayAbsGrp,
+            schedSource: base.isCustom ? 'custom' : 'history'
           };
         });
 
@@ -2312,11 +2538,14 @@
         var unlKg = isNum(b.unlKg) ? b.unlKg : (b.effUnlKg || 0);
         var residKg = loadKg > 0 ? Math.round((unlKg - loadKg) * 10) / 10 : null;
         var residPct = (loadKg > 0 && isNum(residKg)) ? Math.round((residKg / loadKg) * 1000) / 10 : null;
-        var worstD1 = 0, worstD2 = 0, anyMissed2 = false;
+        var worstD1 = 0, worstD2 = 0, anyMissed2 = false, maxMissedSlots = 0, allGrpsOnTime = true, anySchedEval = false;
         grps.forEach(function (dg) {
           if (Math.abs(dg.delayT1) > Math.abs(worstD1)) worstD1 = dg.delayT1;
           if (Math.abs(dg.delayT2) > Math.abs(worstD2)) worstD2 = dg.delayT2;
           if (dg.missedT2) anyMissed2 = true;
+          if ((dg.missedSlots || 0) > maxMissedSlots) maxMissedSlots = dg.missedSlots;
+          if (dg.hasSchedEval) anySchedEval = true;
+          if (dg.hasSchedEval && !dg.onTime) allGrpsOnTime = false;
         });
         batches.push({
           id: b.pid, date: dIso, mixer: mx, oper: op, opSrc: opSrc,
@@ -2328,7 +2557,8 @@
           fillPct: isNum(b.fill) ? b.fill : null,
           mixMin: isNum(b.mixMin) ? b.mixMin : null,
           t0: b.t0 || '', t1: b.t1 || '', t2: b.t2 || '',
-          delayT1: worstD1, delayT2: worstD2, missedT2: anyMissed2,
+          delayT1: worstD1, delayT2: worstD2, missedT2: anyMissed2, missedSlots: maxMissedSlots,
+          onTime: anySchedEval ? allGrpsOnTime : (Math.abs(worstD1) <= 30 && Math.abs(worstD2) <= 30 && !anyMissed2),
           zeroCnt: b.zeroCnt || 0, issCnt: b.iss || 0,
           hasSensorIssue: (b.zeroCnt || 0) > 0 || (b.iss || 0) > 0,
           cv: isNum(avgCv) ? Math.round(avgCv * 10) / 10 : null,
@@ -2382,7 +2612,7 @@
       var r = map[key];
       r.n++;
       if (isNum(b.fillPct)) { r.fillTot++; if (b.fillPct >= 40 && b.fillPct <= 85) r.fillOk++; }
-      if (b.t1 || b.missedT2) { r.schTot++; if (Math.abs(b.delayT1) <= 30 && Math.abs(b.delayT2) <= 30 && !b.missedT2) r.schOk++; }
+      if (b.t1 || b.missedT2) { r.schTot++; if (b.onTime !== undefined ? b.onTime : (Math.abs(b.delayT1) <= 30 && Math.abs(b.delayT2) <= 30 && !b.missedT2)) r.schOk++; }
       if (isNum(b.residualPct)) { r.residTot++; if (Math.abs(b.residualPct) <= 2.0) r.residOk++; }
       if (isNum(b.cv)) { r.cvSum += b.cv; r.cvCnt++; }
       if (activeTier === 'B') {
@@ -2406,7 +2636,7 @@
       }
       if (b.t1 || b.missedT2) {
         schedTot++;
-        if (Math.abs(b.delayT1) <= 30 && Math.abs(b.delayT2) <= 30 && !b.missedT2) schedOk++;
+        if (b.onTime !== undefined ? b.onTime : (Math.abs(b.delayT1) <= 30 && Math.abs(b.delayT2) <= 30 && !b.missedT2)) schedOk++;
         if (Math.abs(b.delayT1) > Math.abs(maxDelay)) maxDelay = b.delayT1;
         if (Math.abs(b.delayT2) > Math.abs(maxDelay)) maxDelay = b.delayT2;
         if (b.missedT2) missedCnt++;
@@ -2599,8 +2829,8 @@
         var icFill = ic && ic.mixerFill ? (isNum(ic.mixerFill.pct) ? ic.mixerFill.pct : (isNum(ic.mixerFill.fillPct) ? ic.mixerFill.fillPct : null)) : null;
         var sfFill = sf && sf.c.mixerFill ? (isNum(sf.c.mixerFill.fillPct) ? sf.c.mixerFill.fillPct : (isNum(sf.c.mixerFill.pct) ? sf.c.mixerFill.pct : null)) : null;
         var fillPct = isNum(icFill) ? icFill : (kbMain && isNum(kbMain.batch.fillPct) ? kbMain.batch.fillPct : sfFill);
-        var delayT1 = kbMain ? kbMain.dl.delayT1 : 0;
-        var delayT2 = kbMain ? kbMain.dl.delayT2 : 0;
+        var delayT1 = (kbMain && isNum(kbMain.dl.delayT1)) ? kbMain.dl.delayT1 : 0;
+        var delayT2 = (kbMain && isNum(kbMain.dl.delayT2)) ? kbMain.dl.delayT2 : 0;
         var missedT2 = Boolean(kbMain && kbMain.dl.missedT2);
         var mixDurMin = kbMain ? kbMain.batch.mixMin : null;
         var heads = ic && isNum(row.heads) ? row.heads : null;
@@ -2633,9 +2863,12 @@
         }
 
         // Индекс достоверности
+        var hasIntakeNoRef = Boolean(ic && !isNum(dmi));
+        var dqRow = ic ? intakeDataQuality(row) : null;
         var conf = 95;
         if (!ic && !sf && !wk && !mn && !kbMain) conf = 0;
         else {
+          if (hasIntakeNoRef) { conf -= 35; qualityNote = (qualityNote ? qualityNote + ' ' : '') + 'Не внесены остатки — потребление СВ не рассчитано.'; }
           if (row.headsIncomplete) { conf -= 25; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.headsIncompleteNote || 'Неполное поголовье секций Kepler.'); }
           if (row.headsPartial) { conf -= 15; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.headsPartialNote || 'Частичные снимки Kepler.'); }
           if (row.headsSource === 'current') { conf -= 15; qualityNote = (qualityNote ? qualityNote + ' ' : '') + 'Поголовье взято из текущего справочника Kepler.'; }
@@ -2671,6 +2904,8 @@
             Math.abs(delayT1) > 30 || Math.abs(delayT2) > 30 || (isNum(mixDurMin) && mixDurMin > 75)
           ) {
             status = 'warn';
+          } else if (hasIntakeNoRef) {
+            status = 'incomplete';
           }
         }
 
@@ -2682,6 +2917,7 @@
           mixer: mixer, fillPct: fillPct, batchKg: row.batchKg || (kbMain ? kbMain.batch.loadKg : null),
           mixDurMin: mixDurMin, delayT1: delayT1, delayT2: delayT2, missedT2: missedT2,
           sift: sf, walk: wk, manure: mn, kepler: kbMain, intake: ic,
+          hasIntakeNoRef: hasIntakeNoRef, isEstimated: dqRow ? dqRow.isEstimated : false,
           confounder: confounder, qualityNote: qualityNote, confidence: conf, status: status
         };
         cells[key] = cellObj;
@@ -2881,7 +3117,7 @@
       });
     }
 
-    // 6) Верификация «До → После» для корректирующих мер (isFix или knives / fix)
+    // 6) Верификация «До → После» для корректирующих мер (на фиксированной базе и фактическом DMI)
     var fixEffects = [];
     events.filter(function (ev) { return ev.isFix || ev.eventType === 'fix' || ev.eventType === 'knives'; }).forEach(function (ev) {
       var evDn = dayNum(ev.date);
@@ -2891,12 +3127,34 @@
         var gt = groupTypeFor(g, cfg);
         return gt === 'lact' || gt === 'fresh';
       });
-      var beforeDevs = [], afterDevs = [], beforeFills = [], afterFills = [], beforeCvs = [], afterCvs = [];
+      var beforeDmis = [], afterDmis = [], beforeDevs = [], afterDevs = [];
+      var beforeFills = [], afterFills = [], beforeCvs = [], afterCvs = [];
       targetGroups.forEach(function (g) {
+        var pre7Vals = [];
+        for (var offP = -10; offP <= -4; offP++) {
+          var cp = intByGD[g + '|' + isoFromDayNum(evDn + offP)];
+          var cpCell = cells[g + '|' + isoFromDayNum(evDn + offP)];
+          if (cp && isNum(cp.dmi) && !(cpCell && cpCell.confounder)) pre7Vals.push(cp.dmi);
+        }
+        var fixedBase = pre7Vals.length ? mean(pre7Vals) : null;
+        if (fixedBase === null) {
+          for (var off0 = -3; off0 <= -1; off0++) {
+            var c0 = cells[g + '|' + isoFromDayNum(evDn + off0)];
+            if (c0 && !c0.confounder && isNum(c0.baseAvg) && c0.baseAvg > 0) {
+              fixedBase = c0.baseAvg;
+              break;
+            }
+          }
+        }
         for (var off = -3; off <= -1; off++) {
           var cb = cells[g + '|' + isoFromDayNum(evDn + off)];
           if (cb && !cb.confounder) {
-            if (isNum(cb.dmiDev)) beforeDevs.push(cb.dmiDev);
+            if (isNum(cb.dmi)) {
+              beforeDmis.push(cb.dmi);
+              beforeDevs.push(fixedBase > 0 ? ((cb.dmi / fixedBase - 1) * 100) : (isNum(cb.dmiDev) ? cb.dmiDev : 0));
+            } else if (isNum(cb.dmiDev)) {
+              beforeDevs.push(cb.dmiDev);
+            }
             if (isNum(cb.fillPct)) beforeFills.push(cb.fillPct);
             if (cb.sift && isNum(cb.sift.c.worst)) beforeCvs.push(cb.sift.c.worst);
           }
@@ -2904,14 +3162,21 @@
         for (var offA = 0; offA <= 2; offA++) {
           var ca = cells[g + '|' + isoFromDayNum(evDn + offA)];
           if (ca && !ca.confounder) {
-            if (isNum(ca.dmiDev)) afterDevs.push(ca.dmiDev);
+            if (isNum(ca.dmi)) {
+              afterDmis.push(ca.dmi);
+              afterDevs.push(fixedBase > 0 ? ((ca.dmi / fixedBase - 1) * 100) : (isNum(ca.dmiDev) ? ca.dmiDev : 0));
+            } else if (isNum(ca.dmiDev)) {
+              afterDevs.push(ca.dmiDev);
+            }
             if (isNum(ca.fillPct)) afterFills.push(ca.fillPct);
             if (ca.sift && isNum(ca.sift.c.worst)) afterCvs.push(ca.sift.c.worst);
           }
         }
       });
+      var bDmi = beforeDmis.length ? Math.round(mean(beforeDmis) * 10) / 10 : null;
+      var aDmi = afterDmis.length ? Math.round(mean(afterDmis) * 10) / 10 : null;
+      var dmiDiffKg = (isNum(bDmi) && isNum(aDmi)) ? Math.round((aDmi - bDmi) * 10) / 10 : null;
       var bDev = beforeDevs.length ? Math.round(mean(beforeDevs) * 10) / 10 : null;
-      var minBDev = beforeDevs.length ? Math.min.apply(null, beforeDevs) : null;
       var aDev = afterDevs.length ? Math.round(mean(afterDevs) * 10) / 10 : null;
       var maxBFill = beforeFills.length ? Math.max.apply(null, beforeFills) : null;
       var bFill = beforeFills.length ? Math.round(isNum(maxBFill) && maxBFill > 85 ? maxBFill : mean(beforeFills)) : null;
@@ -2920,16 +3185,22 @@
       var bCv = beforeCvs.length ? Math.round((isNum(maxBCv) && maxBCv > cfg.p.cvLimit ? maxBCv : mean(beforeCvs)) * 10) / 10 : null;
       var aCv = afterCvs.length ? Math.round(mean(afterCvs) * 10) / 10 : null;
       var statusFix = 'pending';
-      if (afterDevs.length || afterCvs.length || afterFills.length) {
-        var dmiImproved = (isNum(bDev) && isNum(aDev) && (aDev - bDev >= 3.0 || (bDev < -4 && aDev >= -3))) ||
-          (isNum(minBDev) && minBDev <= -4 && isNum(aDev) && aDev >= -2.5);
+      if (afterDmis.length || afterDevs.length || afterCvs.length || afterFills.length) {
+        var dmiImproved = isNum(bDmi) && isNum(aDmi) &&
+          ((aDmi - bDmi >= 0.5) || (isNum(bDev) && isNum(aDev) && (aDev - bDev >= 3.0) && aDmi > bDmi));
+        var dmiWorse = isNum(bDmi) && isNum(aDmi) && ((aDmi - bDmi <= -0.5) || (isNum(bDev) && isNum(aDev) && (aDev - bDev <= -3.0) && aDmi < bDmi));
         var cvImproved = isNum(bCv) && isNum(aCv) && aCv <= cfg.p.cvLimit && bCv > cfg.p.cvLimit;
         var fillImproved = isNum(bFill) && isNum(aFill) && bFill > 85 && aFill <= 85;
-        statusFix = (dmiImproved || cvImproved || fillImproved) ? 'confirmed' : 'partial';
+        var hadDropBefore = isNum(bDev) && bDev <= -4.0;
+        if (dmiWorse) statusFix = 'worse';
+        else if (dmiImproved) statusFix = 'confirmed';
+        else if (fillImproved || cvImproved) statusFix = hadDropBefore ? 'partial' : 'confirmed';
+        else statusFix = 'unchanged';
       }
       fixEffects.push({
         eventId: ev.id || '', date: ev.date, title: ev.title,
         status: statusFix,
+        beforeDmi: bDmi, afterDmi: aDmi, dmiDiffKg: dmiDiffKg,
         beforeDev: bDev, afterDev: aDev,
         beforeFill: bFill, afterFill: aFill,
         beforeCv: bCv, afterCv: aCv
@@ -2942,8 +3213,29 @@
     });
 
     var confounders = cellList.filter(function (c) { return c.confounder === 'regroup'; });
-    var totalLostDmKg = roots.reduce(function (s, r) { return s + (r.lostDmKg || 0); }, 0);
-    var totalMilkRiskKg = roots.reduce(function (s, r) { return s + (r.milkRiskKg || 0); }, 0);
+    var calcDateLoss = function (targetDateIso) {
+      var dm = 0, mr = 0;
+      if (!targetDateIso) return { dm: 0, milkRisk: 0 };
+      groups.forEach(function (g) {
+        var c = cells[g + '|' + targetDateIso];
+        if (!c || c.confounder || c.confidence < 55 || !(c.lostDmKg > 0)) return;
+        dm += c.lostDmKg;
+        if (c.isLact) mr += Math.round(c.lostDmKg * 1.6);
+      });
+      return { dm: dm, milkRisk: mr };
+    };
+    var curLoss = calcDateLoss(anchorDate);
+    var totalLostDmKg = curLoss.dm;
+    var totalMilkRiskKg = curLoss.milkRisk;
+    var peakLostDmKg = 0, peakMilkRiskKg = 0, peakLostDate = '';
+    dates.forEach(function (dIso) {
+      var dl = calcDateLoss(dIso);
+      if (dl.dm > peakLostDmKg) {
+        peakLostDmKg = dl.dm;
+        peakMilkRiskKg = dl.milkRisk;
+        peakLostDate = dIso;
+      }
+    });
 
     return {
       anchorDate: anchorDate, anchoredToHistory: anchoredToHistory,
@@ -2951,24 +3243,28 @@
       events: events.filter(function (e) { return dateSet[e.date]; }),
       roots: roots, confounders: confounders, fixEffects: fixEffects,
       keplerStat: keplerStat,
-      totalLostDmKg: totalLostDmKg, totalMilkRiskKg: totalMilkRiskKg
+      totalLostDmKg: totalLostDmKg, totalMilkRiskKg: totalMilkRiskKg,
+      peakLostDmKg: peakLostDmKg, peakMilkRiskKg: peakMilkRiskKg, peakLostDate: peakLostDate
     };
   }
 
   function buildMorningBriefing(diag, opts) {
     if (!diag) return '';
     var dLabel = diag.anchorDate ? ruDate(diag.anchorDate) : 'сегодня';
+    var lossHead = diag.totalLostDmKg > 0
+      ? ('риск потерь на ' + dLabel + ': −' + diag.totalLostDmKg + ' кг СВ/сут' + (diag.totalMilkRiskKg > 0 ? ' (~' + diag.totalMilkRiskKg + ' кг молока/сут)' : ''))
+      : (diag.peakLostDmKg > 0 ? ('на ' + dLabel + ' потери СВ не зафиксированы (пик ' + ruDate(diag.peakLostDate) + ': −' + diag.peakLostDmKg + ' кг СВ/сут)') : 'риск потерь: 0 кг СВ/сут');
     var lines = [
       'ПЛАНЁРКА МТФ · ' + dLabel + (diag.anchoredToHistory ? ' (последние данные)' : ''),
       diag.roots.length
-        ? ('Выявлено причин: ' + diag.roots.length + ' · риск потерь: −' + diag.totalLostDmKg + ' кг СВ/сут (~' + diag.totalMilkRiskKg + ' кг молока/сут)')
+        ? ('Выявлено причин: ' + diag.roots.length + ' · ' + lossHead)
         : 'Системных отклонений за выбранный период не выявлено.'
     ];
     if (diag.roots.length) lines.push('');
     diag.roots.forEach(function (r, idx) {
       var lbl = r.level === 'bad' ? 'КРИТИЧНО' : (r.level === 'warn' ? 'ПРОВЕРИТЬ' : 'СВЕРКА');
       lines.push((idx + 1) + ') [' + lbl + '] ' + r.title);
-      if (r.lostDmKg > 0) lines.push('   Потери: −' + r.lostDmKg + ' кг СВ/сут' + (r.milkRiskKg ? ' · ~' + r.milkRiskKg + ' кг молока' : '') + ' · достов. ' + r.confidence + '%');
+      if (r.lostDmKg > 0) lines.push('   Потери (' + (r.latestDate ? 'на ' + ruDate(r.latestDate) : 'эпизод') + '): −' + r.lostDmKg + ' кг СВ/сут' + (r.milkRiskKg ? ' · ~' + r.milkRiskKg + ' кг молока' : '') + ' · достов. ' + r.confidence + '%');
       lines.push('   Шаг: ' + r.action);
     });
     if (diag.confounders && diag.confounders.length) {
@@ -2980,7 +3276,10 @@
     if (diag.fixEffects && diag.fixEffects.length) {
       lines.push('');
       lines.push('Контроль мер (До → После): ' + diag.fixEffects.map(function (fe) {
-        var stTxt = fe.status === 'confirmed' ? 'эффект подтверждён' : (fe.status === 'partial' ? 'частично' : 'ожидание');
+        var stTxt = fe.status === 'confirmed' ? 'эффект подтверждён'
+          : (fe.status === 'partial' ? 'частичный отклик'
+            : (fe.status === 'unchanged' ? 'без изменений'
+              : (fe.status === 'worse' ? 'ухудшение' : 'ожидание')));
         return fe.title + ' — ' + stTxt;
       }).join('; '));
     }
@@ -2992,7 +3291,7 @@
     MARKS: MARKS, manureNormsFor: manureNormsFor, manureCalc: manureCalc, groupInsights: groupInsights,
     EVENT_TYPES: EVENT_TYPES, EVENT_TYPE_LABEL: EVENT_TYPE_LABEL,
     parseHmMin: parseHmMin, fmtHmMin: fmtHmMin, isoFromDayNum: isoFromDayNum, dateListEndingAt: dateListEndingAt,
-    medianNum: medianNum, clusterUnloadSlots: clusterUnloadSlots,
+    medianNum: medianNum, clusterUnloadSlots: clusterUnloadSlots, matchScheduleSlots: matchScheduleSlots,
     buildKeplerDayData: buildKeplerDayData, analyzeKeplerPeriod: analyzeKeplerPeriod,
     diagnoseFarm: diagnoseFarm, buildMorningBriefing: buildMorningBriefing,
     GROUP_TYPES: GROUP_TYPES, GROUP_TYPE_LABEL: GROUP_TYPE_LABEL,
@@ -3012,7 +3311,8 @@
     SIEVES: SIEVES, KINDS: KINDS, defaults: defaults, isNum: isNum, mean: mean, sd: sd, cv: cv,
     fmt: fmt, fix: fix, signed: signed, sampleCalc: sampleCalc, dgm: dgm, sgm: sgm, normsFor: normsFor,
     flags: flags, verdictText: verdictText, sessionCalc: sessionCalc, sessionHints: sessionHints, dayFeedSummary: dayFeedSummary,
-    intakeDefaultStage: intakeDefaultStage, intakeCalc: intakeCalc, feStatus: feStatus, dmiDayTrendStatus: dmiDayTrendStatus,
+    intakeDefaultStage: intakeDefaultStage, intakeCalc: intakeCalc, feStatus: feStatus,
+    intakeDataQuality: intakeDataQuality, weightedIntakeStats: weightedIntakeStats, dmiDayTrendStatus: dmiDayTrendStatus,
     intakeAll: intakeAll, summaryText: summaryText, ruDate: ruDate, dayNum: dayNum
   };
 });

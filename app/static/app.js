@@ -75,10 +75,17 @@
     var bDm = document.getElementById('nav-badge-dm');
     var bDiag = document.getElementById('nav-badge-diag');
     var bSet = document.getElementById('nav-badge-settings');
+    var qObj = S.quarantine ? S.quarantine() : null;
+    var qCnt = qObj ? qObj.records.length : 0;
     var uh = S.state.info && S.state.info.updateHint;
     var hasUpd = Boolean(uh && uh.updateAvailable && uh.latestVersion && S.compareVer(uh.latestVersion, S.NEED_SERVER) > 0);
     if (bSet) {
-      if (hasUpd) {
+      if (qCnt > 0) {
+        bSet.textContent = '!';
+        bSet.className = 'nav-badge is-bad';
+        bSet.title = 'В карантине ' + qCnt + ' локальных правок после восстановления БД — откройте Настройки';
+        bSet.hidden = false;
+      } else if (hasUpd) {
         bSet.textContent = '↑';
         bSet.className = 'nav-badge is-warn';
         bSet.title = 'Доступно обновление на GitHub: v' + uh.latestVersion;
@@ -87,7 +94,7 @@
         bSet.hidden = true;
       }
     }
-    var nextSig = (S.state.user ? '1' : '0') + '|' + (S.dataVer ? S.dataVer() : 0) + '|' + U.todayIso() + '|' + (hasUpd ? uh.latestVersion : '');
+    var nextSig = (S.state.user ? '1' : '0') + '|' + (S.dataVer ? S.dataVer() : 0) + '|' + U.todayIso() + '|' + (hasUpd ? uh.latestVersion : '') + '|q' + qCnt;
     if (!force && nextSig === badgeSig) return;
     badgeSig = nextSig;
     if (!S.state.user) {

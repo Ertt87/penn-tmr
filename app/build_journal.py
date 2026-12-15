@@ -18,6 +18,7 @@
 Вся логика - в формулах; этот скрипт только раскладывает их по листам.
 """
 import datetime
+import json
 import os
 import random
 import sys
@@ -378,8 +379,9 @@ def read_source(path):
     src['dm'] = {}
     if SH_DM in wb.sheetnames:
         ws = wb[SH_DM]
+        dm_max_col = ws.max_column
         for r in range(DM0, min(ws.max_row, DM1) + 1):
-            d = {n: val(ws.cell(r, DMI[n] + 1).value) for n in DM_INPUT if DMI[n] + 1 <= ws.max_column}
+            d = {n: val(ws.cell(r, DMI[n] + 1).value) for n in DM_INPUT if DMI[n] + 1 <= dm_max_col}
             d = {k: v for k, v in d.items() if v is not None and v != ''}
             if d:
                 src['dm'][r] = d
@@ -415,12 +417,13 @@ def read_source(path):
     src['events'] = []
     if SH_EV in wb.sheetnames:
         ws = wb[SH_EV]
+        ev_max_col = ws.max_column
         for r in range(4, ws.max_row + 1):
             dt = val(ws.cell(r, 1).value)
             ttl = val(ws.cell(r, 3).value)
             if not dt or not ttl:
                 continue
-            src['events'].append({
+            ev_obj = {
                 'date': dt,
                 'type': val(ws.cell(r, 2).value) or 'pit_layer',
                 'title': str(ttl),
@@ -429,7 +432,20 @@ def read_source(path):
                 'feed': str(val(ws.cell(r, 6).value) or ''),
                 'is_fix': str(val(ws.cell(r, 7).value) or ''),
                 'note': str(val(ws.cell(r, 8).value) or ''),
-            })
+            }
+            if ev_max_col >= 9:
+                raw_ev_meta = val(ws.cell(r, 9).value)
+                if isinstance(raw_ev_meta, str) and raw_ev_meta.strip():
+                    try:
+                        parsed_em = json.loads(raw_ev_meta)
+                        if isinstance(parsed_em, dict):
+                            if parsed_em.get('id'):
+                                ev_obj['id'] = str(parsed_em['id'])
+                            if parsed_em.get('lc'):
+                                ev_obj['linked_cause'] = str(parsed_em['lc'])
+                    except ValueError:
+                        pass
+            src['events'].append(ev_obj)
     return src
 
 
@@ -445,7 +461,7 @@ def build(path, demo=False, src=None):
     wb.set_properties({
         'title': 'Анализ кормления' + (' (демо)' if demo else ''),
         'subject': 'Пенсильванское сито 19 / 8 / 4 мм: структура, однородность, сортировка, СВ кормов',
-        'comments': 'Версия 2.2.5 от 13.12.2026. Сгенерировано build_journal.py',
+        'comments': 'Версия 2.3.1 от 15.12.2026. Сгенерировано build_journal.py',
     })
     wb.set_calc_mode('auto')
 
@@ -2143,9 +2159,10 @@ def build(path, demo=False, src=None):
     ws = sEV
     for c, w in enumerate([13, 22, 36, 26, 18, 22, 12, 42]):
         ws.set_column(c, c, w)
+    ws.set_column(8, 8, 1, None, {'hidden': True})
     ws.write('A1', 'СОБЫТИЯ ФЕРМЫ И КОРРЕКТИРУЮЩИЕ МЕРЫ', title)
     ws.write('A2', 'Маркеры смен корма, погоды, техники и проверенные меры «До → После».', hint)
-    ev_heads = ['Дата', 'Тип события', 'Описание', 'Группы', 'Миксер', 'Корм / яма', 'Мера (До→После)', 'Примечание']
+    ev_heads = ['Дата', 'Тип события', 'Описание', 'Группы', 'Миксер', 'Корм / яма', 'Мера (До→После)', 'Примечание', 'Служебные данные']
     for c, h in enumerate(ev_heads):
         ws.write(2, c, h, F(**HDR))
     ws.set_row(2, 28)
@@ -2164,6 +2181,13 @@ def build(path, demo=False, src=None):
         ws.write_string(rr, 5, str(ev.get('feed') or ''), ev_txt)
         ws.write_string(rr, 6, str(ev.get('is_fix') or ''), F(align='center', **CALC))
         ws.write_string(rr, 7, str(ev.get('note') or ''), ev_txt)
+        ev_meta = {}
+        if ev.get('id'):
+            ev_meta['id'] = str(ev['id'])[:80]
+        if ev.get('linked_cause'):
+            ev_meta['lc'] = str(ev['linked_cause'])[:120]
+        if ev_meta:
+            ws.write_string(rr, 8, json.dumps(ev_meta, ensure_ascii=False, separators=(',', ':')), ev_txt)
     ws.freeze_panes(3, 0)
     ws.set_landscape()
     ws.set_paper(9)

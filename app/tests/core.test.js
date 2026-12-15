@@ -1143,3 +1143,289 @@ test('v2.2.2: защита ручного поголовья, полнота о�
   assert.match(dropItem.text, /оценочн/i);
   assert.match(dropItem.basis, /оценочно/);
 });
+
+test('v2.2.6: переводы между объединёнными секциями Kepler и частичные снимки', () => {
+  const st = T.defaults();
+  st.groups = ['Дойные АБ'];
+  st.keplerGroups = {
+    '101': { name: 'Секция А', localGroup: 'Дойные АБ', enabled: true },
+    '102': { name: 'Секция Б', localGroup: 'Дойные АБ', enabled: true }
+  };
+
+  // 1. Внутрисуточный перевод 50 гол. из А в Б: суммарно 200 весь день (100+100 -> 50+150),
+  // по отдельным секциям средние были 67 и 120 (сумма 187, ложный диапазон 150-250).
+  const transferSnapshots = {
+    s1: { '101': 100, '102': 100 },
+    s2: { '101': 50, '102': 150 }
+  };
+  const transferItems = [
+    {
+      groupId: '101', keplerName: 'Секция А', fedKg: 5000, bodies: 67, bodiesSource: 'snapshot',
+      bodiesRange: [50, 100], unloadCount: 2, bodiesPartial: false,
+      unloadObs: [
+        { occ: '2026-12-12T08:00:00Z', sid: 's1', fedKg: 2500, bodies: 100 },
+        { occ: '2026-12-12T18:00:00Z', sid: 's2', fedKg: 2500, bodies: 50 }
+      ]
+    },
+    {
+      groupId: '102', keplerName: 'Секция Б', fedKg: 5000, bodies: 120, bodiesSource: 'snapshot',
+      bodiesRange: [100, 150], unloadCount: 2, bodiesPartial: false,
+      unloadObs: [
+        { occ: '2026-12-12T08:00:00Z', sid: 's1', fedKg: 2500, bodies: 100 },
+        { occ: '2026-12-12T18:00:00Z', sid: 's2', fedKg: 2500, bodies: 150 }
+      ]
+    }
+  ];
+  const trAgg = T.aggregateKeplerItemsByLocal(transferItems, [], st, transferSnapshots).byLocal['Дойные АБ'];
+  assert.strictEqual(trAgg.fedKg, 10000);
+  assert.strictEqual(trAgg.bodies, 200);
+  assert.strictEqual(trAgg.bodiesRange, null);
+  assert.strictEqual(trAgg.bodiesPartial, false);
+  assert.strictEqual(trAgg.bodiesIncomplete, false);
+
+  // 2. Реальное изменение суммарного поголовья (200 -> 150 при равной массе 5000 + 5000 = 171 гол.)
+  const dropSnapshots = {
+    s1: { '101': 100, '102': 100 },
+    s2: { '101': 50, '102': 100 }
+  };
+  const dropItems = [
+    {
+      groupId: '101', keplerName: 'Секция А', fedKg: 5000, bodies: 67, bodiesSource: 'snapshot',
+      bodiesRange: [50, 100], unloadCount: 2,
+      unloadObs: [
+        { occ: '2026-12-12T08:00:00Z', sid: 's1', fedKg: 2500, bodies: 100 },
+        { occ: '2026-12-12T18:00:00Z', sid: 's2', fedKg: 2500, bodies: 50 }
+      ]
+    },
+    {
+      groupId: '102', keplerName: 'Секция Б', fedKg: 5000, bodies: 100, bodiesSource: 'snapshot',
+      unloadCount: 2,
+      unloadObs: [
+        { occ: '2026-12-12T08:00:00Z', sid: 's1', fedKg: 2500, bodies: 100 },
+        { occ: '2026-12-12T18:00:00Z', sid: 's2', fedKg: 2500, bodies: 100 }
+      ]
+    }
+  ];
+  const drAgg = T.aggregateKeplerItemsByLocal(dropItems, [], st, dropSnapshots).byLocal['Дойные АБ'];
+  assert.strictEqual(drAgg.bodies, 171);
+  assert.deepStrictEqual(drAgg.bodiesRange, [150, 200]);
+  assert.match(drAgg.bodiesNote, /200 → 150/);
+  assert.strictEqual(drAgg.bodiesPartial, false);
+
+  // 3. Частичная недоступность снимков: s2 вернул 404 -> покрытие 2 из 4 раздач (5 000 из 10 000 кг)
+  const partialSnapshots = { s1: { '101': 100, '102': 100 } };
+  const partialItems = [
+    {
+      groupId: '101', keplerName: 'Секция А', fedKg: 5000, bodies: 100, bodiesSource: 'snapshot',
+      bodiesPartial: true, unloadCount: 2,
+      unloadObs: [
+        { occ: '2026-12-12T08:00:00Z', sid: 's1', fedKg: 2500, bodies: 100 },
+        { occ: '2026-12-12T18:00:00Z', sid: 's2', fedKg: 2500, bodies: null }
+      ]
+    },
+    {
+      groupId: '102', keplerName: 'Секция Б', fedKg: 5000, bodies: 100, bodiesSource: 'snapshot',
+      bodiesPartial: true, unloadCount: 2,
+      unloadObs: [
+        { occ: '2026-12-12T08:00:00Z', sid: 's1', fedKg: 2500, bodies: 100 },
+        { occ: '2026-12-12T18:00:00Z', sid: 's2', fedKg: 2500, bodies: null }
+      ]
+    }
+  ];
+  const ptAgg = T.aggregateKeplerItemsByLocal(partialItems, [], st, partialSnapshots).byLocal['Дойные АБ'];
+  assert.strictEqual(ptAgg.bodies, 200);
+  assert.strictEqual(ptAgg.bodiesPartial, true);
+  assert.match(ptAgg.bodiesPartialNote, /2 из 4 раздач/);
+
+  const mergedPart = T.mergeKeplerHeads({ heads: 190, existingId: 'i-p', headsManual: false }, ptAgg);
+  assert.strictEqual(mergedPart.heads, 200);
+  assert.strictEqual(mergedPart.headsPartial, true);
+  assert.strictEqual(mergedPart.partialHeads, true);
+  assert.match(mergedPart.headsPartialNote, /2 из 4 раздач/);
+
+  // groupInsights отмечает запись с headsPartial / headsIncomplete как оценочную
+  const insPart = T.groupInsights('Дойные АБ', {
+    sessions: [],
+    intakes: [
+      { date: '2026-12-10', group: 'Дойные АБ', heads: 200, fed: 10000, dm: 50, ref: 400 },
+      { date: '2026-12-11', group: 'Дойные АБ', heads: 200, fed: 10000, dm: 50, ref: 400 },
+      { date: '2026-12-12', group: 'Дойные АБ', heads: 200, fed: 10000, dm: 50, ref: 1800, headsPartial: true }
+    ],
+    walks: [{ date: '2026-12-12', group: 'Дойные АБ', chewing: 18, resting: 12 }],
+    manures: []
+  }, st);
+  const dropPart = insPart.items.find(it => it.title === 'Потребление упало');
+  assert.ok(dropPart);
+  assert.match(dropPart.text, /оценочн/i);
+});
+
+test('v2.3.0 diagnoseFarm: кластер FEED_WEATHER, исключение стадий, конфаундеры и приоритет кг СВ/сут', () => {
+  const cfg = T.defaults();
+  cfg.groups = ['Дойные 1', 'Дойные 2', 'Сухостой 1'];
+  cfg.groupTypes = { 'Дойные 1': 'lact', 'Дойные 2': 'lact', 'Сухостой 1': 'dry1' };
+  cfg.mixers = ['Миксер А', 'Миксер Б'];
+  cfg.mixerSpecs = { 'Миксер А': { maxKg: 8000 }, 'Миксер Б': { maxKg: 7000 } };
+  cfg.feedStages = { 'Яма 1': ['lact'] };
+
+  const intakes = [];
+  // Базовые 7 дней (1..7 дек)
+  for (let d = 1; d <= 7; d++) {
+    const iso = '2026-12-0' + d;
+    intakes.push({ date: iso, group: 'Дойные 1', heads: 200, fed: 8800, dm: 50, ref: 180, mixer: 'Миксер А', batchKg: 4500 });
+    intakes.push({ date: iso, group: 'Дойные 2', heads: 100, fed: 4200, dm: 50, ref: 100, mixer: 'Миксер Б', batchKg: 4200 });
+    intakes.push({ date: iso, group: 'Сухостой 1', heads: 50, fed: 1300, dm: 50, ref: 20, mixer: 'Миксер Б', batchKg: 2800 });
+  }
+  // 8–9 дек: синхронная просадка Дойных на 2 разных миксерах; Сухостой 1 перевод (конфаундер 50 -> 65 гол. при том же fed 1300) и потом возврат
+  intakes.push({ date: '2026-12-08', group: 'Дойные 1', heads: 200, fed: 8800, dm: 50, ref: 950, mixer: 'Миксер А', batchKg: 4500 });
+  intakes.push({ date: '2026-12-08', group: 'Дойные 2', heads: 100, fed: 4200, dm: 50, ref: 450, mixer: 'Миксер Б', batchKg: 4200 });
+  intakes.push({ date: '2026-12-08', group: 'Сухостой 1', heads: 65, fed: 1300, dm: 50, ref: 20, mixer: 'Миксер Б', batchKg: 2800 });
+  intakes.push({ date: '2026-12-09', group: 'Дойные 1', heads: 200, fed: 8800, dm: 50, ref: 980, mixer: 'Миксер А', batchKg: 4500 });
+  intakes.push({ date: '2026-12-09', group: 'Дойные 2', heads: 100, fed: 4200, dm: 50, ref: 460, mixer: 'Миксер Б', batchKg: 4200 });
+  intakes.push({ date: '2026-12-09', group: 'Сухостой 1', heads: 65, fed: 1680, dm: 50, ref: 20, mixer: 'Миксер Б', batchKg: 2800 });
+
+  const diag = T.diagnoseFarm({
+    intakes,
+    dms: [{ date: '2026-12-07', feed: 'Яма 1', crop: 'Кукурузный силос', storage: 'bunker', method: 'direct', dm: 37.5, rationDm: 33.5 }],
+    events: [{ date: '2026-12-07', eventType: 'pit_layer', title: 'Новый слой Ямы 1' }],
+    sessions: [], walks: [], manures: [], keplerDays: []
+  }, cfg, { days: 14, today: '2026-12-09' });
+
+  const rcFeed = diag.roots.find(r => r.code === 'FEED_WEATHER');
+  assert.ok(rcFeed, 'Ожидался кластер FEED_WEATHER');
+  assert.strictEqual(rcFeed.level, 'bad');
+  assert.ok(rcFeed.lostDmKg > 300, 'Потери кг СВ должны быть > 300');
+  assert.ok(rcFeed.milkRiskKg > 450, 'Риск по молоку для дойных должен рассчитываться');
+  assert.strictEqual(diag.confounders.length, 1);
+  assert.strictEqual(diag.confounders[0].group, 'Сухостой 1');
+});
+
+test('v2.3.0 diagnoseFarm: перегруз миксера (MIXER_DOSING), локальная секция (PEN_LOCAL), качество данных и До->После', () => {
+  const cfg = T.defaults();
+  cfg.groups = ['Дойные А', 'Дойные Б', 'Новотел 1', 'Новотел 2', 'Нетели 1'];
+  cfg.groupTypes = { 'Дойные А': 'lact', 'Дойные Б': 'lact', 'Новотел 1': 'fresh', 'Новотел 2': 'fresh', 'Нетели 1': 'heif_12' };
+  cfg.mixers = ['RMH 14', 'Trioliet 18'];
+  cfg.mixerSpecs = { 'RMH 14': { maxKg: 5500 }, 'Trioliet 18': { maxKg: 7000 } };
+
+  const intakes = [];
+  for (let d = 1; d <= 7; d++) {
+    const iso = '2026-12-0' + d;
+    intakes.push({ date: iso, group: 'Дойные А', heads: 100, fed: 4500, dm: 50, ref: 100, mixer: 'RMH 14', batchKg: 4200 });
+    intakes.push({ date: iso, group: 'Дойные Б', heads: 100, fed: 4500, dm: 50, ref: 100, mixer: 'RMH 14', batchKg: 4200 });
+    intakes.push({ date: iso, group: 'Новотел 1', heads: 50, fed: 2000, dm: 50, ref: 80, mixer: 'Trioliet 18', batchKg: 4600 });
+    intakes.push({ date: iso, group: 'Новотел 2', heads: 50, fed: 2000, dm: 50, ref: 80, mixer: 'Trioliet 18', batchKg: 4600 });
+    intakes.push({ date: iso, group: 'Нетели 1', heads: 60, fed: 1300, dm: 50, ref: 20, mixer: 'Trioliet 18', batchKg: 4500 });
+  }
+  // День 8: перегруз RMH (97%), локальный сбой только в Новотел 2, и оценочные неполные снимки Нетели 1
+  intakes.push({ date: '2026-12-08', group: 'Дойные А', heads: 100, fed: 4500, dm: 50, ref: 200, mixer: 'RMH 14', batchKg: 5350 });
+  intakes.push({ date: '2026-12-08', group: 'Дойные Б', heads: 100, fed: 4500, dm: 50, ref: 200, mixer: 'RMH 14', batchKg: 5350 });
+  intakes.push({ date: '2026-12-08', group: 'Новотел 1', heads: 50, fed: 2000, dm: 50, ref: 80, mixer: 'Trioliet 18', batchKg: 4600 });
+  intakes.push({ date: '2026-12-08', group: 'Новотел 2', heads: 50, fed: 2000, dm: 50, ref: 260, mixer: 'Trioliet 18', batchKg: 4600 });
+  intakes.push({ date: '2026-12-08', group: 'Нетели 1', heads: 60, fed: 1300, dm: 50, ref: 140, mixer: 'Trioliet 18', batchKg: 4500, headsPartial: true, fedEstimated: true, headsSource: 'current' });
+
+  // День 9: Принята мера (разделили замес RMH) -> возврат в норму
+  intakes.push({ date: '2026-12-09', group: 'Дойные А', heads: 100, fed: 4500, dm: 50, ref: 100, mixer: 'RMH 14', batchKg: 4100 });
+  intakes.push({ date: '2026-12-09', group: 'Дойные Б', heads: 100, fed: 4500, dm: 50, ref: 100, mixer: 'RMH 14', batchKg: 4100 });
+
+  const diag = T.diagnoseFarm({
+    intakes,
+    sessions: [
+      { date: '2026-12-08', kind: 'TMR', group: 'Дойные А', mixer: 'RMH 14', samples: [
+        { type: 'fresh', point: 1, w: [25, 290, 50, 120] },
+        { type: 'fresh', point: 2, w: [25, 130, 50, 280] },
+        { type: 'fresh', point: 3, w: [25, 270, 50, 140] },
+        { type: 'fresh', point: 4, w: [25, 140, 50, 270] },
+        { type: 'fresh', point: 5, w: [25, 250, 50, 160] }
+      ] }
+    ],
+    events: [{ date: '2026-12-09', eventType: 'fix', title: 'Разделили замес RMH', groups: ['Дойные А', 'Дойные Б'], isFix: true }],
+    walks: [], manures: [], dms: [], keplerDays: []
+  }, cfg, { days: 14, today: '2026-12-09' });
+
+  const mxRoot = diag.roots.find(r => r.code === 'MIXER_DOSING');
+  assert.ok(mxRoot, 'Ожидался кластер миксера');
+  assert.strictEqual(mxRoot.level, 'bad');
+
+  const locRoot = diag.roots.find(r => r.code === 'PEN_LOCAL');
+  assert.ok(locRoot, 'Ожидалась локальная причина Новотел 2');
+  assert.match(locRoot.diffProof, /Новотел 1/);
+
+  const qRoot = diag.roots.find(r => r.code === 'DATA_QUALITY');
+  assert.ok(qRoot, 'Ожидался предохранитель качества для Нетели 1');
+  assert.strictEqual(qRoot.level, 'info');
+  assert.ok(qRoot.confidence < 55);
+
+  assert.strictEqual(diag.fixEffects.length, 1);
+  assert.strictEqual(diag.fixEffects[0].status, 'confirmed');
+
+  const brief = T.buildMorningBriefing(diag);
+  assert.match(brief, /ПЛАНЁРКА МТФ/);
+  assert.match(brief, /Контроль мер/);
+});
+
+test('v2.3.0 analyzeKeplerPeriod: общий process_id на 2 группы, Tier A/B и пропуск 2-й раздачи', () => {
+  const cfg = T.defaults();
+  cfg.groups = ['Д2', 'Д3'];
+  cfg.keplerGroups = { '2': { name: 'K-Д2', localGroup: 'Д2', enabled: true }, '3': { name: 'K-Д3', localGroup: 'Д3', enabled: true } };
+
+  const keplerDays = [];
+  for (let d = 1; d <= 5; d++) {
+    const iso = '2026-12-0' + d;
+    const isDay5 = d === 5;
+    keplerDays.push({
+      date: iso,
+      tier: 'B',
+      groups: [
+        { gid: '2', g: 'Д2', fed: 3000, plan: 3000, n: 2, t1: isDay5 ? '08:15' : '07:00', t2: '16:15', bodies: 100 },
+        { gid: '3', g: 'Д3', fed: 2500, plan: 2600, n: isDay5 ? 1 : 2, t1: isDay5 ? '08:15' : '07:05', t2: isDay5 ? '' : '16:20', bodies: 90 }
+      ],
+      batches: [{
+        pid: 'P-' + d, mx: 'RMH 14', loadKg: 5560, unlKg: isDay5 ? 3000 : 5500, effUnlKg: 5500, planKg: 5600,
+        fill: 92, mixMin: 34, loadsCnt: 4, zeroCnt: isDay5 ? 1 : 0, iss: 0, t0: '06:25', t1: isDay5 ? '08:15' : '07:00',
+        grps: [
+          { gid: '2', g: 'Д2', rawKg: 3000, effKg: 3000, planKg: 3000, est: false, t: isDay5 ? '08:15' : '07:00' },
+          { gid: '3', g: 'Д3', rawKg: isDay5 ? 0 : 2500, effKg: 2500, planKg: 2600, est: isDay5, t: isDay5 ? '08:15' : '07:05' }
+        ],
+        comps: [{ name: 'Комбикорм', plan: 1000, fact: 1060, tol: 2.0 }]
+      }]
+    });
+  }
+
+  const ksB = T.analyzeKeplerPeriod(keplerDays, [{ date: '2026-12-05', kind: 'TMR', group: 'Д2', mixer: 'RMH 14', oper: 'Сидоров', samples: [{ type: 'fresh', point: 1, w: [25, 200, 60, 180] }] }], [], cfg, { days: 7, endDate: '2026-12-05' });
+  assert.strictEqual(ksB.activeTier, 'B');
+  assert.strictEqual(ksB.sharedCount, 5);
+  assert.strictEqual(ksB.batches[0].oper, 'Сидоров');
+  assert.strictEqual(ksB.batches[0].opSrc, 'sift');
+  assert.strictEqual(ksB.kpis.missedCount, 1);
+  assert.strictEqual(ksB.kpis.sensorIssues, 1);
+  assert.strictEqual(ksB.compStats[0].avgErr, 6.0);
+
+  const ksA = T.analyzeKeplerPeriod(keplerDays, [], [], cfg, { days: 7, endDate: '2026-12-05', forceTierA: true });
+  assert.strictEqual(ksA.activeTier, 'A');
+  assert.strictEqual(ksA.groupPlanStats.length, 2);
+});
+
+test('v2.3.0 intakeCalc: надой (milk), Feed Efficiency (FE) и диапазоны feStatus', () => {
+  const st = T.defaults();
+  const r = T.intakeCalc({ date: '2026-12-10', group: 'Д1', heads: 100, fed: 4600, dm: 50, ref: 160, milk: 35.0 }, st);
+  assert.strictEqual(r.valid, true);
+  assert.strictEqual(r.milk, 35);
+  assert.ok(r.dmi > 0);
+  assert.ok(Math.abs(r.fe - 35 / r.dmi) < 1e-6);
+  assert.ok(r.feStatus && r.feStatus.level === 'good');
+
+  const rNoMilk = T.intakeCalc({ date: '2026-12-10', group: 'Д1', heads: 100, fed: 4600, dm: 50, ref: 160 }, st);
+  assert.strictEqual(rNoMilk.valid, true);
+  assert.strictEqual(rNoMilk.milk, undefined);
+  assert.strictEqual(rNoMilk.fe, undefined);
+
+  const rBadZero = T.intakeCalc({ date: '2026-12-10', group: 'Д1', heads: 100, fed: 4600, dm: 50, ref: 160, milk: 0 }, st);
+  assert.strictEqual(rBadZero.valid, false);
+  const rBadHigh = T.intakeCalc({ date: '2026-12-10', group: 'Д1', heads: 100, fed: 4600, dm: 50, ref: 160, milk: 150 }, st);
+  assert.strictEqual(rBadHigh.valid, false);
+
+  assert.strictEqual(T.feStatus(1.1, 'lact').level, 'bad');
+  assert.strictEqual(T.feStatus(1.9, 'lact').level, 'warn');
+  assert.strictEqual(T.feStatus(1.3, 'fresh').level, 'warn');
+  assert.strictEqual(T.feStatus(1.5, 'fresh').level, 'good');
+  assert.strictEqual(T.feStatus(1.5, 'dry1'), null);
+});

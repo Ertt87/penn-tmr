@@ -6,287 +6,864 @@
   var todayIso = U.todayIso, shortDate = U.shortDate, nbsp = U.nbsp, cls = U.cls, tag = U.tag;
   var cvClass = U.cvClass, options = U.options, sessionItem = U.sessionItem;
 
-  var hist = { tab: 'session', group: '', kind: '', verdict: '' }, histLimit = 50;
+  var hist = { kind: '', verdict: '' };
+  var jFlt = {
+    tab: 'session',
+    session: { datePreset: 'all', dateFrom: '', dateTo: '', groups: null, kind: '', verdict: '' },
+    dm: { datePreset: 'all', dateFrom: '', dateTo: '', feeds: null, kepler: null, norm: null },
+    intake: { datePreset: 'all', dateFrom: '', dateTo: '', groups: null, dmi: null, mixer: null, verdict: null },
+    walk: { datePreset: 'all', dateFrom: '', dateTo: '', groups: null, eval: null },
+    manure: { datePreset: 'all', dateFrom: '', dateTo: '', groups: null, eval: null }
+  };
+  var histLimit = 50;
   var trendGroup = '';
-  var period = { from: '', to: '', preset: 'all' };
+  var period = { from: '', to: '', preset: 'all', groups: null };
   var sumMode = 'group';
 
-  function fmtRange(vals, d, unit) {
-    var nums = vals.filter(T.isNum);
-    if (!nums.length) return '';
-    var lo = Math.min.apply(null, nums), hi = Math.max.apply(null, nums);
-    if (Math.abs(hi - lo) < (d >= 2 ? 0.005 : 0.05)) return '';
-    return T.fmt(lo, d) + '–' + T.fmt(hi, d) + (unit ? ' ' + unit : '');
+  var fmtRange = C.fmtRange, dateSpan = C.dateSpan, normBandTxt = C.normBandTxt;
+
+  var popEl = null, popKey = '', popAnchor = null, popDocClick = null, popDocKey = null, popWinResize = null;
+
+  function closeColPop() {
+    if (popDocClick) { document.removeEventListener('click', popDocClick, true); popDocClick = null; }
+    if (popDocKey) { document.removeEventListener('keydown', popDocKey, true); popDocKey = null; }
+    if (popWinResize) { root.removeEventListener('resize', popWinResize); popWinResize = null; }
+    if (popAnchor) { popAnchor.setAttribute('aria-expanded', 'false'); popAnchor = null; }
+    popKey = '';
+    if (popEl) { popEl.hidden = true; popEl.innerHTML = ''; }
   }
 
-  function dateSpan(dates) {
-    var ds = dates.filter(Boolean).sort();
-    if (!ds.length) return '';
-    var d0 = ds[0], d1 = ds[ds.length - 1];
-    return d0 === d1 ? T.ruDate(d0) : ('с ' + T.ruDate(d0) + ' по ' + T.ruDate(d1));
-  }
-
-  function normBandTxt(lo, hi, d) {
-    if (T.isNum(lo) && T.isNum(hi)) return T.fmt(lo, d) + '–' + T.fmt(hi, d);
-    if (T.isNum(lo)) return '≥ ' + T.fmt(lo, d);
-    if (T.isNum(hi)) return '≤ ' + T.fmt(hi, d);
-    return '—';
-  }
+  C.onReset(closeColPop);
 
   function setHistoryTab(t) {
-    if (/^(session|dm|intake|walk|manure)$/.test(t)) hist.tab = t;
+    if (/^(session|dm|intake|walk|manure)$/.test(t)) jFlt.tab = t;
+  }
+
+  function shiftIsoDays(baseIso, deltaDays) {
+    var d = new Date((baseIso || todayIso()) + 'T12:00:00');
+    d.setDate(d.getDate() + deltaDays);
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+
+  function dateBoundsFor(f, today) {
+    var p = (f && f.datePreset) || 'all';
+    if (p === 'today') return [today, today];
+    if (p === 'yesterday') { var y = shiftIsoDays(today, -1); return [y, y]; }
+    if (p === '7') return [shiftIsoDays(today, -6), today];
+    if (p === '14') return [shiftIsoDays(today, -13), today];
+    if (p === '30') return [shiftIsoDays(today, -29), today];
+    if (p === 'custom') return [f.dateFrom || '', f.dateTo || ''];
+    return ['', ''];
+  }
+
+  function matchDateFilter(iso, f, today) {
+    if (!f || !f.datePreset || f.datePreset === 'all') return true;
+    var d = String(iso || '');
+    if (!d) return false;
+    var b = dateBoundsFor(f, today);
+    if (b[0] && d < b[0]) return false;
+    if (b[1] && d > b[1]) return false;
+    return true;
+  }
+
+  function dateFilterLabel(f) {
+    var p = (f && f.datePreset) || 'all';
+    if (p === 'all') return '';
+    var map = { today: 'Сегодня', yesterday: 'Вчера', '7': '7 дн.', '14': '14 дн.', '30': '30 дн.' };
+    if (map[p]) return map[p];
+    var a = f.dateFrom ? T.ruDate(f.dateFrom) : '…';
+    var b = f.dateTo ? T.ruDate(f.dateTo) : '…';
+    return (f.dateFrom && f.dateFrom === f.dateTo) ? a : (a + ' – ' + b);
+  }
+
+  function sameSet(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (b.indexOf(a[i]) < 0) return false;
+    }
+    return true;
+  }
+
+  function toggleInSet(curArr, allKeys, val, checked) {
+    var base = Array.isArray(curArr) ? curArr.slice() : allKeys.slice();
+    var idx = base.indexOf(val);
+    if (checked && idx < 0) base.push(val);
+    else if (!checked && idx >= 0) base.splice(idx, 1);
+    return base.length === allKeys.length && sameSet(base, allKeys) ? null : base;
+  }
+
+  function formatGroupPickLabel(sel, groups, st) {
+    if (!Array.isArray(sel)) return '';
+    if (sel.length === 0) return 'ничего';
+    for (var i = 0; i < T.GROUP_TYPES.length; i++) {
+      var gt = T.GROUP_TYPES[i];
+      var sub = groups.filter(function (g) { return T.groupTypeFor(g, st) === gt[0]; });
+      if (sub.length && sameSet(sel, sub)) return gt[1];
+    }
+    if (sel.length <= 2) return sel.join(', ');
+    return sel.length + ' из ' + groups.length;
+  }
+
+  function thFilterBtnHtml(tab, col, label, active, badgeTxt, alignLeft) {
+    var cnt = active && badgeTxt ? '<span class="th-flt-cnt">' + esc(badgeTxt) + '</span>' : '';
+    var isOpen = popEl && !popEl.hidden && popKey === (tab + ':' + col);
+    return '<button type="button" class="th-flt-btn' + (active ? ' is-filtered' : '') + (alignLeft ? ' is-l' : '') +
+      '" data-hflt="' + esc(tab + ':' + col) + '" aria-expanded="' + (isOpen ? 'true' : 'false') + '" aria-haspopup="dialog">' +
+      '<span>' + esc(label) + '</span>' + cnt + '<span class="th-flt-caret" aria-hidden="true">▾</span></button>';
+  }
+
+  function statusListLabel(sel, opts) {
+    if (!Array.isArray(sel)) return '';
+    if (sel.length === 0) return 'ничего';
+    var labels = opts.filter(function (o) { return sel.indexOf(o.key) >= 0; }).map(function (o) { return o.short || o.label; });
+    if (labels.length <= 2) return labels.join(', ');
+    return labels.length + ' из ' + opts.length;
+  }
+
+  function positionPopover(btn) {
+    if (!popEl || !btn || !btn.getBoundingClientRect) return;
+    var rect = btn.getBoundingClientRect();
+    var vw = root.innerWidth || document.documentElement.clientWidth || 1024;
+    var vh = root.innerHeight || document.documentElement.clientHeight || 768;
+    var popW = Math.min(316, vw - 16);
+    popEl.style.width = popW + 'px';
+
+    var navEl = document.getElementById('nav');
+    var navR = navEl && navEl.getBoundingClientRect ? navEl.getBoundingClientRect() : null;
+    var minLeft = (navR && navR.width > 0 && navR.width < vw * 0.5 && navR.height > 120 && navR.left <= 2) ? (navR.right + 8) : 8;
+    var left = rect.left;
+    if (left + popW > vw - 8) left = vw - popW - 8;
+    if (left < minLeft) left = Math.min(minLeft, Math.max(8, vw - popW - 8));
+
+    popEl.style.left = Math.round(left) + 'px';
+    popEl.style.top = '0px';
+    popEl.style.maxHeight = Math.min(440, vh - 20) + 'px';
+    var popH = popEl.offsetHeight || 280;
+    var top = rect.bottom + 6;
+    if (top + popH > vh - 10 && rect.top - 6 - popH >= 10) top = rect.top - 6 - popH;
+    if (top + popH > vh - 10) top = Math.max(10, vh - popH - 10);
+    popEl.style.top = Math.round(top) + 'px';
   }
 
   function viewHistory() {
-    var st = S.settings(), vEl = C.getView(), flt = C.filters;
-    var tab = hist.tab || 'session';
+    var st = S.settings(), vEl = C.getView();
+    var tab = jFlt.tab || 'session';
+    var today = todayIso();
+    var allSessions = S.sessions(), allDms = S.dms(), allIntakes = S.intakes(), allWalks = S.walks(), allManures = S.manures();
     var tabs = [
-      ['session', 'Просевы', '#/new', '＋ Новый просев'],
-      ['dm', 'СВ кормов', '#/dm', '＋ Замер СВ'],
-      ['intake', 'Потребление', '#/intake', '＋ Потребление'],
-      ['walk', 'Обход', '#/walk', '＋ Обход группы'],
-      ['manure', 'Навоз', '#/manure', '＋ Промывка']
+      ['session', 'Просевы', '#/new', '＋ Новый просев', allSessions.length],
+      ['dm', 'СВ кормов', '#/dm', '＋ Замер СВ', allDms.length],
+      ['intake', 'Потребление', '#/intake', '＋ Потребление', allIntakes.length],
+      ['walk', 'Обход', '#/walk', '＋ Обход группы', allWalks.length],
+      ['manure', 'Навоз', '#/manure', '＋ Промывка', allManures.length]
     ];
     var curTab = tabs.filter(function (t) { return t[0] === tab; })[0] || tabs[0];
-    var tabBar = '<div class="seg" id="h-tabs" style="margin-bottom:14px">' + tabs.map(function (t) {
+    var tabBar = '<div class="page-tabs" id="h-tabs">' + tabs.map(function (t) {
       var on = t[0] === tab;
-      return '<button type="button" data-htab="' + t[0] + '"' + (on ? ' class="is-on"' : '') + ' aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
+      return '<button type="button" data-htab="' + t[0] + '"' + (on ? ' class="is-on"' : '') + ' aria-pressed="' + (on ? 'true' : 'false') + '">' +
+        t[1] + '<span class="tab-cnt">' + t[4] + '</span></button>';
     }).join('') + '</div>';
 
-    var countText = '', bodyHtml = '';
-    if (tab === 'session') {
-      var all = S.sessions();
-      var groups = [];
-      all.forEach(function (r) { if (r.data.group && groups.indexOf(r.data.group) < 0) groups.push(r.data.group); });
-      var rows = all.filter(function (r) {
-        if (hist.group && r.data.group !== hist.group) return false;
-        if (hist.kind && r.data.kind !== hist.kind) return false;
-        if (hist.verdict) {
-          var c = T.sessionCalc(r.data, st);
-          if (hist.verdict === 'bad' ? !(cls(c.struct) === 'bad' || cls(c.unif) === 'bad' || cls(c.sort) === 'bad')
-            : !(c.n && cls(c.struct) === 'good' && cls(c.unif) !== 'bad' && cls(c.sort) !== 'bad')) return false;
+    var INT_DMI_OPTS = [
+      { key: 'good', label: 'Рост / без снижения (≥ 0 %)', short: '≥ 0 %', cls: 'good' },
+      { key: 'warn', label: 'Спад до −5 % к пред. дню', short: 'до −5 %', cls: 'warn' },
+      { key: 'bad', label: 'Спад > 5 % к пред. дню', short: '< −5 %', cls: 'bad' },
+      { key: 'flat', label: 'Нет пред. дня для сравнения', short: 'нет базы', cls: '' },
+      { key: 'none', label: 'Без остатков (не рассчитано)', short: 'без ост.', cls: '' }
+    ];
+    var INT_MIX_OPTS = [
+      { key: 'good', label: 'В норме (40–85 %)', short: 'норма', cls: 'good' },
+      { key: 'warn', label: 'Малый замес / на пределе', short: 'пред.', cls: 'warn' },
+      { key: 'bad', label: 'Недогруз (< 30 %) / перегруз (> 95 %)', short: 'пере/недо', cls: 'bad' },
+      { key: 'none', label: 'Данные миксера не указаны', short: 'нет', cls: '' }
+    ];
+    var INT_VERD_OPTS = [
+      { key: 'ok', label: 'В норме', short: 'В норме', cls: 'good' },
+      { key: 'low', label: 'Мало остатков', short: 'Мало', cls: 'warn' },
+      { key: 'high', label: 'Много остатков', short: 'Много', cls: 'warn' },
+      { key: 'none', label: 'Нет остатков / не оценено', short: 'Без ост.', cls: '' }
+    ];
+    var DM_KEP_OPTS = [
+      { key: 'adj', label: 'Нужна корректировка в Kepler', short: 'обновить', cls: 'bad' },
+      { key: 'applied', label: 'Обновлено в Kepler', short: 'обновлено', cls: 'good' },
+      { key: 'ok', label: 'В допуске (без правки)', short: 'в допуске', cls: 'good' },
+      { key: 'norat', label: 'СВ рациона не задано', short: 'нет рац.', cls: '' },
+      { key: 'invalid', label: 'Не заполнено / ошибка', short: 'ошибка', cls: '' }
+    ];
+    var DM_NORM_OPTS = [
+      { key: 'ok', label: 'В норме (Penn State)', short: 'в норме', cls: 'good' },
+      { key: 'low', label: 'Ниже нормы (влажный)', short: 'влажный', cls: 'warn' },
+      { key: 'high', label: 'Выше нормы (сухой)', short: 'сухой', cls: 'warn' },
+      { key: 'none', label: 'Без нормы', short: 'без нормы', cls: '' }
+    ];
+    var WALK_EVAL_OPTS = [
+      { key: 'ok', label: 'Всё в норме', short: 'норма', cls: 'good' },
+      { key: 'rum_bad', label: 'Жвачка ниже нормы', short: 'жвачка', cls: 'bad' },
+      { key: 'score_bad', label: 'Навоз вне нормы', short: 'навоз', cls: 'bad' },
+      { key: 'varied', label: 'Разброс баллов (1–2 и 4–5 б.)', short: 'разброс', cls: 'warn' },
+      { key: 'invalid', label: 'Недостаточно данных', short: 'нет', cls: '' }
+    ];
+    var MANURE_EVAL_OPTS = [
+      { key: 'ok', label: 'В норме (сита и крахмал)', short: 'норма', cls: 'good' },
+      { key: 'sieve_bad', label: 'Отклонение по ситам', short: 'сита', cls: 'bad' },
+      { key: 'starch_bad', label: 'Повышенный крахмал', short: 'крахмал', cls: 'bad' },
+      { key: 'invalid', label: 'Недостаточно данных', short: 'нет', cls: '' }
+    ];
+
+    var dmiKeyOf = function (c) {
+      if (!T.isNum(c.dmi)) return 'none';
+      var tr = T.dmiDayTrendStatus(c.dayDeltaPct);
+      return tr ? tr.level : 'flat';
+    };
+    var mixerKeyOf = function (c) { return c.mixerFill ? c.mixerFill.level : 'none'; };
+    var verdictKeyOf = function (c) {
+      if (c.verdict === 'В норме') return 'ok';
+      if (c.verdict === 'Мало остатков') return 'low';
+      if (c.verdict === 'Много остатков') return 'high';
+      return 'none';
+    };
+    var dmKepKeyOf = function (r, c) {
+      if (!c.valid) return 'invalid';
+      if (c.needsAdj) return (r.data && r.data.applied) ? 'applied' : 'adj';
+      return T.isNum(c.rationDm) ? 'ok' : 'norat';
+    };
+    var dmNormKeyOf = function (c) {
+      if (!c.valid || c.normStatus === '—') return 'none';
+      if (c.normFl === 0) return 'ok';
+      return c.normFl < 0 ? 'low' : 'high';
+    };
+    var walkEvalMatch = function (c, sel) {
+      if (!Array.isArray(sel)) return true;
+      if (!c.valid) return sel.indexOf('invalid') >= 0;
+      var rumBad = c.hasRum && c.rumVerdict !== 'В норме';
+      var scoreBad = c.hasScore && c.scoreVerdict !== 'В норме';
+      if (!rumBad && !scoreBad && !c.varied) return sel.indexOf('ok') >= 0;
+      return Boolean((rumBad && sel.indexOf('rum_bad') >= 0) ||
+        (scoreBad && sel.indexOf('score_bad') >= 0) ||
+        (c.varied && sel.indexOf('varied') >= 0));
+    };
+    var manureEvalMatch = function (c, sel) {
+      if (!Array.isArray(sel)) return true;
+      if (!c.valid) return sel.indexOf('invalid') >= 0;
+      var sieveBad = Boolean(c.fl && (c.fl[0] !== 0 || c.fl[1] !== 0 || c.fl[2] !== 0));
+      var starchBad = Boolean(c.starchHigh);
+      if (!sieveBad && !starchBad) return sel.indexOf('ok') >= 0;
+      return Boolean((sieveBad && sel.indexOf('sieve_bad') >= 0) || (starchBad && sel.indexOf('starch_bad') >= 0));
+    };
+
+    var uniqGroupsFor = function (recsList) {
+      var arr = st.groups.slice();
+      recsList.forEach(function (r) { if (r.data && r.data.group && arr.indexOf(r.data.group) < 0) arr.push(r.data.group); });
+      return arr;
+    };
+
+    var sGroups = uniqGroupsFor(allSessions);
+    var wGroups = uniqGroupsFor(allWalks);
+    var mGroups = uniqGroupsFor(allManures);
+    var iGroups = uniqGroupsFor(allIntakes);
+    var iAll = tab === 'intake' ? T.intakeAll(allIntakes.map(function (r) { return r.data; }), st).map(function (c, idx) {
+      return { id: allIntakes[idx].id, calc: c };
+    }) : [];
+    var dmFeeds = st.feeds.map(function (f) { return f.name; });
+    var dmFeedCrops = {};
+    st.feeds.forEach(function (f) { if (f && f.name) dmFeedCrops[f.name] = f.crop || 'Другой корм'; });
+    allDms.forEach(function (r) {
+      var nm = r.data && r.data.feed;
+      if (nm && dmFeeds.indexOf(nm) < 0) dmFeeds.push(nm);
+      if (nm && !dmFeedCrops[nm]) dmFeedCrops[nm] = (r.data && r.data.crop) || 'Другой корм';
+    });
+
+    var pruneArr = function (arr, validList) {
+      if (!Array.isArray(arr)) return null;
+      var kept = arr.filter(function (v) { return validList.indexOf(v) >= 0; });
+      return (kept.length === validList.length && sameSet(kept, validList)) ? null : kept;
+    };
+    jFlt.session.groups = pruneArr(jFlt.session.groups, sGroups);
+    jFlt.dm.feeds = pruneArr(jFlt.dm.feeds, dmFeeds);
+    jFlt.intake.groups = pruneArr(jFlt.intake.groups, iGroups);
+    jFlt.walk.groups = pruneArr(jFlt.walk.groups, wGroups);
+    jFlt.manure.groups = pruneArr(jFlt.manure.groups, mGroups);
+
+    var computeTabData = function () {
+      var cf = jFlt[tab];
+      var chips = [], hasF = false, countTxt = '', total = 0, filt = [];
+      var dateLbl = dateFilterLabel(cf);
+      if (dateLbl) {
+        hasF = true;
+        chips.push({ tab: tab, key: 'date', label: 'Дата: ' + dateLbl });
+      }
+      if (tab === 'session') {
+        total = allSessions.length;
+        if (Array.isArray(cf.groups)) {
+          hasF = true;
+          chips.push({ tab: 'session', key: 'group', label: 'Группы: ' + formatGroupPickLabel(cf.groups, sGroups, st) });
         }
+        if (cf.kind) { hasF = true; chips.push({ tab: 'session', key: 'kind', label: 'Вид: ' + cf.kind }); }
+        if (cf.verdict) {
+          hasF = true;
+          chips.push({ tab: 'session', key: 'verdict', label: cf.verdict === 'bad' ? 'Только с замечаниями' : 'Только без замечаний' });
+        }
+        filt = allSessions.filter(function (r) {
+          if (!matchDateFilter(r.data.date, cf, today)) return false;
+          if (Array.isArray(cf.groups) && cf.groups.indexOf(r.data.group || '') < 0) return false;
+          if (cf.kind && r.data.kind !== cf.kind) return false;
+          if (cf.verdict) {
+            var c = T.sessionCalc(r.data, st);
+            if (cf.verdict === 'bad' ? !(cls(c.struct) === 'bad' || cls(c.unif) === 'bad' || cls(c.sort) === 'bad')
+              : !(c.n && cls(c.struct) === 'good' && cls(c.unif) !== 'bad' && cls(c.sort) !== 'bad')) return false;
+          }
+          return true;
+        });
+        var sShown = filt.slice(0, histLimit);
+        countTxt = 'Показано ' + sShown.length + ' из ' + filt.length + ' (всего ' + total + ' просевов)';
+        return { total: total, filt: filt, shown: sShown, countTxt: countTxt, chips: chips, hasF: hasF, groups: sGroups };
+      }
+      if (tab === 'dm') {
+        total = allDms.length;
+        if (Array.isArray(cf.feeds)) {
+          hasF = true;
+          var fTxt = cf.feeds.length === 0 ? 'ничего' : (cf.feeds.length <= 2 ? cf.feeds.map(function (n) { return C.feedLabel(n, st); }).join(', ') : (cf.feeds.length + ' из ' + dmFeeds.length));
+          chips.push({ tab: 'dm', key: 'feed', label: 'Корм: ' + fTxt });
+        }
+        if (Array.isArray(cf.kepler)) { hasF = true; chips.push({ tab: 'dm', key: 'kepler', label: 'В Kepler: ' + statusListLabel(cf.kepler, DM_KEP_OPTS) }); }
+        if (Array.isArray(cf.norm)) { hasF = true; chips.push({ tab: 'dm', key: 'norm', label: 'Норма: ' + statusListLabel(cf.norm, DM_NORM_OPTS) }); }
+        filt = allDms.filter(function (r) {
+          if (!matchDateFilter(r.data.date, cf, today)) return false;
+          if (Array.isArray(cf.feeds) && cf.feeds.indexOf(r.data.feed || '') < 0) return false;
+          if (Array.isArray(cf.kepler) || Array.isArray(cf.norm)) {
+            var c = T.dmCalc(r.data, st, S.findFeed(r.data.feed));
+            if (Array.isArray(cf.kepler) && cf.kepler.indexOf(dmKepKeyOf(r, c)) < 0) return false;
+            if (Array.isArray(cf.norm) && cf.norm.indexOf(dmNormKeyOf(c)) < 0) return false;
+          }
+          return true;
+        });
+        var dShown = filt.slice(0, histLimit);
+        countTxt = 'Замеров СВ: ' + dShown.length + ' из ' + filt.length + (filt.length !== total ? ' (всего ' + total + ')' : '');
+        return { total: total, filt: filt, shown: dShown, countTxt: countTxt, chips: chips, hasF: hasF, feeds: dmFeeds, feedCrops: dmFeedCrops };
+      }
+      if (tab === 'intake') {
+        total = iAll.length;
+        if (Array.isArray(cf.groups)) { hasF = true; chips.push({ tab: 'intake', key: 'group', label: 'Группа: ' + formatGroupPickLabel(cf.groups, iGroups, st) }); }
+        if (Array.isArray(cf.dmi)) { hasF = true; chips.push({ tab: 'intake', key: 'dmi', label: 'СВ/гол: ' + statusListLabel(cf.dmi, INT_DMI_OPTS) }); }
+        if (Array.isArray(cf.mixer)) { hasF = true; chips.push({ tab: 'intake', key: 'mixer', label: 'Миксер: ' + statusListLabel(cf.mixer, INT_MIX_OPTS) }); }
+        if (Array.isArray(cf.verdict)) { hasF = true; chips.push({ tab: 'intake', key: 'verdict', label: 'Остатки: ' + statusListLabel(cf.verdict, INT_VERD_OPTS) }); }
+        filt = iAll.filter(function (x) {
+          var c = x.calc, row = c.row || {};
+          if (!matchDateFilter(row.date, cf, today)) return false;
+          if (Array.isArray(cf.groups) && cf.groups.indexOf(row.group || '') < 0) return false;
+          if (Array.isArray(cf.dmi) && cf.dmi.indexOf(dmiKeyOf(c)) < 0) return false;
+          if (Array.isArray(cf.mixer) && cf.mixer.indexOf(mixerKeyOf(c)) < 0) return false;
+          if (Array.isArray(cf.verdict) && cf.verdict.indexOf(verdictKeyOf(c)) < 0) return false;
+          return true;
+        });
+        var iShown = filt.slice(0, histLimit);
+        countTxt = 'Записей потребления: ' + iShown.length + ' из ' + filt.length + (filt.length !== total ? ' (всего ' + total + ')' : '');
+        return { total: total, filt: filt, shown: iShown, countTxt: countTxt, chips: chips, hasF: hasF, groups: iGroups };
+      }
+      if (tab === 'walk') {
+        total = allWalks.length;
+        if (Array.isArray(cf.groups)) { hasF = true; chips.push({ tab: 'walk', key: 'group', label: 'Группа: ' + formatGroupPickLabel(cf.groups, wGroups, st) }); }
+        if (Array.isArray(cf.eval)) { hasF = true; chips.push({ tab: 'walk', key: 'eval', label: 'Оценка: ' + statusListLabel(cf.eval, WALK_EVAL_OPTS) }); }
+        filt = allWalks.filter(function (r) {
+          if (!matchDateFilter(r.data.date, cf, today)) return false;
+          if (Array.isArray(cf.groups) && cf.groups.indexOf(r.data.group || '') < 0) return false;
+          if (Array.isArray(cf.eval) && !walkEvalMatch(T.walkCalc(r.data, st), cf.eval)) return false;
+          return true;
+        });
+        var wShown = filt.slice(0, histLimit);
+        countTxt = 'Обходов групп: ' + wShown.length + ' из ' + filt.length + (filt.length !== total ? ' (всего ' + total + ')' : '');
+        return { total: total, filt: filt, shown: wShown, countTxt: countTxt, chips: chips, hasF: hasF, groups: wGroups };
+      }
+      total = allManures.length;
+      if (Array.isArray(cf.groups)) { hasF = true; chips.push({ tab: 'manure', key: 'group', label: 'Группа: ' + formatGroupPickLabel(cf.groups, mGroups, st) }); }
+      if (Array.isArray(cf.eval)) { hasF = true; chips.push({ tab: 'manure', key: 'eval', label: 'Оценка: ' + statusListLabel(cf.eval, MANURE_EVAL_OPTS) }); }
+      filt = allManures.filter(function (r) {
+        if (!matchDateFilter(r.data.date, cf, today)) return false;
+        if (Array.isArray(cf.groups) && cf.groups.indexOf(r.data.group || '') < 0) return false;
+        if (Array.isArray(cf.eval) && !manureEvalMatch(T.manureCalc(r.data, st), cf.eval)) return false;
         return true;
       });
-      var shown = rows.slice(0, histLimit);
-      countText = 'Показано ' + shown.length + ' из ' + rows.length + ' (всего ' + all.length + ' просевов)';
-      bodyHtml = '<div class="card"><div class="fields fields-3"><label class="field"><span>Группа</span><select id="h-group">' + options(groups, hist.group, 'все группы') + '</select></label>' +
-        '<label class="field"><span>Что сеяли</span><select id="h-kind">' + options(T.KINDS, hist.kind, 'всё') + '</select></label>' +
-        '<label class="field"><span>Показать</span><select id="h-verdict"><option value="">все</option><option value="bad"' + (hist.verdict === 'bad' ? ' selected' : '') + '>только с замечаниями</option><option value="good"' + (hist.verdict === 'good' ? ' selected' : '') + '>только без замечаний</option></select></label></div></div>' +
-        (shown.length ? shown.map(function (r) { return sessionItem(r, st); }).join('') +
-          (rows.length > shown.length ? '<button class="btn btn-block" type="button" id="h-more">Показать ещё (+50, осталось ' + (rows.length - shown.length) + ')</button>' : '')
-          : '<div class="empty card"><b>' + (all.length ? 'Ничего не найдено' : 'Замесов пока нет') + '</b>' + (all.length ? 'Измените отбор.' : 'Первый просев появится здесь.') + '</div>');
-    } else if (tab === 'dm') {
-      var dmRecs = S.dms(), feedsSeen = st.feeds.map(function (f) { return f.name; });
-      dmRecs.forEach(function (r) { if (r.data.feed && feedsSeen.indexOf(r.data.feed) < 0) feedsSeen.push(r.data.feed); });
-      if (flt.dm && feedsSeen.indexOf(flt.dm) < 0) flt.dm = '';
-      var dmFilt = flt.dm ? dmRecs.filter(function (r) { return r.data.feed === flt.dm; }) : dmRecs;
-      var dmShown = dmFilt.slice(0, histLimit);
-      countText = 'Замеров СВ: ' + dmShown.length + ' из ' + dmFilt.length;
-      var dmAdjThr = (st.dm && T.isNum(st.dm.adjThr)) ? st.dm.adjThr : 2;
-      bodyHtml = '<div class="card"><div class="card-head"><h2>Замеры СВ</h2><select id="h-dmfeed" aria-label="Фильтр по корму">' + options(feedsSeen, flt.dm, 'все корма') + '</select></div>' +
-        (dmShown.length ? '<div class="tbl-wrap"><table><thead><tr>' +
-          '<th title="Дата замера сухого вещества">Дата</th>' +
-          '<th class="l" title="Корм / траншея или группа TMR и вид хранения">Корм / группа</th>' +
-          '<th title="Фактическое сухое вещество и влажность (100 − СВ)">СВ, %</th>' +
-          '<th title="Целевое СВ в рационе Kepler и поправка навески">В рационе</th>' +
-          '<th title="Отклонение фактического СВ от рациона (порог корректировки ±' + T.fmt(dmAdjThr, 1) + ' п.п.)">Откл., п.п.</th>' +
-          '<th class="l" title="Статус корректировки влажности в рационе Kepler">В Kepler</th>' +
-          '<th class="l" title="Оценка СВ по нормам Penn State Extension / NASEM">Норма Penn State</th>' +
-          '<th></th></tr></thead><tbody>' +
-          dmShown.map(function (r) {
-            var d = r.data, cfg = S.findFeed(d.feed), c = T.dmCalc(d, st, cfg);
-            var methodTxt = c.method === 'direct' ? 'готовый %' : ('сушка' + (c.reps.length > 1 ? ' (' + c.reps.length + ' повт.)' : ''));
-            var dateTitle = 'Замер СВ от ' + T.ruDate(d.date) + ' · ' + methodTxt +
-              (c.tags.length ? ' · ' + c.tags.join(', ') : '') +
-              (d.comment ? ' · Комментарий: ' + d.comment : '');
-            var stName = (c.crop === 'Готовый TMR' || c.crop === 'Дроблёная солома') ? '' : (T.DM_STORAGE_LABEL[c.storage] || c.storage || '');
-            var normB = (c.norm && (T.isNum(c.norm.lo) || T.isNum(c.norm.hi))) ? (normBandTxt(c.norm.lo, c.norm.hi, 0) + ' %') : '';
-            var feedTitle = C.feedLabel(d.feed, st) + ' · ' + c.crop + (stName ? ' · ' + stName : '') +
-              (normB ? ' · норма СВ ' + normB : '');
-            var dmTitle = c.valid
-              ? ('СВ ' + T.fmt(c.dm, 1) + ' % · влажность ' + T.fmt(c.moisture, 1) + ' % · ' + methodTxt +
-                 (T.isNum(c.spread) ? ' (разброс ' + T.fmt(c.spread, 1) + ' п.п.)' : ''))
-              : (c.check || 'Недостаточно данных');
-            var ratTitle = T.isNum(c.rationDm)
-              ? ('СВ в рационе Kepler: ' + T.fmt(c.rationDm, 1) + ' %' +
-                 (T.isNum(c.baseBatchKg) && T.isNum(c.newBatchKg) ? ' · навеска: ' + T.fmt(c.baseBatchKg, 0) + ' → ' + T.fmt(c.newBatchKg, 0) + ' кг' : ''))
-              : 'СВ в рационе Kepler не задано';
-            var deltaTitle = T.isNum(c.delta)
-              ? ('Отклонение от рациона: ' + T.signed(c.delta, 1) + ' п.п. (порог ±' + T.fmt(dmAdjThr, 1) + ' п.п.)' +
-                 (T.isNum(c.pctChange) ? ' · поправка навески ' + T.signed(c.pctChange, 1) + ' %' : ''))
-              : 'Отклонение не рассчитано — не задано СВ рациона';
-            var opTitle = c.valid
-              ? ((c.needsAdj ? (d.applied ? 'Обновлено в Kepler' : 'Пора обновить СВ в Kepler') : c.opStatus) +
-                 (T.isNum(c.diffBatchKg) ? ' · навеска ' + T.signed(c.diffBatchKg, 0) + ' кг' : '') +
-                 (T.isNum(c.delta) ? ' (' + T.signed(c.delta, 1) + ' п.п. при пороге ±' + T.fmt(dmAdjThr, 1) + ' п.п.)' : ''))
-              : (c.check || 'Недостаточно данных');
-            var normTitle = c.valid && c.normStatus !== '—'
-              ? (c.normStatus + (normB ? ' (норма ' + normB + ')' : '') + (c.norm && c.norm.source ? ' · ' + c.norm.source : '') +
-                 (c.riskHint ? ' — ' + c.riskHint : ''))
-              : 'Норма СВ для этого корма не задана';
-            return '<tr><td title="' + esc(dateTitle) + '">' + esc(T.ruDate(d.date)) + '</td>' +
-              '<td class="l" title="' + esc(feedTitle) + '"><b>' + esc(C.feedLabel(d.feed, st)) + '</b><br><span class="muted small">' + esc(c.crop) + '</span></td>' +
-              '<td title="' + esc(dmTitle) + '"><b>' + (c.valid ? T.fix(c.dm, 1) : '—') + '</b></td>' +
-              '<td title="' + esc(ratTitle) + '">' + (T.isNum(c.rationDm) ? T.fix(c.rationDm, 1) : '') + '</td>' +
-              '<td class="' + (c.needsAdj ? 'bad' : '') + '" title="' + esc(deltaTitle) + '">' + T.signed(c.delta, 1) + '</td>' +
-              '<td class="l" title="' + esc(opTitle) + '">' + (c.valid ? C.dmOpTag(c, d, opTitle) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td>' +
-              '<td class="l" title="' + esc(normTitle) + '">' + (c.valid && c.normStatus !== '—' ? tag(c.normStatus, normTitle) : '') + '</td>' +
-              '<td><button class="btn btn-sm" type="button" data-jedit="dm:' + esc(r.id) + '">Изменить</button></td></tr>';
-          }).join('') + '</tbody></table></div>' +
-          (dmFilt.length > dmShown.length ? '<button class="btn btn-block" type="button" id="h-more" style="margin-top:10px">Показать ещё (+50, осталось ' + (dmFilt.length - dmShown.length) + ')</button>' : '')
-          : '<div class="empty"><b>Замеров СВ пока нет</b>Внесите первый замер — он появится в журнале.</div>') + '</div>';
-    } else if (tab === 'intake') {
-      var iRecs = S.intakes();
-      var iAll = T.intakeAll(iRecs.map(function (r) { return r.data; }), st).map(function (c, idx) { return { id: iRecs[idx].id, calc: c }; });
-      var iGroups = st.groups.slice();
-      iRecs.forEach(function (r) { if (r.data.group && iGroups.indexOf(r.data.group) < 0) iGroups.push(r.data.group); });
-      if (flt.intake && iGroups.indexOf(flt.intake) < 0) flt.intake = '';
-      var iFilt = flt.intake ? iAll.filter(function (x) { return x.calc.row.group === flt.intake; }) : iAll;
-      var iShown = iFilt.slice(0, histLimit);
-      countText = 'Записей потребления: ' + iShown.length + ' из ' + iFilt.length;
-      bodyHtml = '<div class="card"><div class="card-head"><h2>Потребление за сутки</h2><select id="h-igroup" aria-label="Фильтр по группе">' + options(iGroups, flt.intake, 'все группы') + '</select></div>' +
-        (iShown.length ? '<div class="tbl-wrap"><table><thead>' + C.intakeTableHeadHtml() + '</thead><tbody>' +
-          iShown.map(function (it) { return C.intakeTableRowHtml(it, st, 'data-jedit', 'intake:' + it.id); }).join('') +
-          '</tbody></table></div>' +
-          (iFilt.length > iShown.length ? '<button class="btn btn-block" type="button" id="h-more" style="margin-top:10px">Показать ещё (+50, осталось ' + (iFilt.length - iShown.length) + ')</button>' : '')
-          : '<div class="empty"><b>Записей пока нет</b>Внесите раздачу и остатки за сутки.</div>') + '</div>';
-    } else if (tab === 'walk') {
-      var wRecs = S.walks();
-      var wGroups = st.groups.slice();
-      wRecs.forEach(function (r) { if (r.data.group && wGroups.indexOf(r.data.group) < 0) wGroups.push(r.data.group); });
-      if (flt.walk && wGroups.indexOf(flt.walk) < 0) flt.walk = '';
-      var wFilt = flt.walk ? wRecs.filter(function (r) { return r.data.group === flt.walk; }) : wRecs;
-      var wShown = wFilt.slice(0, histLimit);
-      countText = 'Обходов групп: ' + wShown.length + ' из ' + wFilt.length;
-      var wSpreadThr = (st.w && T.isNum(st.w.spreadThr)) ? st.w.spreadThr : 15;
-      bodyHtml = '<div class="card"><div class="card-head"><h2>Обходы групп</h2><select id="h-wgroup" aria-label="Фильтр по группе">' + options(wGroups, flt.walk, 'все группы') + '</select></div>' +
-        (wShown.length ? '<div class="tbl-wrap"><table><thead><tr>' +
-          '<th title="Дата обхода группы">Дата</th>' +
-          '<th class="l" title="Группа стада и нормы обхода (жвачка и балл навоза)">Группа</th>' +
-          '<th title="Доля жующих среди лежащих коров (индекс жвачки Penn State)">Жвачка, %</th>' +
-          '<th title="Число жеваний на 1 жвачный ком">Жеваний/ком</th>' +
-          '<th title="Средний балл консистенции навоза по шкале 1–5">Навоз (ср.)</th>' +
-          '<th title="Доля жидких куч с баллом 1–2">1–2 б., %</th>' +
-          '<th title="Доля плотных куч с баллом 4–5 (порог разброса ≥ ' + T.fmt(wSpreadThr, 0) + ' % при одновременных 1–2 б.)">4–5 б., %</th>' +
-          '<th class="l" title="Итоговая оценка жвачки и навоза по нормам группы">Оценка</th>' +
-          '<th></th></tr></thead><tbody>' +
-          wShown.map(function (r) {
-            var d = r.data, c = T.walkCalc(d, st);
-            var stLbl = T.GROUP_TYPE_LABEL[c.stage] || 'Дойные';
-            var dateTitle = 'Обход от ' + T.ruDate(d.date) + ' · ' + stLbl +
-              (T.isNum(d.afterFeedHours) ? ' · через ' + T.fmt(d.afterFeedHours, 1) + ' ч после раздачи' : '') +
-              (d.comment ? ' · Комментарий: ' + d.comment : '');
-            var grpTitle = (d.group || '—') + ' · ' + C.groupTypeBadge(d.group, st, 'walk');
-            var rumTitle = c.hasRum
-              ? ('Жвачка: жуют ' + c.chewing + ' из ' + c.rumTotal + ' лежащих (' + T.fmt(c.rumPct, 1) + ' %) · цель ≥ ' + T.fmt(c.rumTarget, 0) + ' %, тревога < ' + T.fmt(c.rumMin, 0) + ' %' +
-                 (c.rumLowSample ? ' · мало коров (< ' + st.w.rumCowsMin + ')' : ''))
-              : 'Жвачка при обходе не подсчитывалась';
-            var bolusTitle = T.isNum(d.chewsPerBolus)
-              ? ('Жеваний на 1 ком: ' + T.fmt(d.chewsPerBolus, 0) + ' · норма ' + c.bolusRange[0] + '–' + c.bolusRange[1] + ' (тревога < ' + c.bolusWarn + ')')
-              : 'Число жеваний на 1 ком не измерялось';
-            var distTxt = c.hasScore ? [1, 2, 3, 4, 5].map(function (b, idxB) { return b + 'б: ' + c.scores[idxB]; }).join(', ') : '';
-            var scTitle = c.hasScore
-              ? ('Навоз: ср. балл ' + T.fix(c.scoreAvg, 2) + ' по ' + c.scoreTotal + ' лепёшкам (' + distTxt + ') · норма ' + T.fmt(c.scoreNorm[0], 1) + '–' + T.fmt(c.scoreNorm[1], 1) +
-                 (c.scoreLowSample ? ' · мало куч (< ' + st.w.scoreCowsMin + ')' : ''))
-              : 'Навоз (1–5) при обходе не оценивался';
-            var looseCnt = c.hasScore ? (c.scores[0] + c.scores[1]) : 0;
-            var firmCnt = c.hasScore ? (c.scores[3] + c.scores[4]) : 0;
-            var looseTitle = c.hasScore
-              ? ('Жидкий навоз (1–2 б.): ' + T.fmt(c.loosePct, 1) + ' % (' + looseCnt + ' из ' + c.scoreTotal + ')' +
-                 (T.isNum(c.looseMax) ? ' · макс. ≤ ' + T.fmt(c.looseMax, 0) + ' %' : ''))
-              : 'Балл навоза не оценивался';
-            var firmTitle = c.hasScore
-              ? ('Плотный навоз (4–5 б.): ' + T.fmt(c.firmPct, 1) + ' % (' + firmCnt + ' из ' + c.scoreTotal + ') · порог разброса ' + T.fmt(wSpreadThr, 0) + ' %')
-              : 'Балл навоза не оценивался';
-            var evalParts = [];
-            if (c.hasRum) evalParts.push('жвачка: ' + c.rumVerdict + ' (' + T.fmt(c.rumPct, 1) + ' %, цель ≥ ' + T.fmt(c.rumTarget, 0) + ' %)');
-            if (c.hasScore) evalParts.push('навоз: ' + c.scoreVerdict + ' (' + T.fix(c.scoreAvg, 2) + ', норма ' + T.fmt(c.scoreNorm[0], 1) + '–' + T.fmt(c.scoreNorm[1], 1) + ')');
-            if (c.varied) evalParts.push('одновременно много 1–2 и 4–5 б. — возможна сортировка');
-            var evalTitle = c.valid ? evalParts.join(' · ') : (c.check || 'Недостаточно данных');
-            var rumCell = c.hasRum ? ('<b class="' + (c.rumFl ? (c.rumFl === -2 ? 'bad' : 'warn') : 'good') + '">' + T.fix(c.rumPct, 1) + '</b> <span class="muted small">(' + c.chewing + '/' + c.rumTotal + ')</span>') : '—';
-            var scCell = c.hasScore ? ('<b class="' + (c.scoreVerdict === 'В норме' ? 'good' : (c.scoreVerdict === 'Жидкий навоз' || c.scoreVerdict === 'Плотный навоз' ? 'bad' : 'warn')) + '">' + T.fix(c.scoreAvg, 2) + '</b> <span class="muted small">(' + c.scoreTotal + ')</span>') : '—';
-            var wTags = c.valid ? ((c.hasRum ? tag(c.rumVerdict, rumTitle) : '') + (c.hasScore ? tag(c.scoreVerdict, scTitle + (c.varied ? ' · разброс баллов' : '')) : '')) : '<span class="muted small">' + esc(c.check) + '</span>';
-            return '<tr><td title="' + esc(dateTitle) + '">' + esc(T.ruDate(d.date)) + '</td><td class="l" title="' + esc(grpTitle) + '">' + esc(d.group) + '</td><td title="' + esc(rumTitle) + '">' + rumCell + '</td>' +
-              '<td title="' + esc(bolusTitle) + '">' + (T.isNum(d.chewsPerBolus) ? T.fmt(d.chewsPerBolus, 0) : '') + '</td><td title="' + esc(scTitle) + '">' + scCell + '</td>' +
-              '<td title="' + esc(looseTitle) + '">' + (c.hasScore ? T.fix(c.loosePct, 0) : '') + '</td><td title="' + esc(firmTitle) + '">' + (c.hasScore ? T.fix(c.firmPct, 0) : '') + '</td>' +
-              '<td class="l" title="' + esc(evalTitle) + '"><div class="item-tags" style="margin-top:0">' + wTags + '</div></td><td><button class="btn btn-sm" type="button" data-jedit="walk:' + esc(r.id) + '">Изменить</button></td></tr>';
-          }).join('') + '</tbody></table></div>' +
-          (wFilt.length > wShown.length ? '<button class="btn btn-block" type="button" id="h-more" style="margin-top:10px">Показать ещё (+50, осталось ' + (wFilt.length - wShown.length) + ')</button>' : '')
-          : '<div class="empty"><b>Обходов пока нет</b>Внесите подсчёт жвачки и балл навоза (1–5) по группе.</div>') + '</div>';
-    } else if (tab === 'manure') {
-      var mRecs = S.manures();
-      var mGroups = st.groups.slice();
-      mRecs.forEach(function (r) { if (r.data.group && mGroups.indexOf(r.data.group) < 0) mGroups.push(r.data.group); });
-      if (flt.manure && mGroups.indexOf(flt.manure) < 0) flt.manure = '';
-      var mFilt = flt.manure ? mRecs.filter(function (r) { return r.data.group === flt.manure; }) : mRecs;
-      var mShown = mFilt.slice(0, histLimit);
-      countText = 'Промывок навоза: ' + mShown.length + ' из ' + mFilt.length;
-      bodyHtml = '<div class="card"><div class="card-head"><h2>Промывки навоза</h2><select id="h-mgroup" aria-label="Фильтр по группе">' + options(mGroups, flt.manure, 'все группы') + '</select></div>' +
-        (mShown.length ? '<div class="tbl-wrap"><table><thead><tr>' +
-          '<th title="Дата промывки навоза">Дата</th>' +
-          '<th class="l" title="Группа стада и нормы сит (Nasco)">Группа</th>' +
-          '<th title="Доля крупного непереваренного остатка на верхнем сите (' + esc(st.m.sieves[0] || '') + ')">Верх, %</th>' +
-          '<th title="Доля остатка на среднем сите (' + esc(st.m.sieves[1] || '') + ')">Сред, %</th>' +
-          '<th title="Доля мелкой хорошо переваренной фракции на нижнем сите (' + esc(st.m.sieves[2] || '') + ')">Низ, %</th>' +
-          '<th title="Крахмал в навозе (ориентир ≤ ' + T.fmt(st.m.starchMax, 1) + ' %)">Крахмал, %</th>' +
-          '<th class="l" title="Оценка переваривания по профильным нормам группы">Оценка</th>' +
-          '<th class="l" title="Наблюдения на ситах при промывке">На ситах</th>' +
-          '<th></th></tr></thead><tbody>' +
-          mShown.map(function (r) {
-            var d = r.data, c = T.manureCalc(d, st);
-            var stLbl = T.GROUP_TYPE_LABEL[c.stage] || 'Дойные';
-            var dateTitle = 'Промывка от ' + T.ruDate(d.date) + ' · ' + stLbl +
-              (T.isNum(d.cows) ? ' · коров в пробе: ' + T.fmt(d.cows, 0) : '') +
-              (d.comment ? ' · Комментарий: ' + d.comment : '');
-            var grpTitle = (d.group || '—') + ' · ' + C.groupTypeBadge(d.group, st, 'manure');
-            var sieveTds = c.valid ? c.p.map(function (p, i) {
-              var sName = st.m.sieves[i] || ['Верхнее', 'Среднее', 'Нижнее'][i];
-              var sNorm = i < 2 ? ('≤ ' + T.fmt(c.norms[i], 0) + ' %') : ('≥ ' + T.fmt(c.norms[i], 0) + ' %');
-              var sSt = c.fl[i] === 0 ? 'в норме' : (c.fl[i] > 0 ? 'выше нормы' : 'ниже нормы');
-              var sTitle = sName + ': ' + T.fix(p, 1) + ' % (' + T.fmt(d.w[i], 0) + ' из ' + T.fmt(c.total, 0) + ' г) · норма ' + sNorm + ' — ' + sSt;
-              return '<td class="' + (c.fl[i] ? 'bad' : '') + '" title="' + esc(sTitle) + '">' + T.fix(p, 1) + '</td>';
-            }).join('') : '<td title="Некорректные данные пробы"></td><td title="Некорректные данные пробы"></td><td title="Некорректные данные пробы"></td>';
-            var starchTitle = T.isNum(d.starch)
-              ? ('Крахмал в навозе: ' + T.fmt(d.starch, 1) + ' % (ориентир ≤ ' + T.fmt(st.m.starchMax, 1) + ' %)' + (c.starchHigh ? ' — повышен' : ' — в норме'))
-              : 'Крахмал в навозе не измерялся';
-            var verdTitle = c.valid
-              ? (c.verdict + (c.starchHigh ? ' · повышенный крахмал (' + T.fmt(d.starch, 1) + ' %)' : '') +
-                 ' · нормы ' + stLbl + ': верх ≤ ' + T.fmt(c.norms[0], 0) + ' %, сред ≤ ' + T.fmt(c.norms[1], 0) + ' %, низ ≥ ' + T.fmt(c.norms[2], 0) + ' %')
-              : (c.check || 'Недостаточно данных');
-            var marksTxt = (c.marks || []).join(', ');
-            var marksTitle = marksTxt ? ('Отмечено на ситах: ' + marksTxt) : 'Включений на ситах не отмечено';
-            return '<tr><td title="' + esc(dateTitle) + '">' + esc(T.ruDate(d.date)) + '</td><td class="l" title="' + esc(grpTitle) + '">' + esc(d.group) + '</td>' + sieveTds +
-              '<td class="' + (c.starchHigh ? 'bad' : '') + '" title="' + esc(starchTitle) + '">' + (T.isNum(d.starch) ? T.fmt(d.starch, 1) : '') + '</td>' +
-              '<td class="l" title="' + esc(verdTitle) + '">' + (c.valid ? tag(c.verdict, verdTitle) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td>' +
-              '<td class="l small" title="' + esc(marksTitle) + '">' + esc(marksTxt) + '</td><td><button class="btn btn-sm" type="button" data-jedit="manure:' + esc(r.id) + '">Изменить</button></td></tr>';
-          }).join('') + '</tbody></table></div>' +
-          (mFilt.length > mShown.length ? '<button class="btn btn-block" type="button" id="h-more" style="margin-top:10px">Показать ещё (+50, осталось ' + (mFilt.length - mShown.length) + ')</button>' : '')
-          : '<div class="empty"><b>Промывок пока нет</b>Внесите первую промывку навоза группы.</div>') + '</div>';
+      var mShown = filt.slice(0, histLimit);
+      countTxt = 'Промывок навоза: ' + mShown.length + ' из ' + filt.length + (filt.length !== total ? ' (всего ' + total + ')' : '');
+      return { total: total, filt: filt, shown: mShown, countTxt: countTxt, chips: chips, hasF: hasF, groups: mGroups };
+    };
+
+    var buildTheadHtml = function () {
+      var cf = jFlt[tab];
+      if (tab === 'dm') {
+        return C.dmTableHeadHtml(st, false, {
+          date: thFilterBtnHtml('dm', 'date', 'Дата', cf.datePreset !== 'all', dateFilterLabel(cf), true),
+          feed: thFilterBtnHtml('dm', 'feed', 'Корм / группа', Array.isArray(cf.feeds), Array.isArray(cf.feeds) ? (cf.feeds.length + '/' + dmFeeds.length) : '', true),
+          kepler: thFilterBtnHtml('dm', 'kepler', 'В Kepler', Array.isArray(cf.kepler), Array.isArray(cf.kepler) ? String(cf.kepler.length) : '', true),
+          norm: thFilterBtnHtml('dm', 'norm', 'Норма Penn State', Array.isArray(cf.norm), Array.isArray(cf.norm) ? String(cf.norm.length) : '', true)
+        });
+      }
+      if (tab === 'intake') {
+        return C.intakeTableHeadHtml({
+          date: thFilterBtnHtml('intake', 'date', 'Дата', cf.datePreset !== 'all', dateFilterLabel(cf), true),
+          group: thFilterBtnHtml('intake', 'group', 'Группа', Array.isArray(cf.groups), Array.isArray(cf.groups) ? (cf.groups.length + '/' + iGroups.length) : '', true),
+          dmi: thFilterBtnHtml('intake', 'dmi', 'СВ/гол, кг', Array.isArray(cf.dmi), Array.isArray(cf.dmi) ? String(cf.dmi.length) : '', false),
+          mixer: thFilterBtnHtml('intake', 'mixer', 'Миксер, %', Array.isArray(cf.mixer), Array.isArray(cf.mixer) ? String(cf.mixer.length) : '', false),
+          verdict: thFilterBtnHtml('intake', 'verdict', 'Остатки', Array.isArray(cf.verdict), Array.isArray(cf.verdict) ? String(cf.verdict.length) : '', true)
+        });
+      }
+      if (tab === 'walk') {
+        return C.walkTableHeadHtml(st, {
+          date: thFilterBtnHtml('walk', 'date', 'Дата', cf.datePreset !== 'all', dateFilterLabel(cf), true),
+          group: thFilterBtnHtml('walk', 'group', 'Группа', Array.isArray(cf.groups), Array.isArray(cf.groups) ? (cf.groups.length + '/' + wGroups.length) : '', true),
+          eval: thFilterBtnHtml('walk', 'eval', 'Оценка', Array.isArray(cf.eval), Array.isArray(cf.eval) ? String(cf.eval.length) : '', true)
+        });
+      }
+      return C.manureTableHeadHtml(st, {
+        date: thFilterBtnHtml('manure', 'date', 'Дата', cf.datePreset !== 'all', dateFilterLabel(cf), true),
+        group: thFilterBtnHtml('manure', 'group', 'Группа', Array.isArray(cf.groups), Array.isArray(cf.groups) ? (cf.groups.length + '/' + mGroups.length) : '', true),
+        eval: thFilterBtnHtml('manure', 'eval', 'Оценка', Array.isArray(cf.eval), Array.isArray(cf.eval) ? String(cf.eval.length) : '', true)
+      });
+    };
+
+    var chipsHtmlFor = function (d) {
+      if (!d.chips.length) return '';
+      return d.chips.map(function (ch) {
+        return '<button type="button" class="link-pill is-on" data-clrchip="' + esc(ch.tab + ':' + ch.key) + '" title="Убрать фильтр">' +
+          esc(ch.label) + ' ×</button>';
+      }).join('');
+    };
+
+    var rowsHtmlFor = function (d) {
+      if (tab === 'session') {
+        if (d.shown.length) return d.shown.map(function (r) { return sessionItem(r, st); }).join('');
+        return '<div class="empty card"><b>' + (d.total ? 'Ничего не найдено' : 'Замесов пока нет') + '</b>' +
+          (d.total ? 'Измените отбор или сбросьте фильтры.' : 'Первый просев появится здесь.') +
+          (d.hasF ? '<div class="actions" style="justify-content:center;margin-top:10px"><button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button></div>' : '') + '</div>';
+      }
+      if (!d.shown.length) {
+        var emptyMap = {
+          dm: ['Замеров СВ пока нет', 'Внесите первый замер — он появится в журнале.'],
+          intake: ['Записей пока нет', 'Внесите раздачу и остатки за сутки.'],
+          walk: ['Обходов пока нет', 'Внесите подсчёт жвачки и балл навоза (1–5) по группе.'],
+          manure: ['Промывок пока нет', 'Внесите первую промывку навоза группы.']
+        };
+        var em = emptyMap[tab];
+        return '<tr><td colspan="12" style="text-align:center;padding:18px 10px;white-space:normal"><div class="empty" style="padding:4px 0"><b>' +
+          (d.total ? 'Ничего не найдено' : em[0]) + '</b>' +
+          (d.total ? 'Под текущие фильтры строки не подошли.' : em[1]) +
+          (d.hasF ? '<div class="actions" style="justify-content:center;margin-top:10px"><button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button></div>' : '') +
+          '</div></td></tr>';
+      }
+      if (tab === 'dm') return d.shown.map(function (r) { return C.dmTableRowHtml(r, st, 'data-jedit', 'dm:' + r.id, false); }).join('');
+      if (tab === 'intake') return d.shown.map(function (it) { return C.intakeTableRowHtml(it, st, 'data-jedit', 'intake:' + it.id); }).join('');
+      if (tab === 'walk') return d.shown.map(function (r) { return C.walkTableRowHtml(r, st, 'data-jedit', 'walk:' + r.id); }).join('');
+      return d.shown.map(function (r) { return C.manureTableRowHtml(r, st, 'data-jedit', 'manure:' + r.id); }).join('');
+    };
+
+    var moreBtnHtmlFor = function (d) {
+      if (d.filt.length <= d.shown.length) return '';
+      return '<button class="btn btn-block" type="button" id="h-more" style="margin-top:10px">Показать ещё (+50, осталось ' + (d.filt.length - d.shown.length) + ')</button>';
+    };
+
+    var d0 = computeTabData();
+    var bodyHtml = '';
+    if (tab === 'session') {
+      var sf = jFlt.session;
+      var sGrpTxt = Array.isArray(sf.groups) ? formatGroupPickLabel(sf.groups, sGroups, st) : 'все группы';
+      var sDateTxt = dateFilterLabel(sf) || 'все даты';
+      bodyHtml = '<div class="card" id="h-body-card"><div class="fields">' +
+        '<div class="field"><span>Дата</span><button type="button" class="h-flt-btn' + (sf.datePreset !== 'all' ? ' is-filtered' : '') +
+        '" data-hflt="session:date" aria-expanded="false" aria-haspopup="dialog"><span id="hs-date-lbl">' + esc(sDateTxt) + '</span><span class="th-flt-caret">▾</span></button></div>' +
+        '<div class="field"><span>Группа</span><button type="button" class="h-flt-btn' + (Array.isArray(sf.groups) ? ' is-filtered' : '') +
+        '" data-hflt="session:group" aria-expanded="false" aria-haspopup="dialog"><span id="hs-grp-lbl">' + esc(sGrpTxt) + '</span><span class="th-flt-caret">▾</span></button></div>' +
+        '<label class="field"><span>Что сеяли</span><select id="h-kind">' + options(T.KINDS, sf.kind, 'всё') + '</select></label>' +
+        '<label class="field"><span>Показать</span><select id="h-verdict"><option value="">все</option><option value="bad"' + (sf.verdict === 'bad' ? ' selected' : '') + '>только с замечаниями</option><option value="good"' + (sf.verdict === 'good' ? ' selected' : '') + '>только без замечаний</option></select></label></div>' +
+        '<div class="col-flt-chips" id="h-flt-chips"' + (d0.chips.length ? '' : ' hidden') + '>' + chipsHtmlFor(d0) + '</div>' +
+        '<div class="actions" id="h-head-acts" style="margin-top:10px"' + (d0.hasF ? '' : ' hidden') + '><button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button></div></div>' +
+        '<div id="h-session-list">' + rowsHtmlFor(d0) + '</div>' +
+        '<div id="h-more-wrap">' + moreBtnHtmlFor(d0) + '</div>';
+    } else {
+      var titleMap = {
+        dm: 'Замеры СВ',
+        intake: 'Потребление за сутки',
+        walk: 'Обходы групп',
+        manure: 'Промывки навоза'
+      };
+      bodyHtml = '<div class="card" id="h-body-card"><div class="card-head"><h2>' + titleMap[tab] + '</h2>' +
+        '<div class="actions" id="h-head-acts">' + (d0.hasF ? '<button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button>' : '') + '</div></div>' +
+        '<div class="col-flt-chips" id="h-flt-chips"' + (d0.chips.length ? '' : ' hidden') + '>' + chipsHtmlFor(d0) + '</div>' +
+        '<div class="tbl-wrap"><table id="h-tbl"><thead id="h-thead">' + buildTheadHtml() + '</thead><tbody id="h-tbody">' + rowsHtmlFor(d0) + '</tbody></table></div>' +
+        '<div id="h-more-wrap">' + moreBtnHtmlFor(d0) + '</div></div>';
     }
 
-    vEl.innerHTML = '<div class="page-head"><div><h1>Журнал</h1><p>' + esc(countText) + '</p></div>' +
-      '<div class="actions"><a class="btn only-phone" href="#/summary">Сводка</a><a class="btn btn-primary" href="' + curTab[2] + '">' + curTab[3] + '</a></div></div>' +
-      tabBar + bodyHtml;
+    vEl.innerHTML = '<div class="fade-in"><div class="page-head"><div><h1>Журнал</h1><p id="h-count">' + esc(d0.countTxt) + '</p></div>' +
+      '<div class="actions"><a class="btn only-phone" href="#/summary">Сводка</a><a class="btn only-phone" href="#/diag">Диагностика</a><a class="btn btn-primary" href="' + curTab[2] + '">' + curTab[3] + '</a></div></div>' +
+      tabBar + bodyHtml + '</div>';
+
+    var tblWrap = $('.tbl-wrap', vEl);
+    var ignoreTblScroll = false;
+    var refreshJournalRows = function () {
+      ignoreTblScroll = true;
+      setTimeout(function () { ignoreTblScroll = false; }, 100);
+      var d = computeTabData();
+      if ($('#h-count')) $('#h-count').textContent = d.countTxt;
+      var chipsBox = $('#h-flt-chips');
+      if (chipsBox) {
+        chipsBox.innerHTML = chipsHtmlFor(d);
+        chipsBox.hidden = !d.chips.length;
+      }
+      var actsBox = $('#h-head-acts');
+      if (actsBox) {
+        if (tab === 'session') actsBox.hidden = !d.hasF;
+        else actsBox.innerHTML = d.hasF ? '<button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button>' : '';
+      }
+      if (tab === 'session') {
+        if ($('#h-session-list')) $('#h-session-list').innerHTML = rowsHtmlFor(d);
+        var sf2 = jFlt.session;
+        if ($('#hs-date-lbl')) $('#hs-date-lbl').textContent = dateFilterLabel(sf2) || 'все даты';
+        if ($('#hs-grp-lbl')) $('#hs-grp-lbl').textContent = Array.isArray(sf2.groups) ? formatGroupPickLabel(sf2.groups, sGroups, st) : 'все группы';
+        var bDate = $('[data-hflt="session:date"]', vEl);
+        if (bDate) bDate.classList.toggle('is-filtered', sf2.datePreset !== 'all');
+        var bGrp = $('[data-hflt="session:group"]', vEl);
+        if (bGrp) bGrp.classList.toggle('is-filtered', Array.isArray(sf2.groups));
+      } else {
+        if ($('#h-tbody')) $('#h-tbody').innerHTML = rowsHtmlFor(d);
+        var cf2 = jFlt[tab];
+        var updateBtnState = function (col, active, badgeTxt) {
+          var b = $('[data-hflt="' + tab + ':' + col + '"]', vEl);
+          if (!b) return;
+          b.classList.toggle('is-filtered', Boolean(active));
+          var cntEl = $('.th-flt-cnt', b);
+          if (active && badgeTxt) {
+            if (!cntEl) {
+              cntEl = document.createElement('span');
+              cntEl.className = 'th-flt-cnt';
+              b.insertBefore(cntEl, b.lastElementChild);
+            }
+            cntEl.textContent = badgeTxt;
+          } else if (cntEl) {
+            cntEl.remove();
+          }
+        };
+        updateBtnState('date', cf2.datePreset !== 'all', dateFilterLabel(cf2));
+        if (tab === 'dm') {
+          updateBtnState('feed', Array.isArray(cf2.feeds), Array.isArray(cf2.feeds) ? (cf2.feeds.length + '/' + dmFeeds.length) : '');
+          updateBtnState('kepler', Array.isArray(cf2.kepler), Array.isArray(cf2.kepler) ? String(cf2.kepler.length) : '');
+          updateBtnState('norm', Array.isArray(cf2.norm), Array.isArray(cf2.norm) ? String(cf2.norm.length) : '');
+        } else if (tab === 'intake') {
+          updateBtnState('group', Array.isArray(cf2.groups), Array.isArray(cf2.groups) ? (cf2.groups.length + '/' + iGroups.length) : '');
+          updateBtnState('dmi', Array.isArray(cf2.dmi), Array.isArray(cf2.dmi) ? String(cf2.dmi.length) : '');
+          updateBtnState('mixer', Array.isArray(cf2.mixer), Array.isArray(cf2.mixer) ? String(cf2.mixer.length) : '');
+          updateBtnState('verdict', Array.isArray(cf2.verdict), Array.isArray(cf2.verdict) ? String(cf2.verdict.length) : '');
+        } else if (tab === 'walk') {
+          updateBtnState('group', Array.isArray(cf2.groups), Array.isArray(cf2.groups) ? (cf2.groups.length + '/' + wGroups.length) : '');
+          updateBtnState('eval', Array.isArray(cf2.eval), Array.isArray(cf2.eval) ? String(cf2.eval.length) : '');
+        } else if (tab === 'manure') {
+          updateBtnState('group', Array.isArray(cf2.groups), Array.isArray(cf2.groups) ? (cf2.groups.length + '/' + mGroups.length) : '');
+          updateBtnState('eval', Array.isArray(cf2.eval), Array.isArray(cf2.eval) ? String(cf2.eval.length) : '');
+        }
+      }
+      if ($('#h-more-wrap')) $('#h-more-wrap').innerHTML = moreBtnHtmlFor(d);
+      if (popEl && !popEl.hidden && popAnchor && document.body.contains(popAnchor)) positionPopover(popAnchor);
+    };
+
+    var resetSingleFilter = function (fTab, fCol) {
+      var cf = jFlt[fTab];
+      if (!cf) return;
+      if (fCol === 'date') { cf.datePreset = 'all'; cf.dateFrom = ''; cf.dateTo = ''; }
+      else if (fCol === 'group') cf.groups = null;
+      else if (fCol === 'feed') cf.feeds = null;
+      else if (fCol === 'kind') cf.kind = '';
+      else if (fCol === 'verdict' && fTab === 'session') cf.verdict = '';
+      else if (Object.prototype.hasOwnProperty.call(cf, fCol)) cf[fCol] = null;
+    };
+
+    var resetAllTabFilters = function () {
+      var cf = jFlt[tab];
+      cf.datePreset = 'all'; cf.dateFrom = ''; cf.dateTo = '';
+      if (tab === 'session') { cf.groups = null; cf.kind = ''; cf.verdict = ''; if ($('#h-kind')) $('#h-kind').value = ''; if ($('#h-verdict')) $('#h-verdict').value = ''; }
+      else if (tab === 'dm') { cf.feeds = null; cf.kepler = null; cf.norm = null; }
+      else if (tab === 'intake') { cf.groups = null; cf.dmi = null; cf.mixer = null; cf.verdict = null; }
+      else { cf.groups = null; cf.eval = null; }
+      histLimit = 50;
+      closeColPop();
+      refreshJournalRows();
+    };
+
+    var renderPopoverBody = function (fTab, fCol) {
+      if (!popEl) return;
+      var cf = jFlt[fTab];
+      var html = '';
+
+      if (fCol === 'date') {
+        var dPresets = [['all', 'Все даты'], ['today', 'Сегодня'], ['yesterday', 'Вчера'], ['7', '7 дн.'], ['14', '14 дн.'], ['30', '30 дн.']];
+        var bounds = dateBoundsFor(cf, today);
+        html = '<div class="col-flt-head"><b>Фильтр: Дата</b><button type="button" class="link-pill" id="cf-clr-one">Сбросить</button></div>' +
+          '<div class="home-grp-tools">' + dPresets.map(function (dp) {
+            return '<button type="button" class="link-pill' + (cf.datePreset === dp[0] ? ' is-on' : '') + '" data-cfdp="' + dp[0] + '">' + dp[1] + '</button>';
+          }).join('') + '</div>' +
+          '<div class="col-flt-dates"><label class="field"><span>С даты</span><input type="date" id="cf-dfrom" value="' + esc(cf.datePreset === 'custom' ? cf.dateFrom : bounds[0]) + '"></label>' +
+          '<label class="field"><span>По дату</span><input type="date" id="cf-dto" value="' + esc(cf.datePreset === 'custom' ? cf.dateTo : bounds[1]) + '"></label></div>' +
+          '<div class="col-flt-foot"><span class="small muted">' + esc(dateFilterLabel(cf) || 'весь период') + '</span><button type="button" class="btn btn-sm btn-primary" id="cf-done">Готово</button></div>';
+        popEl.innerHTML = html;
+        $$('[data-cfdp]', popEl).forEach(function (b) {
+          b.onclick = function () {
+            cf.datePreset = b.dataset.cfdp;
+            cf.dateFrom = '';
+            cf.dateTo = '';
+            histLimit = 50;
+            refreshJournalRows();
+            renderPopoverBody(fTab, fCol);
+          };
+        });
+        var onCustomDate = function () {
+          var df = ($('#cf-dfrom', popEl) && $('#cf-dfrom', popEl).value) || '';
+          var dt = ($('#cf-dto', popEl) && $('#cf-dto', popEl).value) || '';
+          if (df && dt && df > dt) dt = df;
+          cf.dateFrom = df;
+          cf.dateTo = dt;
+          cf.datePreset = (df || dt) ? 'custom' : 'all';
+          histLimit = 50;
+          refreshJournalRows();
+          renderPopoverBody(fTab, fCol);
+        };
+        if ($('#cf-dfrom', popEl)) $('#cf-dfrom', popEl).onchange = onCustomDate;
+        if ($('#cf-dto', popEl)) $('#cf-dto', popEl).onchange = onCustomDate;
+      } else if (fCol === 'group') {
+        var gAll = fTab === 'session' ? sGroups : (fTab === 'intake' ? iGroups : (fTab === 'walk' ? wGroups : mGroups));
+        var typePills = T.GROUP_TYPES.map(function (gt) {
+          var sub = gAll.filter(function (g) { return T.groupTypeFor(g, st) === gt[0]; });
+          if (!sub.length) return '';
+          var on = Array.isArray(cf.groups) && sameSet(cf.groups, sub);
+          return '<button type="button" class="link-pill' + (on ? ' is-on' : '') + '" data-cfgt="' + gt[0] + '">' + esc(gt[1]) + ' (' + sub.length + ')</button>';
+        }).join('');
+        html = '<div class="col-flt-head"><b>Фильтр: Группа</b><span class="small muted">' + (Array.isArray(cf.groups) ? (cf.groups.length + '/' + gAll.length) : 'все') + '</span></div>' +
+          '<div class="home-grp-tools">' +
+          '<button type="button" class="link-pill' + (!Array.isArray(cf.groups) ? ' is-on' : '') + '" data-cfgt="__all">Все (' + gAll.length + ')</button>' +
+          '<button type="button" class="link-pill" data-cfgt="__none">Снять все</button>' + typePills + '</div>' +
+          (gAll.length > 8 ? '<input type="text" class="inline-search" id="cf-q" placeholder="Поиск группы…" autocomplete="off" style="margin:6px 0 4px">' : '') +
+          '<div class="home-grp-list col-flt-list">' + (gAll.length ? gAll.map(function (g) {
+            var chk = !Array.isArray(cf.groups) || cf.groups.indexOf(g) >= 0;
+            var gLbl = T.GROUP_TYPE_LABEL[T.groupTypeFor(g, st)] || 'Дойные';
+            return '<label class="home-grp-item" data-cflbl="' + esc(g.toLowerCase()) + '"><input type="checkbox" data-cfval="' + esc(g) + '"' + (chk ? ' checked' : '') + '>' +
+              '<span class="home-grp-name">' + esc(g) + '</span><span class="muted small">' + esc(gLbl) + '</span></label>';
+          }).join('') : '<p class="small muted" style="margin:6px 0">Групп пока нет</p>') + '</div>' +
+          '<div class="col-flt-foot"><button type="button" class="link-pill" id="cf-clr-one">Показать все</button><button type="button" class="btn btn-sm btn-primary" id="cf-done">Готово</button></div>';
+        popEl.innerHTML = html;
+        $$('[data-cfgt]', popEl).forEach(function (b) {
+          b.onclick = function () {
+            var gt = b.dataset.cfgt;
+            cf.groups = gt === '__all' ? null : (gt === '__none' ? [] : gAll.filter(function (g) { return T.groupTypeFor(g, st) === gt; }));
+            histLimit = 50;
+            refreshJournalRows();
+            renderPopoverBody(fTab, fCol);
+          };
+        });
+        $$('[data-cfval]', popEl).forEach(function (cb) {
+          cb.onchange = function () {
+            cf.groups = toggleInSet(cf.groups, gAll, cb.dataset.cfval, cb.checked);
+            histLimit = 50;
+            refreshJournalRows();
+            renderPopoverBody(fTab, fCol);
+          };
+        });
+      } else if (fCol === 'feed') {
+        var cropsSeen = [];
+        dmFeeds.forEach(function (nm) {
+          var cr = dmFeedCrops[nm] || 'Другой корм';
+          if (cropsSeen.indexOf(cr) < 0) cropsSeen.push(cr);
+        });
+        html = '<div class="col-flt-head"><b>Фильтр: Корм / группа</b><span class="small muted">' + (Array.isArray(cf.feeds) ? (cf.feeds.length + '/' + dmFeeds.length) : 'все') + '</span></div>' +
+          '<div class="home-grp-tools">' +
+          '<button type="button" class="link-pill' + (!Array.isArray(cf.feeds) ? ' is-on' : '') + '" data-cfcrop="__all">Все (' + dmFeeds.length + ')</button>' +
+          '<button type="button" class="link-pill" data-cfcrop="__none">Снять все</button>' +
+          cropsSeen.map(function (cr) {
+            var sub = dmFeeds.filter(function (nm) { return (dmFeedCrops[nm] || 'Другой корм') === cr; });
+            var on = Array.isArray(cf.feeds) && sameSet(cf.feeds, sub);
+            return '<button type="button" class="link-pill' + (on ? ' is-on' : '') + '" data-cfcrop="' + esc(cr) + '">' + esc(cr) + ' (' + sub.length + ')</button>';
+          }).join('') + '</div>' +
+          (dmFeeds.length > 8 ? '<input type="text" class="inline-search" id="cf-q" placeholder="Поиск корма…" autocomplete="off" style="margin:6px 0 4px">' : '') +
+          '<div class="home-grp-list col-flt-list">' + (dmFeeds.length ? dmFeeds.map(function (nm) {
+            var chk = !Array.isArray(cf.feeds) || cf.feeds.indexOf(nm) >= 0;
+            var disp = C.feedLabel(nm, st);
+            return '<label class="home-grp-item" data-cflbl="' + esc((disp + ' ' + (dmFeedCrops[nm] || '')).toLowerCase()) + '"><input type="checkbox" data-cfval="' + esc(nm) + '"' + (chk ? ' checked' : '') + '>' +
+              '<span class="home-grp-name">' + esc(disp) + '</span><span class="muted small">' + esc(dmFeedCrops[nm] || '') + '</span></label>';
+          }).join('') : '<p class="small muted" style="margin:6px 0">Кормов пока нет</p>') + '</div>' +
+          '<div class="col-flt-foot"><button type="button" class="link-pill" id="cf-clr-one">Показать все</button><button type="button" class="btn btn-sm btn-primary" id="cf-done">Готово</button></div>';
+        popEl.innerHTML = html;
+        $$('[data-cfcrop]', popEl).forEach(function (b) {
+          b.onclick = function () {
+            var cr = b.dataset.cfcrop;
+            cf.feeds = cr === '__all' ? null : (cr === '__none' ? [] : dmFeeds.filter(function (nm) { return (dmFeedCrops[nm] || 'Другой корм') === cr; }));
+            histLimit = 50;
+            refreshJournalRows();
+            renderPopoverBody(fTab, fCol);
+          };
+        });
+        $$('[data-cfval]', popEl).forEach(function (cb) {
+          cb.onchange = function () {
+            cf.feeds = toggleInSet(cf.feeds, dmFeeds, cb.dataset.cfval, cb.checked);
+            histLimit = 50;
+            refreshJournalRows();
+            renderPopoverBody(fTab, fCol);
+          };
+        });
+      } else {
+        var optMeta = {
+          'intake:dmi': ['СВ/гол, кг', 'dmi', INT_DMI_OPTS],
+          'intake:mixer': ['Загрузка миксера', 'mixer', INT_MIX_OPTS],
+          'intake:verdict': ['Статус остатков', 'verdict', INT_VERD_OPTS],
+          'dm:kepler': ['Статус в Kepler', 'kepler', DM_KEP_OPTS],
+          'dm:norm': ['Норма Penn State', 'norm', DM_NORM_OPTS],
+          'walk:eval': ['Оценка обхода', 'eval', WALK_EVAL_OPTS],
+          'manure:eval': ['Оценка навоза', 'eval', MANURE_EVAL_OPTS]
+        }[fTab + ':' + fCol];
+        if (!optMeta) return;
+        var title = optMeta[0], fieldKey = optMeta[1], opts = optMeta[2];
+        var allKeys = opts.map(function (o) { return o.key; });
+        var curSel = cf[fieldKey];
+        html = '<div class="col-flt-head"><b>Фильтр: ' + esc(title) + '</b><span class="small muted">' + (Array.isArray(curSel) ? (curSel.length + '/' + allKeys.length) : 'все') + '</span></div>' +
+          '<div class="home-grp-tools">' +
+          '<button type="button" class="link-pill' + (!Array.isArray(curSel) ? ' is-on' : '') + '" data-cfsall="1">Выбрать все</button>' +
+          '<button type="button" class="link-pill" data-cfsall="0">Снять все</button></div>' +
+          '<div class="home-grp-list col-flt-list">' + opts.map(function (o) {
+            var chk = !Array.isArray(curSel) || curSel.indexOf(o.key) >= 0;
+            return '<label class="home-grp-item"><input type="checkbox" data-cfval="' + esc(o.key) + '"' + (chk ? ' checked' : '') + '>' +
+              (o.cls ? '<span class="home-grp-dot ' + o.cls + '"></span>' : '<span class="home-grp-dot"></span>') +
+              '<span class="home-grp-name">' + esc(o.label) + '</span></label>';
+          }).join('') + '</div>' +
+          '<div class="col-flt-foot"><button type="button" class="link-pill" id="cf-clr-one">Показать все</button><button type="button" class="btn btn-sm btn-primary" id="cf-done">Готово</button></div>';
+        popEl.innerHTML = html;
+        $$('[data-cfsall]', popEl).forEach(function (b) {
+          b.onclick = function () {
+            cf[fieldKey] = b.dataset.cfsall === '1' ? null : [];
+            histLimit = 50;
+            refreshJournalRows();
+            renderPopoverBody(fTab, fCol);
+          };
+        });
+        $$('[data-cfval]', popEl).forEach(function (cb) {
+          cb.onchange = function () {
+            cf[fieldKey] = toggleInSet(cf[fieldKey], allKeys, cb.dataset.cfval, cb.checked);
+            histLimit = 50;
+            refreshJournalRows();
+            renderPopoverBody(fTab, fCol);
+          };
+        });
+      }
+
+      if ($('#cf-q', popEl)) {
+        $('#cf-q', popEl).oninput = function (e) {
+          var q = e.target.value.trim().toLowerCase();
+          $$('.home-grp-item[data-cflbl]', popEl).forEach(function (lbl) {
+            lbl.hidden = Boolean(q && (lbl.dataset.cflbl || '').indexOf(q) < 0);
+          });
+        };
+      }
+      if ($('#cf-clr-one', popEl)) {
+        $('#cf-clr-one', popEl).onclick = function () {
+          resetSingleFilter(fTab, fCol);
+          histLimit = 50;
+          refreshJournalRows();
+          renderPopoverBody(fTab, fCol);
+        };
+      }
+      if ($('#cf-done', popEl)) {
+        $('#cf-done', popEl).onclick = closeColPop;
+      }
+      if (popAnchor) positionPopover(popAnchor);
+    };
+
+    var openColPop = function (btn) {
+      var full = btn.dataset.hflt || '';
+      var parts = full.split(':');
+      var fTab = parts[0], fCol = parts[1];
+      if (!fTab || !fCol) return;
+      if (popEl && !popEl.hidden && popKey === full) {
+        closeColPop();
+        return;
+      }
+      closeColPop();
+      if (!popEl) {
+        popEl = document.createElement('div');
+        popEl.id = 'col-flt-pop';
+        popEl.className = 'col-flt-pop';
+        popEl.hidden = true;
+        popEl.setAttribute('role', 'dialog');
+        document.body.appendChild(popEl);
+      }
+      popKey = full;
+      popAnchor = btn;
+      btn.setAttribute('aria-expanded', 'true');
+      popEl.hidden = false;
+      renderPopoverBody(fTab, fCol);
+
+      popDocClick = function (e) {
+        if (!popEl || popEl.hidden) return;
+        if (popEl.contains(e.target) || (popAnchor && popAnchor.contains(e.target))) return;
+        closeColPop();
+      };
+      popDocKey = function (e) {
+        if (e.key === 'Escape') closeColPop();
+      };
+      popWinResize = function () {
+        if (popAnchor && document.body.contains(popAnchor)) positionPopover(popAnchor);
+        else closeColPop();
+      };
+      setTimeout(function () {
+        document.addEventListener('click', popDocClick, true);
+        document.addEventListener('keydown', popDocKey, true);
+        root.addEventListener('resize', popWinResize);
+      }, 0);
+    };
+
+    if (tblWrap) {
+      tblWrap.addEventListener('scroll', function () {
+        if (!ignoreTblScroll) closeColPop();
+      });
+    }
 
     $$('[data-htab]', vEl).forEach(function (b) {
-      b.onclick = function () { hist.tab = b.dataset.htab; histLimit = 50; viewHistory(); };
-    });
-    if ($('#h-group')) $('#h-group').onchange = function (e) { hist.group = e.target.value; histLimit = 50; viewHistory(); };
-    if ($('#h-kind')) $('#h-kind').onchange = function (e) { hist.kind = e.target.value; histLimit = 50; viewHistory(); };
-    if ($('#h-verdict')) $('#h-verdict').onchange = function (e) { hist.verdict = e.target.value; histLimit = 50; viewHistory(); };
-    if ($('#h-dmfeed')) $('#h-dmfeed').onchange = function (e) { flt.dm = e.target.value; histLimit = 50; viewHistory(); };
-    if ($('#h-igroup')) $('#h-igroup').onchange = function (e) { flt.intake = e.target.value; histLimit = 50; viewHistory(); };
-    if ($('#h-wgroup')) $('#h-wgroup').onchange = function (e) { flt.walk = e.target.value; histLimit = 50; viewHistory(); };
-    if ($('#h-mgroup')) $('#h-mgroup').onchange = function (e) { flt.manure = e.target.value; histLimit = 50; viewHistory(); };
-    if ($('#h-more')) $('#h-more').onclick = function () { histLimit += 50; viewHistory(); };
-    $$('[data-jedit]', vEl).forEach(function (b) {
       b.onclick = function () {
-        var p = b.dataset.jedit.split(':');
-        C.pendingEdit = { kind: p[0], id: p.slice(1).join(':') };
-        location.hash = '#/' + p[0];
+        closeColPop();
+        jFlt.tab = b.dataset.htab;
+        histLimit = 50;
+        if (root.history && root.history.replaceState) root.history.replaceState(null, '', '#/history/' + jFlt.tab);
+        viewHistory();
       };
     });
+    if ($('#h-kind')) $('#h-kind').onchange = function (e) { jFlt.session.kind = e.target.value; histLimit = 50; refreshJournalRows(); };
+    if ($('#h-verdict')) $('#h-verdict').onchange = function (e) { jFlt.session.verdict = e.target.value; histLimit = 50; refreshJournalRows(); };
+
+    vEl.onclick = function (e) {
+      var fltBtn = e.target.closest('[data-hflt]');
+      if (fltBtn) {
+        e.stopPropagation();
+        openColPop(fltBtn);
+        return;
+      }
+      var chipBtn = e.target.closest('[data-clrchip]');
+      if (chipBtn) {
+        var cp = chipBtn.dataset.clrchip.split(':');
+        resetSingleFilter(cp[0], cp[1]);
+        histLimit = 50;
+        if (cp[0] === 'session' && cp[1] === 'kind' && $('#h-kind')) $('#h-kind').value = '';
+        if (cp[0] === 'session' && cp[1] === 'verdict' && $('#h-verdict')) $('#h-verdict').value = '';
+        refreshJournalRows();
+        return;
+      }
+      if (e.target.closest('[data-hreset]')) {
+        resetAllTabFilters();
+        return;
+      }
+      if (e.target.closest('#h-more')) {
+        histLimit += 50;
+        refreshJournalRows();
+        return;
+      }
+      var ed = e.target.closest('[data-jedit]');
+      if (ed) {
+        var p = ed.dataset.jedit.split(':');
+        C.pendingEdit = { kind: p[0], id: p.slice(1).join(':') };
+        location.hash = '#/' + p[0];
+      }
+    };
   }
 
   function groupPicture(group, st) {
@@ -353,18 +930,44 @@
     all.forEach(function (r) { if (r.data.group && groups.indexOf(r.data.group) < 0) groups.push(r.data.group); });
     S.list('intake').concat(S.list('walk')).concat(S.list('manure')).forEach(function (r) { if (r.data.group && groups.indexOf(r.data.group) < 0) groups.push(r.data.group); });
     if (!trendGroup || groups.indexOf(trendGroup) < 0) trendGroup = (S.state.lastGroup && groups.indexOf(S.state.lastGroup) >= 0 ? S.state.lastGroup : groups[0]) || '';
-    var head = '<div class="page-head"><div><h1>' + esc(trendGroup || 'Группы') + '</h1><p>Общая картина: корм на столе, остатки, потребление, обход и навоз.</p></div>' +
-      '<label class="field" style="min-width:220px"><span>Группа</span><select id="t-group">' + options(groups, trendGroup, '— группа —') + '</select></label></div>';
+    var gIdx = groups.indexOf(trendGroup);
+    var head = '<div class="page-head"><div><h1>' + esc(trendGroup || 'Группы') + '</h1><p>' +
+      (trendGroup ? esc(C.groupTypeBadge(trendGroup, st, 'intake')) : 'Общая картина: корм на столе, остатки, потребление, обход и навоз.') + '</p></div>' +
+      (groups.length ? '<div class="step-group" style="min-width:220px">' +
+        '<button type="button" class="step-btn" id="t-prev" title="Предыдущая группа" aria-label="Предыдущая группа"' + (gIdx <= 0 ? ' disabled' : '') + '>‹</button>' +
+        '<select id="t-group" aria-label="Группа стада">' + options(groups, trendGroup, '— группа —') + '</select>' +
+        '<button type="button" class="step-btn" id="t-next" title="Следующая группа" aria-label="Следующая группа"' + (gIdx < 0 || gIdx >= groups.length - 1 ? ' disabled' : '') + '>›</button>' +
+        '</div>' : '') + '</div>';
     if (!groups.length) {
-      vEl.innerHTML = head + '<div class="empty card"><b>Данных пока нет</b>Картина по группе появится после первых просевов.</div>';
+      vEl.innerHTML = '<div class="fade-in">' + head + '<div class="empty card"><b>Данных пока нет</b>Картина по группе появится после первых просевов.</div></div>';
       return;
     }
     var ss = all.filter(function (r) { return r.data.group === trendGroup; }).reverse().slice(-30);
     var cs = ss.map(function (r) { return T.sessionCalc(r.data, st); }).filter(function (c) { return c.n; });
     var labels = ss.map(function (r) { return shortDate(r.data.date); });
-    var html = head + groupPicture(trendGroup, st);
+    var ia = T.intakeAll(S.list('intake').map(function (r) { return r.data; }), st).filter(function (c) { return c.row.group === trendGroup && T.isNum(c.dmi); })
+      .sort(function (a, b) { return a.row.date.localeCompare(b.row.date); }).slice(-30);
+    var wl = S.walks().filter(function (r) { return r.data.group === trendGroup; }).reverse().map(function (r) { return { row: r.data, c: T.walkCalc(r.data, st) }; }).filter(function (x) { return x.c.valid; }).slice(-30);
+    var ml = S.manures().filter(function (r) { return r.data.group === trendGroup; }).reverse().map(function (r) { return { row: r.data, c: T.manureCalc(r.data, st) }; }).filter(function (x) { return x.c.valid; }).slice(-30);
+    var wRumVals = wl.map(function (x) { return x.c.hasRum ? x.c.rumPct : null; });
+    var wScoreVals = wl.map(function (x) { return x.c.hasScore ? x.c.scoreAvg : null; });
+    var hasRumSeries = wRumVals.some(T.isNum), hasScoreSeries = wScoreVals.some(T.isNum);
+
+    var encG = encodeURIComponent(trendGroup);
+    var jumpBtns = '<button type="button" class="link-pill" data-jump-sec="grp-sec-chain">Цепочка</button>' +
+      (cs.length ? '<button type="button" class="link-pill" data-jump-sec="grp-sec-sift">Просевы (' + cs.length + ')</button>' : '') +
+      (ia.length ? '<button type="button" class="link-pill" data-jump-sec="grp-sec-intake">Потребление (' + ia.length + ')</button>' : '') +
+      ((hasRumSeries || hasScoreSeries) ? '<button type="button" class="link-pill" data-jump-sec="grp-sec-walk">Обход (' + wl.length + ')</button>' : '') +
+      (ml.length ? '<button type="button" class="link-pill" data-jump-sec="grp-sec-manure">Навоз (' + ml.length + ')</button>' : '');
+    var quickLinks = '<a class="link-pill" style="text-decoration:none" href="#/new/TMR/' + encG + '">＋ Просев</a>' +
+      '<a class="link-pill" style="text-decoration:none" href="#/walk/' + encG + '">＋ Обход</a>' +
+      '<a class="link-pill" style="text-decoration:none" href="#/manure">＋ Навоз</a>';
+
+    var html = '<div class="fade-in">' + head +
+      '<div class="jump-bar"><div class="jump-pills">' + jumpBtns + '</div><div class="jump-pills">' + quickLinks + '</div></div>' +
+      '<div id="grp-sec-chain">' + groupPicture(trendGroup, st) + '</div>';
     if (cs.length) {
-      html += '<h2 style="margin:18px 0 10px">Корм: динамика</h2>';
+      html += '<h2 id="grp-sec-sift" style="margin:18px 0 10px">Корм: динамика</h2>';
       var last = cs[cs.length - 1], good = cs.filter(function (c) { return c.unif === 'Однородно'; }).length, rated = cs.filter(function (c) { return !/Мало/.test(c.unif); }).length;
       html += '<div class="kpis"><div class="kpi"><span>Просевов TMR</span><b>' + cs.length + '</b><small>на графиках</small></div>' +
         '<div class="kpi"><span>Однородных</span><b>' + (rated ? Math.round(good / rated * 100) + '\u00A0%' : '—') + '</b><small>' + (rated ? good + ' из ' + rated + ' оценённых' : 'мало проб в замесах') + '</small></div>' +
@@ -397,12 +1000,10 @@
       }
       html += '</div>';
     }
-    var ia = T.intakeAll(S.list('intake').map(function (r) { return r.data; }), st).filter(function (c) { return c.row.group === trendGroup && T.isNum(c.dmi); })
-      .sort(function (a, b) { return a.row.date.localeCompare(b.row.date); }).slice(-30);
     if (ia.length) {
       var il = ia.map(function (c) { return shortDate(c.row.date); });
       var gRef = T.intakeRefNormFor(T.groupTypeFor(trendGroup, st), st);
-      html += '<h2 style="margin:18px 0 10px">Потребление</h2><div class="grid cols-2"><div class="card">' + Ch.line({
+      html += '<h2 id="grp-sec-intake" style="margin:18px 0 10px">Потребление</h2><div class="grid cols-2"><div class="card">' + Ch.line({
         compact: true,
         title: 'Сухое вещество на голову, кг в сутки', unit: 'кг', labels: il,
         series: [{ name: 'за сутки', color: Ch.C.green, vals: ia.map(function (c) { return c.dmi; }) }, { name: 'среднее за 7 дней', color: Ch.C.corn, dash: true, vals: ia.map(function (c) { return c.avg7; }) }]
@@ -411,17 +1012,26 @@
           compact: true,
           title: 'Остатки корма, % от раздачи', unit: '%', labels: il, bands: [{ from: gRef[0], to: gRef[1] }],
           series: [{ name: 'остаток', color: Ch.C.green, colorFn: function (v) { return v < gRef[0] || v > gRef[1] ? Ch.C.corn : Ch.C.good; }, vals: ia.map(function (c) { return c.refpct; }) }]
-        }) + '</div></div>';
+        }) + '</div>';
+      var hasMilkChart = ia.some(function (c) { return T.isNum(c.milk); });
+      var hasFeChart = ia.some(function (c) { return T.isNum(c.fe); });
+      if (hasMilkChart || hasFeChart) {
+        var mSeries = [];
+        if (hasMilkChart) mSeries.push({ name: 'надой, кг/гол', color: Ch.C.blue, vals: ia.map(function (c) { return c.milk; }) });
+        if (hasFeChart) mSeries.push({ name: 'FE (×10)', color: Ch.C.green, vals: ia.map(function (c) { return T.isNum(c.fe) ? Math.round(c.fe * 100) / 10 : null; }) });
+        html += '<div class="card">' + Ch.line({
+          compact: true,
+          title: 'Надой (кг/гол) и конверсия корма (FE × 10)', unit: '', labels: il,
+          series: mSeries
+        }) + '</div>';
+      }
+      html += '</div>';
     }
-    var wl = S.walks().filter(function (r) { return r.data.group === trendGroup; }).reverse().map(function (r) { return { row: r.data, c: T.walkCalc(r.data, st) }; }).filter(function (x) { return x.c.valid; }).slice(-30);
     if (wl.length) {
       var wlab = wl.map(function (x) { return shortDate(x.row.date); });
-      var wRumVals = wl.map(function (x) { return x.c.hasRum ? x.c.rumPct : null; });
-      var wScoreVals = wl.map(function (x) { return x.c.hasScore ? x.c.scoreAvg : null; });
-      var hasRumSeries = wRumVals.some(T.isNum), hasScoreSeries = wScoreVals.some(T.isNum);
       if (hasRumSeries || hasScoreSeries) {
         var gWalk = T.walkNormsFor(T.groupTypeFor(trendGroup, st), st);
-        html += '<h2 style="margin:18px 0 10px">Обход группы: динамика</h2><div class="grid cols-2">';
+        html += '<h2 id="grp-sec-walk" style="margin:18px 0 10px">Обход группы: динамика</h2><div class="grid cols-2">';
         if (hasRumSeries) {
           html += '<div class="card">' + Ch.line({
             compact: true,
@@ -446,10 +1056,9 @@
         html += '</div>';
       }
     }
-    var ml = S.manures().filter(function (r) { return r.data.group === trendGroup; }).reverse().map(function (r) { return { row: r.data, c: T.manureCalc(r.data, st) }; }).filter(function (x) { return x.c.valid; }).slice(-30);
     if (ml.length) {
       var mlab = ml.map(function (x) { return shortDate(x.row.date); }), mcol = [Ch.C.rust, Ch.C.corn, Ch.C.good];
-      html += '<h2 style="margin:18px 0 10px">Навоз: динамика</h2><div class="grid cols-2"><div class="card">' + Ch.stack({
+      html += '<h2 id="grp-sec-manure" style="margin:18px 0 10px">Навоз: динамика</h2><div class="grid cols-2"><div class="card">' + Ch.stack({
         compact: true,
         title: 'Остаток на ситах при промывке, %', unit: '%', labels: mlab,
         parts: [0, 1, 2].map(function (i) { return { name: (['верхнее ', 'среднее ', 'нижнее '][i]) + (st.m.sieves[i] || ''), color: mcol[i], vals: ml.map(function (x) { return x.c.p[i]; }) }; })
@@ -464,27 +1073,60 @@
       }
       html += '</div>';
     }
-    vEl.innerHTML = html;
+    vEl.innerHTML = html + '</div>';
     U.bindChartTips(vEl);
-    $('#t-group').onchange = function (e) { trendGroup = e.target.value; S.state.lastGroup = trendGroup; S.LS.set('tmr.lastGroup', trendGroup); viewTrends(); };
+    var switchTrendGroup = function (nextG) {
+      if (!nextG) return;
+      trendGroup = nextG;
+      S.state.lastGroup = trendGroup;
+      S.LS.set('tmr.lastGroup', trendGroup);
+      viewTrends();
+    };
+    $('#t-group').onchange = function (e) { switchTrendGroup(e.target.value); };
+    if ($('#t-prev')) $('#t-prev').onclick = function () { if (gIdx > 0) switchTrendGroup(groups[gIdx - 1]); };
+    if ($('#t-next')) $('#t-next').onclick = function () { if (gIdx >= 0 && gIdx < groups.length - 1) switchTrendGroup(groups[gIdx + 1]); };
+    $$('[data-jump-sec]', vEl).forEach(function (jb) {
+      jb.onclick = function () {
+        var el = $('#' + jb.dataset.jumpSec);
+        if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth' });
+      };
+    });
   }
 
   function viewSummary() {
     var st = S.settings(), vEl = C.getView();
     var inPeriod = function (d) { return (!period.from || d >= period.from) && (!period.to || d <= period.to); };
     var allSessions = S.sessions().filter(function (r) { return (r.data.kind || 'TMR') === 'TMR'; });
-    var ss = allSessions.filter(function (r) { return inPeriod(r.data.date || ''); })
+    var rawSs = allSessions.filter(function (r) { return inPeriod(r.data.date || ''); })
       .map(function (r) { return { s: r.data, c: T.sessionCalc(r.data, st) }; }).filter(function (x) { return x.c.n; });
     var forageAll = S.sessions().filter(function (r) { return (r.data.kind || 'TMR') !== 'TMR'; });
     var forageSs = forageAll.filter(function (r) { return inPeriod(r.data.date || ''); })
       .map(function (r) { return { s: r.data, c: T.sessionCalc(r.data, st) }; }).filter(function (x) { return x.c.n; });
-    var ia = T.intakeAll(S.list('intake').map(function (r) { return r.data; }), st).filter(function (c) { return inPeriod(c.row.date); });
-    var wa = S.walks().filter(function (r) { return inPeriod(r.data.date || ''); })
+    var rawIa = T.intakeAll(S.list('intake').map(function (r) { return r.data; }), st).filter(function (c) { return inPeriod(c.row.date); });
+    var rawWa = S.walks().filter(function (r) { return inPeriod(r.data.date || ''); })
       .map(function (r) { return { row: r.data, c: T.walkCalc(r.data, st) }; }).filter(function (x) { return x.c.valid; });
-    var ma = S.manures().filter(function (r) { return inPeriod(r.data.date || ''); })
+    var rawMa = S.manures().filter(function (r) { return inPeriod(r.data.date || ''); })
       .map(function (r) { return { row: r.data, c: T.manureCalc(r.data, st) }; }).filter(function (x) { return x.c.valid; });
-    var dma = S.dms().filter(function (r) { return inPeriod(r.data.date || ''); })
+    var rawDma = S.dms().filter(function (r) { return inPeriod(r.data.date || ''); })
       .map(function (r) { return { row: r.data, c: T.dmCalc(r.data, st, S.findFeed(r.data.feed)) }; }).filter(function (x) { return x.c.valid; });
+
+    var sumGroupsAll = st.groups.slice();
+    var pushSumGrp = function (g) { if (g && sumGroupsAll.indexOf(g) < 0) sumGroupsAll.push(g); };
+    rawSs.forEach(function (x) { pushSumGrp(x.s.group); });
+    rawIa.forEach(function (c) { pushSumGrp(c.row.group); });
+    rawWa.forEach(function (x) { pushSumGrp(x.row.group); });
+    rawMa.forEach(function (x) { pushSumGrp(x.row.group); });
+    rawDma.forEach(function (x) { if (x.c.crop === 'Готовый TMR') pushSumGrp(x.c.group); });
+    if (Array.isArray(period.groups)) {
+      period.groups = period.groups.filter(function (g) { return sumGroupsAll.indexOf(g) >= 0; });
+      if (period.groups.length === sumGroupsAll.length && C.sameSet(period.groups, sumGroupsAll)) period.groups = null;
+    }
+    var inGrp = function (g) { return !Array.isArray(period.groups) || period.groups.indexOf(g || '') >= 0; };
+    var ss = rawSs.filter(function (x) { return inGrp(x.s.group); });
+    var ia = rawIa.filter(function (c) { return inGrp(c.row.group); });
+    var wa = rawWa.filter(function (x) { return inGrp(x.row.group); });
+    var ma = rawMa.filter(function (x) { return inGrp(x.row.group); });
+    var dma = rawDma.filter(function (x) { return x.c.crop === 'Готовый TMR' ? inGrp(x.c.group) : true; });
     var avg = function (a) { var v = a.filter(T.isNum); return v.length ? T.mean(v) : null; };
     var pct = function (n, d) { return d ? Math.round(n / d * 100) + '\u00A0%' : ''; };
 
@@ -667,7 +1309,7 @@
             : 'Операторы за этот период не указаны — заполняйте поле «Оператор» в параметрах просева TMR, чтобы сравнивать смешивание по сменам.');
         tblHtml = '<div class="empty"><b>Данных пока нет</b>' + emptyWhy + '</div>';
       }
-      siftCard = '<div class="card"><div class="card-head"><h2>Просевы TMR</h2>' + modeSeg + '</div>' + tblHtml + '</div>';
+      siftCard = '<div class="card" id="sum-sec-sift"><div class="card-head"><h2>Просевы TMR</h2>' + modeSeg + '</div>' + tblHtml + '</div>';
     }
 
     var intakeTable = '';
@@ -698,8 +1340,12 @@
              (T.isNum(fedPerHead) ? ' · ~' + T.fmt(fedPerHead, 1) + ' кг корма/гол' : ''))
           : 'Раздача не указана';
         var dmiVals = dmiRows.map(function (c) { return c.dmi; }), dmiAvg = avg(dmiVals), dmiRng = fmtRange(dmiVals, 1, 'кг');
+        var milkVals = rows.map(function (c) { return c.milk; }).filter(T.isNum), milkAvg = avg(milkVals);
+        var feVals = dmiRows.map(function (c) { return c.fe; }).filter(T.isNum), feAvg = avg(feVals);
         var dmiTitle = T.isNum(dmiAvg)
           ? ('Среднее потребление СВ: ' + T.fix(dmiAvg, 1) + ' кг/гол по ' + dmiRows.length + ' сут.' + (dmiRng ? ' (' + dmiRng + ')' : '') +
+             (T.isNum(milkAvg) ? (' · ср. надой ' + T.fmt(milkAvg, 1) + ' кг') : '') +
+             (T.isNum(feAvg) ? (' · ср. FE ' + T.fmt(feAvg, 2)) : '') +
              (estRows ? ' · оценочных записей: ' + estRows + ' из ' + rows.length : ''))
           : 'Остатки не внесены — потребление СВ не рассчитано';
         var refVals = dmiRows.map(function (c) { return c.refpct; }), refAvg = avg(refVals), refRng = fmtRange(refVals, 1, '%');
@@ -719,12 +1365,13 @@
           '<td title="' + esc(daysTitle) + '">' + rows.length + '</td>' +
           '<td title="' + esc(headsTitle) + '">' + T.fix(hAvg, 0) + '</td>' +
           '<td title="' + esc(fedTitle) + '">' + T.fix(fedAvg, 0) + '</td>' +
-          '<td title="' + esc(dmiTitle) + '"><b>' + T.fix(dmiAvg, 1) + '</b>' + (estRows ? ' <span class="t-warn" aria-hidden="true">≈</span>' : '') + '</td>' +
+          '<td title="' + esc(dmiTitle) + '"><b>' + T.fix(dmiAvg, 1) + '</b>' + (estRows ? ' <span class="t-warn" aria-hidden="true">≈</span>' : '') +
+          (T.isNum(feAvg) ? (' <small class="muted">FE\u00A0' + T.fmt(feAvg, 2) + '</small>') : '') + '</td>' +
           '<td title="' + esc(refTitle) + '">' + T.fix(refAvg, 1) + '</td>' +
           '<td title="' + esc(refOkTitle) + '">' + pct(refOk, dmiRows.length) + '</td>' +
           '<td class="' + (mfSt ? mfSt.level : '') + '" title="' + esc(mfTitle) + '">' + T.fix(mfAvg, 0) + '</td></tr>';
       }).join('');
-      intakeTable = '<div class="card"><h2>Потребление за период</h2><div class="tbl-wrap"><table><thead><tr>' +
+      intakeTable = '<div class="card" id="sum-sec-intake"><h2>Потребление за период</h2><div class="tbl-wrap"><table><thead><tr>' +
         '<th title="Группа стада и целевой коридор остатков">Группа</th>' +
         '<th title="Количество учтённых кормовых суток за период">Суток</th>' +
         '<th title="Среднее поголовье группы за период">Голов ср.</th>' +
@@ -766,7 +1413,7 @@
           '<td title="' + esc(cntTitle) + '">' + rows.length + '</td>' + sCells +
           '<td title="' + esc(okTitle) + '">' + pct(okCnt, rows.length) + '</td></tr>';
       }).join('');
-      forageTable = '<div class="card"><h2>Просевы объёмистых кормов</h2><div class="tbl-wrap"><table><thead><tr>' +
+      forageTable = '<div class="card" id="sum-sec-forage"><h2>Просевы объёмистых кормов</h2><div class="tbl-wrap"><table><thead><tr>' +
         '<th title="Траншея, рукав или партия корма">Корм / яма</th>' +
         '<th class="l" title="Вид объёмистого корма и его эталонная резка">Вид</th>' +
         '<th title="Количество просевов корма за период">Просевов</th>' +
@@ -828,7 +1475,7 @@
           '<td title="' + esc(fTitle) + '">' + T.fix(fAvg, 0) + '</td>' +
           '<td title="' + esc(sOkTitle) + '">' + pct(sOk, sRows.length) + '</td></tr>';
       }).join('');
-      walkTable = '<div class="card"><h2>Обход групп за период</h2><div class="tbl-wrap"><table><thead><tr>' +
+      walkTable = '<div class="card" id="sum-sec-walk"><h2>Обход групп за период</h2><div class="tbl-wrap"><table><thead><tr>' +
         '<th title="Группа стада и нормы обхода">Группа</th>' +
         '<th title="Число полевых обходов за период">Обходов</th>' +
         '<th title="Средняя доля жующих среди лежащих коров">Жвачка ср., %</th>' +
@@ -870,7 +1517,7 @@
           '<td title="' + esc(okTitle) + '">' + pct(okCount, rows.length) + '</td>' +
           '<td title="' + esc(stTitle) + '">' + T.fix(stAvg, 1) + '</td></tr>';
       }).join('');
-      manureTable = '<div class="card"><h2>Промывка навоза по группам</h2><div class="tbl-wrap"><table><thead><tr>' +
+      manureTable = '<div class="card" id="sum-sec-manure"><h2>Промывка навоза по группам</h2><div class="tbl-wrap"><table><thead><tr>' +
         '<th title="Группа стада и нормы промывки (Nasco)">Группа</th>' +
         '<th title="Количество промывок навоза за период">Промывок</th>' +
         '<th title="Средняя доля остатка на верхнем сите (' + esc(st.m.sieves[0] || '') + ')">Верх, %</th>' +
@@ -920,7 +1567,7 @@
           '<td title="' + esc(ratTitle) + '">' + (T.isNum(rat) ? T.fix(rat, 1) : '') + '</td>' +
           '<td class="' + (adjCnt ? 'warn' : '') + '" title="' + esc(adjTitle) + '">' + (adjCnt ? adjCnt : '0') + '</td></tr>';
       }).join('');
-      dmTable = '<div class="card"><h2>СВ кормов за период</h2><div class="tbl-wrap"><table><thead><tr>' +
+      dmTable = '<div class="card" id="sum-sec-dm"><h2>СВ кормов за период</h2><div class="tbl-wrap"><table><thead><tr>' +
         '<th title="Корм / траншея или группа TMR">Корм / группа</th>' +
         '<th class="l" title="Культура или вид корма">Вид</th>' +
         '<th title="Количество замеров СВ за период">Замеров</th>' +
@@ -939,19 +1586,74 @@
       return '<button type="button" data-days="' + days + '" class="' + (on ? 'is-on' : '') + '" aria-pressed="' + (on ? 'true' : 'false') + '">' + label + '</button>';
     };
 
-    vEl.innerHTML = '<div class="page-head"><div><a class="back-link only-phone" href="#/history">← К журналу</a><h1>Сводка</h1><p>Средние за период. CV и доля однородных — по замесам с ' + st.p.nMin + ' и более пробами.</p></div>' +
-      (hasAnyData ? '<div class="actions no-print"><button class="btn" type="button" id="sum-xlsx">Скачать Excel</button></div>' : '') + '</div>' +
+    var sumKpisHtml = '';
+    var sumJumpHtml = '';
+    if (body) {
+      var ssRated = ss.filter(function (x) { return x.c.n >= st.p.nMin; });
+      var ssUnifOk = ssRated.filter(function (x) { return x.c.unif === 'Однородно'; }).length;
+      var iaDmiRows = ia.filter(function (c) { return T.isNum(c.dmi); });
+      var iaDmiAvg = avg(iaDmiRows.map(function (c) { return c.dmi; }));
+      var iaRefOk = iaDmiRows.filter(function (c) { return c.verdict === 'В норме'; }).length;
+      var waRumRows = wa.filter(function (x) { return x.c.hasRum; });
+      var waRumOk = waRumRows.filter(function (x) { return x.c.rumVerdict === 'В норме'; }).length;
+      var dmAdjCnt = dma.filter(function (x) { return x.c.needsAdj && !x.row.applied; }).length;
+      sumKpisHtml = '<div class="kpis" style="margin-bottom:14px">' +
+        '<div class="kpi"><span>Просевов TMR</span><b>' + ss.length + '</b><small>' + (ssRated.length ? ('однородных: ' + pct(ssUnifOk, ssRated.length)) : 'за период') + '</small></div>' +
+        '<div class="kpi"><span>Среднее СВ/гол</span><b>' + (T.isNum(iaDmiAvg) ? (T.fix(iaDmiAvg, 1) + '\u00A0кг') : '—') + '</b><small>' + (iaDmiRows.length ? ('ост. в норме: ' + pct(iaRefOk, iaDmiRows.length)) : 'нет замеров с ост.') + '</small></div>' +
+        '<div class="kpi"><span>Обходов групп</span><b>' + wa.length + '</b><small>' + (waRumRows.length ? ('жвачка в норме: ' + pct(waRumOk, waRumRows.length)) : 'за период') + '</small></div>' +
+        '<div class="kpi"><span>Замеров СВ</span><b>' + dma.length + '</b><small>' + (dmAdjCnt ? ('к обновл. в Kepler: ' + dmAdjCnt) : 'отклонений нет') + '</small></div></div>';
+
+      var sumJumps = [
+        [siftCard, 'sum-sec-sift', 'Просевы TMR'],
+        [intakeTable, 'sum-sec-intake', 'Потребление'],
+        [forageTable, 'sum-sec-forage', 'Объёмистые корма'],
+        [walkTable, 'sum-sec-walk', 'Обход групп'],
+        [manureTable, 'sum-sec-manure', 'Промывка навоза'],
+        [dmTable, 'sum-sec-dm', 'СВ кормов']
+      ].filter(function (p) { return Boolean(p[0]); });
+      if (sumJumps.length > 1) {
+        sumJumpHtml = '<div class="jump-bar"><div class="jump-pills">' + sumJumps.map(function (p) {
+          return '<button type="button" class="link-pill" data-sum-jump="' + p[1] + '">' + p[2] + '</button>';
+        }).join('') + '</div></div>';
+      }
+    }
+
+    var sumGrpLbl = Array.isArray(period.groups)
+      ? C.formatGroupPickLabel(period.groups, sumGroupsAll, st)
+      : ('все (' + sumGroupsAll.length + ')');
+    vEl.innerHTML = '<div class="fade-in"><div class="page-head"><div><a class="back-link only-phone" href="#/history">← К журналу</a><h1>Сводка</h1><p>Средние за период. CV и доля однородных — по замесам с ' + st.p.nMin + ' и более пробами.</p></div>' +
+      '<div class="actions no-print"><a class="btn" href="#/diag">Диагностика причин →</a>' + (hasAnyData ? '<button class="btn" type="button" id="sum-xlsx">Скачать Excel</button>' : '') + '</div></div>' +
       '<div class="card"><div class="fields"><label class="field"><span>Период с</span><input type="date" id="p-from" value="' + esc(period.from) + '"></label>' +
       '<label class="field"><span>по</span><input type="date" id="p-to" value="' + esc(period.to) + '"></label>' +
-      '<div class="field seg-field"><span>Быстро</span><div class="seg">' + pBtn(30, '30 дней') + pBtn(90, '90 дней') + pBtn(0, 'всё') + '</div></div></div></div>' +
-      (body || '<div class="empty card"><b>За этот период данных нет</b>' + (hasAnyData && period.preset !== 'all' ? 'Попробуйте выбрать другой интервал.<br><br><button class="btn" type="button" id="p-all">Показать за всё время</button>' : '') + '</div>');
+      '<div class="field"><span>Группы</span><button type="button" class="h-flt-btn' + (Array.isArray(period.groups) ? ' is-filtered' : '') + '" id="sum-grp-btn" aria-haspopup="dialog" aria-expanded="false"><span>' + esc(sumGrpLbl) + '</span><span class="th-flt-caret">▾</span></button></div>' +
+      '<div class="field seg-field"><span>Быстро</span><div class="seg">' + pBtn(7, '7 дней') + pBtn(30, '30 дней') + pBtn(90, '90 дней') + pBtn(0, 'всё') + '</div></div></div></div>' +
+      sumKpisHtml + sumJumpHtml +
+      (body || '<div class="empty card"><b>За этот период данных нет</b>' + (hasAnyData && (period.preset !== 'all' || Array.isArray(period.groups)) ? 'Попробуйте выбрать другой интервал или группы.<br><br><button class="btn" type="button" id="p-all">Показать всё</button>' : '') + '</div>') + '</div>';
+
+    $$('[data-sum-jump]', vEl).forEach(function (jb) {
+      jb.onclick = function () {
+        var el = $('#' + jb.dataset.sumJump);
+        if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth' });
+      };
+    });
+
+    if ($('#sum-grp-btn', vEl)) {
+      $('#sum-grp-btn', vEl).onclick = function (e) {
+        e.stopPropagation();
+        C.openGroupFilterPop($('#sum-grp-btn', vEl), sumGroupsAll, period.groups, st, function (nextSel) {
+          period.groups = nextSel;
+          viewSummary();
+        });
+      };
+    }
 
     if ($('#sum-xlsx')) {
       $('#sum-xlsx').onclick = function () {
         C.runExcelDownload($('#sum-xlsx'), {
           from: period.from, to: period.to,
-          sections: ['tmr', 'forage', 'dm', 'intake', 'walk', 'manure'],
-          filterGroups: false, groups: []
+          sections: ['tmr', 'forage', 'dm', 'intake', 'walk', 'manure', 'events', 'kepler'],
+          filterGroups: Array.isArray(period.groups),
+          groups: Array.isArray(period.groups) ? period.groups.slice() : []
         });
       };
     }
@@ -967,16 +1669,11 @@
         var n = +b.dataset.days;
         period.to = '';
         period.preset = n ? String(n) : 'all';
-        if (n) {
-          var d = new Date(Date.now() - n * 86400000);
-          period.from = d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-        } else {
-          period.from = '';
-        }
+        period.from = n ? C.shiftIsoDays(todayIso(), -(n - 1)) : '';
         viewSummary();
       };
     });
-    if ($('#p-all')) $('#p-all').onclick = function () { period.from = ''; period.to = ''; period.preset = 'all'; viewSummary(); };
+    if ($('#p-all')) $('#p-all').onclick = function () { period.from = ''; period.to = ''; period.preset = 'all'; period.groups = null; viewSummary(); };
   }
 
   V.setHistoryTab = setHistoryTab;

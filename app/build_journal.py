@@ -43,6 +43,7 @@ DYN_N = 30      # замесов на листе «Динамика»
 
 SH_I, SH_J, SH_R, SH_Z, SH_D, SH_S, SH_N = (
     'Инструкция', 'Журнал', 'Отчёт', 'Замесы', 'Динамика', 'Сводка', 'Настройки')
+SH_EV, SH_KP = 'События и меры', 'Кормоцех Kepler'
 
 T_TMR, T_REF, T_CS, T_HL, T_ST = 'Свежий TMR', 'Остатки', 'Кукурузный силос', 'Сенаж', 'Дроблёная солома'
 
@@ -93,7 +94,7 @@ I0 = 4
 I1 = I0 + N_INT - 1
 PC = ['date', 'group', 'heads', 'fed', 'dm', 'ref', 'refdm',
       'refpct', 'feddm', 'asfed', 'dmi', 'avg7', 'dev', 'verdict', 'check', 'comment',
-      'valid', 'full', 'gord', 'gkey']
+      'valid', 'full', 'gord', 'gkey', 'meta']
 PI = {n: i for i, n in enumerate(PC)}
 P_INPUT = ['date', 'group', 'heads', 'fed', 'dm', 'ref', 'refdm', 'comment']
 J_INPUT = ['date', 'group', 'load', 'type', 'point', 'g19', 'g8', 'g4', 'gpan', 'hours', 'refpct',
@@ -353,8 +354,13 @@ def read_source(path):
             src['journal'][r] = d
     if SH_P in wb.sheetnames:
         ws = wb[SH_P]
+        has_meta = PI['meta'] + 1 <= ws.max_column
         for r in range(I0, min(ws.max_row, I1) + 1):
             d = {n: val(ws.cell(r, PI[n] + 1).value) for n in P_INPUT}
+            if has_meta:
+                mv = ws.cell(r, PI['meta'] + 1).value
+                if mv not in (None, ''):
+                    d['meta'] = str(mv)
             d = {k: v for k, v in d.items() if v is not None and v != ''}
             if d:
                 src['intake'][r] = d
@@ -406,7 +412,29 @@ def read_source(path):
     src['rpt_sel'] = wb[SH_R]['B3'].value
     src['dyn_sel'] = wb[SH_D]['B3'].value
     src['sum_from'], src['sum_to'] = val(wb[SH_S]['B3'].value), val(wb[SH_S]['D3'].value)
+    src['events'] = []
+    if SH_EV in wb.sheetnames:
+        ws = wb[SH_EV]
+        for r in range(4, ws.max_row + 1):
+            dt = val(ws.cell(r, 1).value)
+            ttl = val(ws.cell(r, 3).value)
+            if not dt or not ttl:
+                continue
+            src['events'].append({
+                'date': dt,
+                'type': val(ws.cell(r, 2).value) or 'pit_layer',
+                'title': str(ttl),
+                'groups': str(val(ws.cell(r, 4).value) or ''),
+                'mixer': str(val(ws.cell(r, 5).value) or ''),
+                'feed': str(val(ws.cell(r, 6).value) or ''),
+                'is_fix': str(val(ws.cell(r, 7).value) or ''),
+                'note': str(val(ws.cell(r, 8).value) or ''),
+            })
     return src
+
+
+def _is_num_xl(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
 
 
 # ============================================================================
@@ -458,6 +486,8 @@ def build(path, demo=False, src=None):
     sZ = wb.add_worksheet(SH_Z)
     sD = wb.add_worksheet(SH_D)
     sS = wb.add_worksheet(SH_S)
+    sEV = wb.add_worksheet(SH_EV)
+    sKP = wb.add_worksheet(SH_KP)
     sN = wb.add_worksheet(SH_N)
 
     src = src or {}
@@ -842,7 +872,7 @@ def build(path, demo=False, src=None):
               dmi=12, avg7=11, dev=11, verdict=17, check=38, comment=42)
     for n, w in pw.items():
         ws.set_column(PI[n], PI[n], w)
-    ws.set_column(PI['valid'], PI['gkey'], 9, None, {'hidden': True})
+    ws.set_column(PI['valid'], PI['meta'], 9, None, {'hidden': True})
     ws.write(0, 0, 'ПОТРЕБЛЕНИЕ КОРМА', title)
     ws.write(0, 3, 'Одна строка = одна группа за сутки. Пример: 24.11.2026 · ВР гр 6 · 180 голов · роздано 9400 кг · '
                    'СВ 46,5 % · остатки 250 кг.', hint)
@@ -916,6 +946,11 @@ def build(path, demo=False, src=None):
         f['gkey'] = (f'=IF({px("full", r)}=1,{B}&"|"&{px("gord", r)},"")', plain)
         for n, (formula, fmt) in f.items():
             ws.write_formula(r0, PI[n], formula, fmt)
+        meta_v = d.get('meta')
+        if meta_v not in (None, ''):
+            ws.write_string(r0, PI['meta'], str(meta_v), plain)
+        else:
+            ws.write_blank(r0, PI['meta'], None, plain)
     prng = lambda n: (I0 - 1, PI[n], I1 - 1, PI[n])
     ws.data_validation(*prng('date'), {
         'validate': 'date', 'criteria': 'between', 'minimum': datetime.date(2015, 1, 1),
@@ -2100,6 +2135,95 @@ def build(path, demo=False, src=None):
     ws.set_portrait()
     ws.set_paper(9)
     ws.fit_to_pages(1, 0)
+    ws.protect('', PROT)
+
+    # ======================================================================
+    # СОБЫТИЯ И МЕРЫ
+    # ======================================================================
+    ws = sEV
+    for c, w in enumerate([13, 22, 36, 26, 18, 22, 12, 42]):
+        ws.set_column(c, c, w)
+    ws.write('A1', 'СОБЫТИЯ ФЕРМЫ И КОРРЕКТИРУЮЩИЕ МЕРЫ', title)
+    ws.write('A2', 'Маркеры смен корма, погоды, техники и проверенные меры «До → После».', hint)
+    ev_heads = ['Дата', 'Тип события', 'Описание', 'Группы', 'Миксер', 'Корм / яма', 'Мера (До→После)', 'Примечание']
+    for c, h in enumerate(ev_heads):
+        ws.write(2, c, h, F(**HDR))
+    ws.set_row(2, 28)
+    ev_dfmt = F(num_format='dd.mm.yyyy', align='center', **CALC)
+    ev_txt = F(**CALC)
+    for idx_e, ev in enumerate(src.get('events') or []):
+        rr = 3 + idx_e
+        if isinstance(ev.get('date'), datetime.date):
+            ws.write_datetime(rr, 0, ev['date'], ev_dfmt)
+        else:
+            ws.write_string(rr, 0, str(ev.get('date') or ''), ev_txt)
+        ws.write_string(rr, 1, str(ev.get('type_label') or ev.get('type') or ''), ev_txt)
+        ws.write_string(rr, 2, str(ev.get('title') or ''), ev_txt)
+        ws.write_string(rr, 3, str(ev.get('groups') or ''), ev_txt)
+        ws.write_string(rr, 4, str(ev.get('mixer') or ''), ev_txt)
+        ws.write_string(rr, 5, str(ev.get('feed') or ''), ev_txt)
+        ws.write_string(rr, 6, str(ev.get('is_fix') or ''), F(align='center', **CALC))
+        ws.write_string(rr, 7, str(ev.get('note') or ''), ev_txt)
+    ws.freeze_panes(3, 0)
+    ws.set_landscape()
+    ws.set_paper(9)
+    ws.protect('', PROT)
+
+    # ======================================================================
+    # КОРМОЦЕХ KEPLER
+    # ======================================================================
+    ws = sKP
+    for c, w in enumerate([13, 18, 9, 18, 16, 28, 12, 12, 12, 12, 12, 10, 10, 10, 11, 10, 10]):
+        ws.set_column(c, c, w)
+    ws.write('A1', 'ДИСЦИПЛИНА КОРМОЦЕХА (KEPLER)', title)
+    ws.write('A2', 'Суточные сводки замесов process_id: баланс бункера, заполнение и время раздач.', hint)
+    kp_heads = [
+        'Дата', 'Замес (process_id)', 'Режим', 'Миксер', 'Оператор', 'Группы',
+        'Загружено, кг', 'Выгружено, кг', 'План снимка, кг', 'Баланс, кг', 'Бункер, %',
+        'Загр.', '1-я разд.', '2-я разд.', 'Цикл, мин', 'Нулевых выгр.', 'Ошибок датчика',
+    ]
+    for c, h in enumerate(kp_heads):
+        ws.write(2, c, h, F(**HDR))
+    ws.set_row(2, 30)
+    kp_n0 = F(num_format='#,##0', align='right', **CALC)
+    kp_n1 = F(num_format='0.0', align='right', **CALC)
+    for idx_k, kb in enumerate(src.get('kepler') or []):
+        rr = 3 + idx_k
+        if isinstance(kb.get('date'), datetime.date):
+            ws.write_datetime(rr, 0, kb['date'], ev_dfmt)
+        else:
+            ws.write_string(rr, 0, str(kb.get('date') or ''), ev_txt)
+        ws.write_string(rr, 1, str(kb.get('pid') or ''), ev_txt)
+        ws.write_string(rr, 2, str(kb.get('tier') or 'A'), F(align='center', **CALC))
+        ws.write_string(rr, 3, str(kb.get('mixer') or ''), ev_txt)
+        ws.write_string(rr, 4, str(kb.get('oper') or ''), ev_txt)
+        ws.write_string(rr, 5, str(kb.get('groups') or ''), ev_txt)
+        ws.write_number(rr, 6, float(kb.get('load_kg') or 0), kp_n0)
+        ws.write_number(rr, 7, float(kb.get('unl_kg') or 0), kp_n0)
+        if _is_num_xl(kb.get('plan_kg')):
+            ws.write_number(rr, 8, float(kb['plan_kg']), kp_n0)
+        else:
+            ws.write_blank(rr, 8, None, kp_n0)
+        if _is_num_xl(kb.get('resid_kg')):
+            ws.write_number(rr, 9, float(kb['resid_kg']), kp_n0)
+        else:
+            ws.write_blank(rr, 9, None, kp_n0)
+        if _is_num_xl(kb.get('fill_pct')):
+            ws.write_number(rr, 10, float(kb['fill_pct']), kp_n1)
+        else:
+            ws.write_blank(rr, 10, None, kp_n1)
+        ws.write_string(rr, 11, str(kb.get('t0') or ''), F(align='center', **CALC))
+        ws.write_string(rr, 12, str(kb.get('t1') or ''), F(align='center', **CALC))
+        ws.write_string(rr, 13, str(kb.get('t2') or ''), F(align='center', **CALC))
+        if _is_num_xl(kb.get('mix_min')):
+            ws.write_number(rr, 14, float(kb['mix_min']), kp_n0)
+        else:
+            ws.write_blank(rr, 14, None, kp_n0)
+        ws.write_number(rr, 15, int(kb.get('zero_cnt') or 0), kp_n0)
+        ws.write_number(rr, 16, int(kb.get('issues') or 0), kp_n0)
+    ws.freeze_panes(3, 0)
+    ws.set_landscape()
+    ws.set_paper(9)
     ws.protect('', PROT)
 
     sJ.activate()

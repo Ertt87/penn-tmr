@@ -60,6 +60,7 @@ IDI_APPLICATION = 32512
 CMD_OPEN = 1001
 CMD_DATA = 1002
 CMD_LOG = 1003
+CMD_UPDATE = 1005
 CMD_QUIT = 1009
 CMD_ADDR_BASE = 1100
 
@@ -326,6 +327,7 @@ class TrayApp:
                 user32.AppendMenuW(hmenu, MF_STRING | MF_GRAYED | MF_DISABLED, 0, 'Включён VPN (может мешать телефону)')
 
             user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
+            user32.AppendMenuW(hmenu, MF_STRING, CMD_UPDATE, 'Проверить обновления…')
             user32.AppendMenuW(hmenu, MF_STRING, CMD_DATA, 'Открыть папку с базой')
             if self.log_path and os.path.isfile(self.log_path):
                 user32.AppendMenuW(hmenu, MF_STRING, CMD_LOG, 'Открыть лог сервера')
@@ -346,6 +348,8 @@ class TrayApp:
 
         if cmd == CMD_OPEN:
             webbrowser.open(self.local_url)
+        elif cmd == CMD_UPDATE:
+            webbrowser.open(self.local_url + '/#/settings/data')
         elif cmd == CMD_DATA:
             self._open_path(self.data_dir)
         elif cmd == CMD_LOG:

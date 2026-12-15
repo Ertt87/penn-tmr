@@ -70,6 +70,7 @@ def main():
     win_net.configure_console()
     try:
         args = sys.argv[1:]
+        state.LAUNCH_ARGS = list(args)
         no_browser = ('--no-browser' in args) or bool(os.environ.get('TMR_NO_BROWSER'))
         no_tray = ('--no-tray' in args) or bool(os.environ.get('TMR_NO_TRAY'))
         data_arg = arg_value(args, '--data')
@@ -151,8 +152,23 @@ def main():
             if httpd is None:
                 sys.exit('Не удалось открыть ни один порт. Укажите свободный в config.json ("port").')
             port = httpd.server_address[1]
+            tray_ref = [None]
+
+            def _request_shutdown():
+                t_app = tray_ref[0]
+                if t_app is not None:
+                    try:
+                        t_app.stop()
+                    except Exception:
+                        pass
+                threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+            state.SHUTDOWN_HOOK = _request_shutdown
             win_net._write_instance_port(port)
             threading.Thread(target=win_net._backup_loop, args=(stop_bg,), daemon=True).start()
+            if not os.environ.get('TMR_NO_UPDATE_CHECK') and not os.environ.get('TMR_QUIET'):
+                from srv import updater as _updater
+                threading.Thread(target=_updater.start_background_check_loop, args=(stop_bg,), daemon=True).start()
             addrs, vpn = phone_addresses()
             state.NET_INFO['port'] = port
             state.NET_INFO['addrs'] = addrs
@@ -193,6 +209,7 @@ def main():
                         on_quit=lambda: threading.Thread(target=httpd.shutdown, daemon=True).start(),
                         refresh_addrs=get_cached_phone_addresses,
                     )
+                    tray_ref[0] = tray_app
                     try:
                         tray_app.run()
                     finally:

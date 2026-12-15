@@ -1,0 +1,720 @@
+/* Экран диагностики МТФ (матрица причин + дисциплина кормоцеха Kepler). */
+(function (root) {
+  'use strict';
+  var T = root.TMR, S = root.Store, U = root.UI, V = root.Views, C = V._;
+  var $ = U.$, $$ = U.$$, esc = U.esc, todayIso = U.todayIso, shortDate = U.shortDate;
+
+  var diagTab = 'diag';       // 'diag' | 'kepler'
+  var diagDays = 14;          // 7 | 14
+  var cellMetric = 'status';  // 'status' | 'dmi' | 'ref' | 'mixer'
+  var diagGroups = null;      // null = все группы
+  var onlyBadGroups = false;
+  var activeRootId = null;
+  var activeEventId = null;
+  var selectedKey = '';
+  var showEventForm = false;
+  var evDraft = null;
+  var showBriefModal = false;
+  var briefCopied = false;
+
+  var kOper = 'all';
+  var kMixer = 'all';
+  var kBoardMode = 'oper';    // 'oper' | 'mixer'
+  var kOnlyBadBatches = true;
+  var kExpandedBatchId = null;
+  var kForceTierA = false;
+  var kCaps = null;
+  var kSyncBusy = false;
+  var kSyncMsg = '';
+
+  C.onReset(function () {
+    showEventForm = false;
+    showBriefModal = false;
+    briefCopied = false;
+    activeRootId = null;
+    activeEventId = null;
+  });
+
+  function setDiagTab(t) {
+    diagTab = (t === 'kepler') ? 'kepler' : 'diag';
+  }
+
+  function cellToneAndText(c, metric) {
+    if (!c || c.status === 'empty') return { cls: 'is-empty', txt: '—', dots: '' };
+    var cls = c.status === 'confounder' ? 'is-info'
+      : (c.status === 'bad' ? 'is-bad' : (c.status === 'warn' ? 'is-warn' : 'is-good'));
+    var txt = '—';
+    if (c.status === 'confounder' && metric === 'status') {
+      txt = '⇄ ' + (T.isNum(c.prevHeads) ? c.prevHeads + '→' : '') + (T.isNum(c.heads) ? c.heads : '');
+    } else if (metric === 'status') {
+      txt = T.isNum(c.dmiDev) && c.dmiDev <= -5 ? T.signed(c.dmiDev, 0) + '%'
+        : (T.isNum(c.dmi) ? T.fix(c.dmi, 1) : (T.isNum(c.fillPct) ? T.fmt(c.fillPct, 0) + '%' : 'ок'));
+    } else if (metric === 'dmi') {
+      txt = T.isNum(c.dmiDev) ? T.signed(c.dmiDev, 1) + '%' : '—';
+      if (c.status !== 'confounder') {
+        cls = !T.isNum(c.dmiDev) ? 'is-empty' : (c.dmiDev <= -8 ? 'is-bad' : (c.dmiDev <= -5 ? 'is-warn' : 'is-good'));
+      }
+    } else if (metric === 'ref') {
+      txt = T.isNum(c.refPct) ? T.fix(c.refPct, 1) + '%' : '—';
+      cls = !T.isNum(c.refPct) ? 'is-empty'
+        : ((c.refPct < c.refNorm[0] || c.refPct > c.refNorm[1] + 0.8) ? 'is-bad'
+          : (c.refPct > c.refNorm[1] ? 'is-warn' : 'is-good'));
+    } else {
+      txt = T.isNum(c.fillPct) ? T.fmt(c.fillPct, 0) + '%' : '—';
+      cls = !T.isNum(c.fillPct) ? 'is-empty'
+        : ((c.fillPct > 95 || c.fillPct < 30) ? 'is-bad'
+          : ((c.fillPct > 85 || c.fillPct < 40) ? 'is-warn' : 'is-good'));
+    }
+    var dots = [];
+    if (c.sift) dots.push('<i class="dc-dot ' + (c.sift.c.unif === 'Неоднородно' ? 'is-bad' : 'is-sift') + '" title="Просев: CV ' + T.fix(c.sift.c.worst, 1) + '%"></i>');
+    if (c.walk) dots.push('<i class="dc-dot ' + (c.walk.c.level !== 'good' ? 'is-warn' : 'is-good') + '" title="Обход группы"></i>');
+    if (c.manure) dots.push('<i class="dc-dot ' + (c.manure.c.verdict !== 'В норме' || c.manure.c.starchHigh ? 'is-bad' : 'is-good') + '" title="Промывка навоза"></i>');
+    if (c.confidence > 0 && c.confidence < 55) dots.push('<span class="dc-approx" title="Оценочные данные Kepler (' + c.confidence + '%)">≈</span>');
+    return { cls: cls, txt: txt, dots: dots.join('') };
+  }
+
+  function renderInspector(c, diag, st) {
+    if (!c) return '<div class="card empty"><b>Выберите ячейку матрицы</b>Нажмите на любой день группы в таблице, чтобы увидеть причины, замеры и ссылки.</div>';
+    var badgeCls = c.status === 'confounder' ? '' : (c.status === 'bad' ? 'bad' : (c.status === 'warn' ? 'warn' : (c.status === 'good' ? 'good' : '')));
+    var badgeTxt = c.status === 'confounder' ? 'конфаундер' : (c.status === 'bad' ? 'критично' : (c.status === 'warn' ? 'проверить' : (c.status === 'good' ? 'в норме' : 'нет замеров')));
+    var nearEvs = (diag.events || []).filter(function (ev) {
+      var df = T.dayNum(c.date) - T.dayNum(ev.date);
+      return df >= 0 && df <= 3 && (!ev.groups || !ev.groups.length || ev.groups.indexOf(c.group) >= 0);
+    });
+
+    var why = 'Отклонений по доступным замерам этой даты не зафиксировано.';
+    var whyCls = c.status === 'good' ? 'good' : '';
+    if (c.confounder === 'regroup') {
+      why = c.qualityNote + ' Исключено фильтром конфаундеров — не является сбоем корма или миксера.';
+      whyCls = '';
+    } else if (c.confidence > 0 && c.confidence < 55 && T.isNum(c.dmiDev) && c.dmiDev <= -5) {
+      why = (c.qualityNote || 'Данные основаны на неполных снимках или оценочной выгрузке Kepler.') + ' Проверьте исходные цифры в Kepler.';
+      whyCls = 'warn';
+    } else if (T.isNum(c.fillPct) && c.fillPct > 85 && c.sift && c.sift.c.unif === 'Неоднородно') {
+      why = 'Перегруз миксера ' + c.mixer + ' (' + T.fmt(c.fillPct, 0) + ' %) совпал с неоднородным просевом (CV ' + T.fix(c.sift.c.worst, 1) + ' %).';
+      whyCls = 'bad';
+    } else if (T.isNum(c.dmiDev) && c.dmiDev <= -5) {
+      why = 'Потребление ниже 7-дневного среднего (' + T.signed(c.dmiDev, 1) + ' %, потери −' + c.lostDmKg + ' кг СВ).' +
+        (c.qualityNote ? ' ' + c.qualityNote : '');
+      whyCls = c.dmiDev < -8 ? 'bad' : 'warn';
+    } else if (c.status === 'bad' || c.status === 'warn') {
+      why = 'Зафиксировано отклонение в замерах или графике раздачи. Проверьте показатели ниже.';
+      whyCls = c.status;
+    }
+
+    var hmFmt = function (t) { return t || '—'; };
+    return '<div class="card diag-insp">' +
+      '<div class="card-head"><div><small class="muted">' + esc(T.ruDate(c.date)) + ' · ' + esc(c.stageLabel) + (T.isNum(c.heads) ? ' · ' + T.fmt(c.heads, 0) + '\u00A0гол.' : '') + '</small>' +
+      '<h2><a href="#/group/' + encodeURIComponent(c.group) + '">' + esc(c.group) + '</a></h2></div>' +
+      '<div class="actions">' + (c.confidence > 0 ? '<span class="tag" title="Достоверность расчёта">дост.\u00A0' + c.confidence + '%</span>' : '') +
+      '<span class="tag ' + badgeCls + '">' + badgeTxt + '</span></div></div>' +
+      '<div class="insight ' + whyCls + '" style="margin-bottom:12px"><p>' + esc(why) + '</p></div>' +
+      '<div class="gm-grid" style="margin-bottom:10px">' +
+        '<div class="gm-cell"><span>Потребление СВ</span><b>' + (T.isNum(c.dmi) ? T.fix(c.dmi, 1) + '\u00A0кг' : '—') + '</b>' +
+        '<small>' + (T.isNum(c.dmiDev) ? 'к 7-дн.: ' + T.signed(c.dmiDev, 1) + '\u00A0%' : 'нет остатков') + '</small></div>' +
+        '<div class="gm-cell"><span>Остатки (цель ' + T.fmt(c.refNorm[0], 1) + '–' + T.fmt(c.refNorm[1], 1) + '%)</span><b>' + (T.isNum(c.refPct) ? T.fix(c.refPct, 1) + '\u00A0%' : '—') + '</b>' +
+        '<small>' + (c.lostDmKg > 0 ? 'потери −' + c.lostDmKg + '\u00A0кг СВ' : 'в допуске/н.д.') + '</small></div>' +
+        '<div class="gm-cell"><span>Миксер</span><b>' + (T.isNum(c.fillPct) ? T.fmt(c.fillPct, 0) + '\u00A0%' : '—') + '</b>' +
+        '<small>' + esc(c.mixer || 'не указан') + (T.isNum(c.batchKg) ? ' · ' + T.fmt(c.batchKg, 0) + '\u00A0кг' : '') + '</small></div>' +
+        '<div class="gm-cell"><span>График (Kepler)</span><b>' + (c.kepler ? hmFmt(c.kepler.dl.t1Fact) : '—') + '</b>' +
+        '<small>' + (c.kepler ? ('сдвиг ' + (c.delayT1 >= 0 ? '+' : '') + c.delayT1 + 'м' + (c.missedT2 ? ' · пропуск 2-й' : (c.kepler.dl.t2Fact ? ' · 2-я ' + c.kepler.dl.t2Fact : ''))) : 'нет раздачи Kepler') + '</small></div>' +
+      '</div>' +
+      '<div class="small" style="display:grid;gap:5px;border-top:1px solid var(--soft);padding-top:8px">' +
+        '<div><b>Просев TMR:</b> ' + (c.sift ? ('CV ' + T.fix(c.sift.c.worst, 1) + '\u00A0% · ' + esc(c.sift.c.unif) + ' · ' + esc(c.sift.c.struct)) : 'нет за этот день') + '</div>' +
+        '<div><b>Обход группы:</b> ' + (c.walk ? ((c.walk.c.hasRum ? 'жвачка ' + T.fix(c.walk.c.rumPct, 0) + '\u00A0% · ' : '') + (c.walk.c.hasScore ? 'навоз ' + T.fix(c.walk.c.scoreAvg, 2) + '\u00A0б.' : '')) : 'нет за этот день') + '</div>' +
+        '<div><b>Промывка навоза:</b> ' + (c.manure ? ('верх ' + T.fix(c.manure.c.p[0], 1) + '\u00A0%' + (T.isNum(c.manure.m.starch) ? ' · крахмал ' + T.fmt(c.manure.m.starch, 1) + '\u00A0%' : '')) : 'нет за этот день') + '</div>' +
+      '</div>' +
+      (nearEvs.length ? '<div style="margin-top:10px;display:grid;gap:5px">' + nearEvs.map(function (ev) {
+        return '<div class="alert-row warn"><span class="alert-txt"><b>' + esc(shortDate(ev.date)) + ' · ' + esc(T.EVENT_TYPE_LABEL[ev.eventType] || ev.eventType) + ':</b> ' + esc(ev.title) + '</span></div>';
+      }).join('') + '</div>' : '') +
+      '<div class="actions" style="margin-top:12px">' +
+        '<a class="btn btn-sm" href="#/group/' + encodeURIComponent(c.group) + '">Карточка группы →</a>' +
+        '<button type="button" class="btn btn-sm" data-insp-fix="' + esc(c.group) + '|' + esc(c.date) + '">＋ Записать меру</button>' +
+      '</div></div>';
+  }
+
+  function renderDiagMain(diag, st) {
+    var fixHtml = '';
+    if (diag.fixEffects && diag.fixEffects.length) {
+      fixHtml = '<div class="card" style="border-left:6px solid var(--good)"><div class="card-head"><h2>Контроль эффекта принятых мер (До → После)</h2><small class="muted">Окно 3 дня до меры против 0–2 дней после</small></div>' +
+        '<div class="grid cols-2">' + diag.fixEffects.map(function (fe) {
+          var stLbl = fe.status === 'confirmed' ? '<span class="tag good">эффект подтверждён</span>'
+            : (fe.status === 'partial' ? '<span class="tag warn">частичный отклик</span>' : '<span class="tag">ожидание 24–48 ч</span>');
+          return '<div class="g-m"><div style="display:flex;justify-content:space-between;gap:6px;align-items:center;flex-wrap:wrap"><b>' + esc(shortDate(fe.date) + ' · ' + fe.title) + '</b>' + stLbl + '</div>' +
+            '<small style="margin-top:6px">' +
+            (T.isNum(fe.beforeDev) || T.isNum(fe.afterDev) ? ('Откл. DMI: ' + (T.isNum(fe.beforeDev) ? T.signed(fe.beforeDev, 1) + '%' : '—') + ' → ' + (T.isNum(fe.afterDev) ? T.signed(fe.afterDev, 1) + '%' : '—') + ' · ') : '') +
+            (T.isNum(fe.beforeFill) || T.isNum(fe.afterFill) ? ('Бункер: ' + (T.isNum(fe.beforeFill) ? fe.beforeFill + '%' : '—') + ' → ' + (T.isNum(fe.afterFill) ? fe.afterFill + '%' : '—') + ' · ') : '') +
+            (T.isNum(fe.beforeCv) || T.isNum(fe.afterCv) ? ('CV: ' + (T.isNum(fe.beforeCv) ? T.fix(fe.beforeCv, 1) + '%' : '—') + ' → ' + (T.isNum(fe.afterCv) ? T.fix(fe.afterCv, 1) + '%' : '—')) : '') +
+            '</small></div>';
+        }).join('') + '</div></div>';
+    }
+
+    var roots = diag.roots || [];
+    var activeRoot = roots.filter(function (r) { return r.id === activeRootId; })[0] || null;
+    var activeEv = (diag.events || []).filter(function (e) { return e.id === activeEventId; })[0] || null;
+
+    var highlightSet = {};
+    if (activeRoot) activeRoot.cellKeys.forEach(function (k) { highlightSet[k] = true; });
+    var lagDatesSet = {};
+    if (activeEv) {
+      var dn = T.dayNum(activeEv.date);
+      [0, 1, 2].forEach(function (off) { lagDatesSet[T.isoFromDayNum(dn + off)] = true; });
+    }
+
+    var rootsSection = '<section class="diag-sec"><div class="sec-head"><div><h2>Коренные причины (по потерям кг СВ/сут)</h2>' +
+      '<p class="muted small" style="margin:2px 0 0">Суммарный риск: <b>−' + diag.totalLostDmKg + '\u00A0кг СВ/сут</b>' +
+      (diag.totalMilkRiskKg > 0 ? ' (~' + diag.totalMilkRiskKg + '\u00A0кг молока/сут)' : '') +
+      (diag.confounders.length ? ' · исключено перегруппировок: ' + diag.confounders.length : '') + '</p></div>' +
+      '<div class="actions">' + (activeRoot ? '<button type="button" class="btn btn-sm" id="d-clear-root">Сбросить подсветку</button>' : '') + '</div></div>' +
+      (roots.length ? '<div class="rc-grid">' + roots.map(function (rc) {
+        var on = activeRootId === rc.id;
+        var tCls = rc.level === 'bad' ? 'bad' : (rc.level === 'warn' ? 'warn' : '');
+        return '<div class="card rc-card ' + tCls + (on ? ' is-on' : '') + '" data-rc="' + esc(rc.id) + '" tabindex="0" role="button">' +
+          '<div class="rc-top"><span class="tag ' + tCls + '">' + esc(rc.kind) + '</span><span class="small muted">дост. ' + rc.confidence + '%</span></div>' +
+          '<h3>' + esc(rc.title) + '</h3>' +
+          (rc.lostDmKg > 0 ? '<div class="rc-loss">Потери: −' + rc.lostDmKg + '\u00A0кг СВ/сут' + (rc.milkRiskKg ? ' · риск ~' + rc.milkRiskKg + '\u00A0кг молока' : '') + '</div>' : '') +
+          '<p class="small">' + esc(rc.chain) + '</p>' +
+          '<div class="rc-proof"><b>Проверка:</b> ' + esc(rc.diffProof) + '</div>' +
+          '<div class="rc-foot"><span><b>Шаг:</b> ' + esc(rc.action) + '</span>' +
+          '<button type="button" class="link-pill" data-rc-fix="' + esc(rc.id) + '">＋ Мера</button></div>' +
+        '</div>';
+      }).join('') + '</div>' : '<div class="card empty"><b>Системных коренных причин не обнаружено</b>Отклонения за последние ' + diagDays + ' дн. либо единичны, либо ещё не внесены замеры потребления и просевов.</div>') +
+    '</section>';
+
+    var evByDate = {};
+    (diag.events || []).forEach(function (ev) {
+      if (!evByDate[ev.date]) evByDate[ev.date] = [];
+      evByDate[ev.date].push(ev);
+    });
+
+    var formHtml = '';
+    if (showEventForm) {
+      var ed = evDraft || { date: diag.anchorDate || todayIso(), eventType: 'pit_layer', title: '', group: '', mixer: '', feed: '', isFix: false, note: '' };
+      formHtml = '<div class="diag-ev-form"><div class="fields">' +
+        '<label class="field"><span>Дата</span><input type="date" id="ev-date" value="' + esc(ed.date) + '"></label>' +
+        '<label class="field"><span>Тип события</span><select id="ev-type">' + T.EVENT_TYPES.map(function (p) {
+          return '<option value="' + p[0] + '"' + (ed.eventType === p[0] ? ' selected' : '') + '>' + esc(p[1]) + '</option>';
+        }).join('') + '</select></label>' +
+        '<label class="field wide"><span>Описание события или меры</span><input type="text" id="ev-title" value="' + esc(ed.title) + '" placeholder="Например: Вскрыли новый слой Ямы 1 или Разделили замес RMH"></label>' +
+        '<label class="field"><span>Группа (или все)</span><select id="ev-group"><option value="">Все подходящие</option>' + (diag.groups || []).map(function (g) {
+          return '<option value="' + esc(g) + '"' + (ed.group === g ? ' selected' : '') + '>' + esc(g) + '</option>';
+        }).join('') + '</select></label>' +
+        '<label class="field"><span>Миксер</span><select id="ev-mixer"><option value="">— не привязан —</option>' + (st.mixers || []).map(function (m) {
+          return '<option value="' + esc(m) + '"' + (ed.mixer === m ? ' selected' : '') + '>' + esc(m) + '</option>';
+        }).join('') + '</select></label>' +
+        '<label class="field wide"><span>Примечание (необязательно)</span><input type="text" id="ev-note" value="' + esc(ed.note) + '"></label>' +
+      '</div><div class="actions" style="margin-top:10px;justify-content:space-between">' +
+        '<label class="mark' + (ed.isFix ? ' is-on' : '') + '" id="ev-fix-lbl"><input type="checkbox" id="ev-isfix"' + (ed.isFix ? ' checked' : '') + '> Это корректирующая мера (проверить «До → После»)</label>' +
+        '<div class="actions"><button type="button" class="btn btn-sm" id="ev-cancel">Отмена</button><button type="button" class="btn btn-sm btn-primary" id="ev-save">Сохранить маркер</button></div>' +
+      '</div></div>';
+    }
+
+    var allDiagGroups = (diag.groups || []).slice();
+    if (Array.isArray(diagGroups)) {
+      diagGroups = diagGroups.filter(function (g) { return allDiagGroups.indexOf(g) >= 0; });
+      if (diagGroups.length === allDiagGroups.length && C.sameSet(diagGroups, allDiagGroups)) diagGroups = null;
+    }
+    var filtGroups = allDiagGroups.filter(function (g) {
+      if (Array.isArray(diagGroups) && diagGroups.indexOf(g) < 0) return false;
+      if (onlyBadGroups) {
+        return diag.dates.some(function (d) {
+          var c = diag.cells[g + '|' + d];
+          return c && (c.status === 'bad' || c.status === 'warn' || c.status === 'confounder');
+        });
+      }
+      return true;
+    });
+    var diagGrpLbl = Array.isArray(diagGroups)
+      ? ('Группы: ' + C.formatGroupPickLabel(diagGroups, allDiagGroups, st))
+      : ('Группы: все (' + allDiagGroups.length + ')');
+
+    var dates = diag.dates || [];
+    if (!selectedKey && filtGroups.length && dates.length) {
+      var cand = null;
+      roots.some(function (r) { if (r.focusGroup && r.focusDate) { cand = r.focusGroup + '|' + r.focusDate; return true; } return false; });
+      selectedKey = (cand && diag.cells[cand]) ? cand : (filtGroups[0] + '|' + dates[dates.length - 1]);
+    }
+    var selCell = diag.cells[selectedKey] || (filtGroups.length && dates.length ? diag.cells[filtGroups[0] + '|' + dates[dates.length - 1]] : null);
+
+    var evInfoHtml = '';
+    if (activeEv) {
+      evInfoHtml = '<div class="warn-inline"><div><b>' + esc(shortDate(activeEv.date) + ' · ' + (T.EVENT_TYPE_LABEL[activeEv.eventType] || activeEv.eventType)) + ':</b> ' + esc(activeEv.title) +
+        (activeEv.note ? ' <span class="muted">(' + esc(activeEv.note) + ')</span>' : '') + ' · подсвечен лаг 0–2 дн.</div>' +
+        '<div class="actions">' + (activeEv.id ? '<button type="button" class="btn btn-sm btn-danger" data-ev-del="' + esc(activeEv.id) + '">Удалить</button>' : '') +
+        '<button type="button" class="btn btn-sm" id="d-clear-ev">Скрыть лаг</button></div></div>';
+    }
+
+    var matrixCard = '<div class="card">' +
+      '<div class="card-head" style="gap:8px">' +
+        '<div class="seg" style="flex:0 1 auto">' +
+          [['status', 'Сводный'], ['dmi', 'DMI %'], ['ref', 'Остатки %'], ['mixer', 'Миксер %']].map(function (m) {
+            return '<button type="button" data-dmetric="' + m[0] + '"' + (cellMetric === m[0] ? ' class="is-on"' : '') + '>' + m[1] + '</button>';
+          }).join('') +
+        '</div>' +
+        '<div class="actions">' +
+          '<button type="button" class="link-pill' + (Array.isArray(diagGroups) ? ' is-on' : '') + '" id="d-grp-flt-btn" aria-haspopup="dialog" aria-expanded="false">' + esc(diagGrpLbl) + ' ▾</button>' +
+          '<button type="button" class="link-pill' + (onlyBadGroups ? ' is-on' : '') + '" id="d-only-bad">Только сбои</button>' +
+          '<button type="button" class="btn btn-sm" id="d-toggle-ev">' + (showEventForm ? 'Скрыть форму' : '＋ Событие / мера') + '</button>' +
+        '</div>' +
+      '</div>' +
+      formHtml + evInfoHtml +
+      (filtGroups.length && dates.length ? (
+        '<div class="tbl-wrap"><table class="diag-matrix"><thead><tr><th>Группа / события</th>' +
+        dates.map(function (dIso) {
+          var evs = evByDate[dIso] || [];
+          var isLag = Boolean(lagDatesSet[dIso]);
+          return '<th class="' + (isLag ? 'is-lag' : '') + '"><div>' + esc(shortDate(dIso)) + '</div>' +
+            (evs.length ? '<div class="dm-ev-list">' + evs.map(function (ev) {
+              var on = activeEventId === ev.id;
+              return '<button type="button" class="link-pill' + (on ? ' is-on' : '') + '" data-evid="' + esc(ev.id) + '" title="' + esc(ev.title) + '">★ ' + esc((T.EVENT_TYPE_LABEL[ev.eventType] || '').split(' ')[0]) + '</button>';
+            }).join('') + '</div>' : '') +
+          '</th>';
+        }).join('') + '</tr></thead><tbody>' +
+        filtGroups.map(function (g) {
+          var gtLbl = T.GROUP_TYPE_LABEL[T.groupTypeFor(g, st)] || 'Дойные';
+          return '<tr><td class="l"><b>' + esc(g) + '</b><small class="muted" style="display:block;font-size:11.5px">' + esc(gtLbl) + '</small></td>' +
+            dates.map(function (dIso) {
+              var key = g + '|' + dIso;
+              var cell = diag.cells[key];
+              var vis = cellToneAndText(cell, cellMetric);
+              var isSel = selectedKey === key;
+              var isMatch = Boolean(highlightSet[key]);
+              var isDim = Boolean(activeRoot && !isMatch);
+              var isLag = Boolean(lagDatesSet[dIso]);
+              return '<td class="' + (isLag ? 'is-lag' : '') + '">' +
+                '<button type="button" class="dc-btn ' + vis.cls + (isSel ? ' is-sel' : '') + (isMatch ? ' is-match' : '') + (isDim ? ' is-dim' : '') + '" data-dcell="' + esc(key) + '">' +
+                  '<span>' + esc(vis.txt) + '</span>' +
+                  (vis.dots ? '<span class="dc-dots">' + vis.dots + '</span>' : '') +
+                '</button></td>';
+            }).join('') + '</tr>';
+        }).join('') + '</tbody></table></div>'
+      ) : '<div class="empty"><b>Нет строк для матрицы</b>Уберите фильтр или внесите данные за выбранный период.</div>') +
+      '<div class="small muted" style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;padding-top:8px;border-top:1px solid var(--soft)">' +
+        '<span><i class="dc-dot is-sift"></i> просев</span>' +
+        '<span><i class="dc-dot is-good"></i> обход/норма</span>' +
+        '<span><i class="dc-dot is-bad"></i> отклонение в замере</span>' +
+        '<span><b>⇄</b> перевод голов (конфаундер) · <b>≈</b> оценочно Kepler · ★ — окно лага 0–2 дн.</span>' +
+      '</div></div>';
+
+    return fixHtml + rootsSection +
+      '<div class="cols diag-cols"><div>' + matrixCard + '</div><aside>' + renderInspector(selCell, diag, st) + '</aside></div>';
+  }
+
+  function renderKeplerSchedSvg(series) {
+    if (!series || !series.length) return '<div class="empty">Нет данных о времени раздачи в Kepler</div>';
+    var svgW = 540, svgH = 210, padL = 42, padR = 14, padT = 18, padB = 26;
+    var plotW = svgW - padL - padR, plotH = svgH - padT - padB;
+    var yOf = function (m) { return padT + (90 - Math.max(-90, Math.min(90, m))) / 180 * plotH; };
+    var bars = series.map(function (pt, idx) {
+      var x = padL + (series.length > 1 ? idx / (series.length - 1) * (plotW - 28) + 14 : plotW / 2);
+      var y0 = yOf(0), y1 = yOf(pt.delayT1 || 0), h1 = Math.max(3, Math.abs(y1 - y0));
+      var c1 = Math.abs(pt.delayT1) > 45 ? 'var(--bad)' : (Math.abs(pt.delayT1) > 30 ? 'var(--corn)' : 'var(--green)');
+      var y2 = yOf(pt.delayT2 || 0), h2 = Math.max(3, Math.abs(y2 - y0));
+      var c2 = pt.missedT2 ? 'var(--bad)' : (Math.abs(pt.delayT2) > 30 ? 'var(--corn)' : 'var(--green-2)');
+      var tip = shortDate(pt.date) + ' · ' + pt.groupLabel + ': 1-я ' + (pt.delayT1 >= 0 ? '+' : '') + pt.delayT1 + 'м' +
+        (pt.missedT2 ? ', ПРОПУСК 2-й!' : (pt.t2 ? ', 2-я ' + (pt.delayT2 >= 0 ? '+' : '') + pt.delayT2 + 'м' : ''));
+      return '<g class="ch-pt" data-tip="' + esc(tip) + '">' +
+        '<rect x="' + (x - 9).toFixed(1) + '" y="' + Math.min(y0, y1).toFixed(1) + '" width="8" height="' + h1.toFixed(1) + '" rx="2" fill="' + c1 + '"/>' +
+        (pt.t2 || pt.missedT2 ? '<rect x="' + (x + 1).toFixed(1) + '" y="' + Math.min(y0, y2).toFixed(1) + '" width="8" height="' + h2.toFixed(1) + '" rx="2" fill="' + c2 + '" opacity="0.85"/>' : '') +
+        (pt.missedT2 ? '<text x="' + x.toFixed(1) + '" y="14" text-anchor="middle" font-size="12" font-weight="bold" fill="var(--bad)">✕2</text>' : '') +
+        '<text x="' + x.toFixed(1) + '" y="' + (svgH - 6) + '" text-anchor="middle" font-size="12" fill="var(--muted)">' + esc(shortDate(pt.date)) + '</text></g>';
+    }).join('');
+    return '<svg viewBox="0 0 ' + svgW + ' ' + svgH + '" style="width:100%;height:auto">' +
+      '<rect x="' + padL + '" y="' + yOf(30).toFixed(1) + '" width="' + plotW + '" height="' + (yOf(-30) - yOf(30)).toFixed(1) + '" fill="rgba(34,107,65,0.1)"/>' +
+      '<line x1="' + padL + '" y1="' + yOf(0).toFixed(1) + '" x2="' + (svgW - padR) + '" y2="' + yOf(0).toFixed(1) + '" stroke="var(--line)" stroke-width="1.5"/>' +
+      '<text x="4" y="' + (yOf(60) + 4).toFixed(1) + '" font-size="12" fill="var(--muted)">+60</text>' +
+      '<text x="4" y="' + (yOf(30) + 4).toFixed(1) + '" font-size="12" fill="var(--good)">+30</text>' +
+      '<text x="14" y="' + (yOf(0) + 4).toFixed(1) + '" font-size="12" fill="var(--muted)">0</text>' +
+      '<text x="4" y="' + (yOf(-30) + 4).toFixed(1) + '" font-size="12" fill="var(--muted)">-30</text>' +
+      bars + '</svg>';
+  }
+
+  function renderKeplerMain(ks, st) {
+    var kReady = Boolean(S.state.info && S.state.info.kepler);
+    var isTierB = ks.activeTier === 'B';
+    var pct = function (v) { return T.isNum(v) ? v + '\u00A0%' : '—'; };
+
+    var opers = ks.boardOper.map(function (r) { return r.key; });
+    var mixers = ks.boardMixer.map(function (r) { return r.key; });
+
+    var syncCard = '<div class="card"><div class="card-head"><div><h2>Синхронизация кормоцеха Kepler</h2>' +
+      '<small class="muted">Покрыто дней: ' + ks.coveredDays.length + ' из ' + ks.dates.length + ' · замесов: ' + ks.totalBatchesAll + ' (общих на 2+ гр.: ' + ks.sharedCount + ')' +
+      (ks.fallbackFromIntake ? ' · сейчас показаны данные из ведомостей потребления' : '') + '</small></div>' +
+      '<div class="actions">' +
+        (kReady ? (
+          '<button type="button" class="btn btn-sm" id="k-check-caps">Проверить API</button>' +
+          '<button type="button" class="btn btn-sm btn-primary" id="k-sync-btn"' + (kSyncBusy ? ' disabled' : '') + '>' +
+            (kSyncBusy ? (esc(kSyncMsg) || 'Загружаю…') : ('Догрузить недостающие (' + ks.missingDates.length + ' дн.)')) +
+          '</button>'
+        ) : '<a class="btn btn-sm" href="#/settings">Настроить ключ Kepler →</a>') +
+      '</div></div>' +
+      (kCaps ? '<div class="small muted" style="margin-bottom:8px">Возможности API на ' + esc(kCaps.date) + ': режим <b>Tier ' + esc(kCaps.tier) + '</b> · компоненты в /loads: ' + (kCaps.hasPlannedComponents ? 'да' : 'нет (используются снимки и баланс замеса)') + ' · оператор в API: ' + (kCaps.hasOperator ? 'да' : 'привязка через просевы') + '.</div>' : '') +
+      '<div class="actions" style="justify-content:space-between;flex-wrap:wrap">' +
+        '<div class="actions">' +
+          '<select id="k-oper" style="width:auto;min-height:38px;height:38px"><option value="all">Все смены (' + opers.length + ')</option>' + opers.map(function (op) {
+            return '<option value="' + esc(op) + '"' + (kOper === op ? ' selected' : '') + '>' + esc(op) + '</option>';
+          }).join('') + '</select>' +
+          '<select id="k-mixer" style="width:auto;min-height:38px;height:38px"><option value="all">Все миксеры (' + mixers.length + ')</option>' + mixers.map(function (mx) {
+            return '<option value="' + esc(mx) + '"' + (kMixer === mx ? ' selected' : '') + '>' + esc(mx) + '</option>';
+          }).join('') + '</select>' +
+        '</div>' +
+        (ks.detectedTier === 'B' ? '<label class="mark' + (kForceTierA ? ' is-on' : '') + '"><input type="checkbox" id="k-force-a"' + (kForceTierA ? ' checked' : '') + '> Показать базовый режим Tier A</label>'
+          : '<span class="tag">Режим Tier A (снимки + баланс process_id + мультираздача)</span>') +
+      '</div></div>';
+
+    var kpis = '<div class="kpis" style="margin-bottom:14px">' +
+      '<div class="kpi"><span>' + (isTierB ? 'Дозировка компонентов' : 'Раздача группе (Снимок)') + '</span><b>' + (isTierB ? pct(ks.kpis.compOkPct) : pct(ks.kpis.delivOkPct)) + '</b><small>' + (isTierB ? 'концентраты ±2%, грубые ±3,5%' : (T.isNum(ks.kpis.delivAbsAvg) ? 'ср. откл. ' + T.fix(ks.kpis.delivAbsAvg, 1) + '%' : 'по снимкам/норме')) + '</small></div>' +
+      '<div class="kpi"><span>График раздач (±30м)</span><b>' + pct(ks.kpis.schedOkPct) + '</b><small>пик ' + (ks.kpis.maxDelay >= 0 ? '+' : '') + ks.kpis.maxDelay + 'м · пропусков 2-й: ' + ks.kpis.missedCount + '</small></div>' +
+      '<div class="kpi"><span>Бункер (40–85%)</span><b>' + pct(ks.kpis.fillOkPct) + '</b><small>перегрузов >85%: ' + ks.kpis.fillOver + ' · малых: ' + ks.kpis.fillLow + '</small></div>' +
+      '<div class="kpi"><span>Баланс process_id (±2%)</span><b>' + pct(ks.kpis.residOkPct) + '</b><small>сбоев весов / 0 кг: ' + ks.kpis.sensorIssues + '</small></div>' +
+    '</div>';
+
+    var leftCard = '';
+    if (isTierB && ks.compStats.length) {
+      leftCard = '<div class="card"><h2>Точность дозировки по компонентам</h2><p class="small muted" style="margin:-4px 0 10px">Среднее отклонение факт/план (допуск ±2,0% концентраты, ±3,5% объёмистые).</p>' +
+        ks.compStats.map(function (c) {
+          var cl = Math.max(-14, Math.min(14, c.avgErr));
+          var wP = Math.abs(cl) / 14 * 50, lP = cl >= 0 ? 50 : (50 - wP);
+          var bad = Math.abs(c.avgErr) > c.tol * 1.75, warn = Math.abs(c.avgErr) > c.tol && !bad;
+          return '<div style="margin-bottom:9px"><div style="display:flex;justify-content:space-between;font-size:13px"><b>' + esc(c.name) + ' <small class="muted">(±' + T.fix(c.tol, 1) + '%)</small></b>' +
+            '<b class="' + (bad ? 't-bad' : (warn ? 't-warn' : 't-good')) + '">' + T.signed(c.avgErr, 1) + '% (' + (c.diffKg > 0 ? '+' : '') + c.diffKg + '\u00A0кг)</b></div>' +
+            '<div class="kp-bar"><i class="kp-bar-mid"></i><i class="kp-bar-fill ' + (bad ? 'bad' : (warn ? 'warn' : 'good')) + '" style="left:' + lP.toFixed(1) + '%;width:' + Math.max(1.5, wP).toFixed(1) + '%"></i></div></div>';
+        }).join('') + '</div>';
+    } else {
+      leftCard = '<div class="card"><h2>План снимков Kepler vs Факт раздачи</h2><p class="small muted" style="margin:-4px 0 10px">Сравнение выгрузок с планом из снимка feeding-snapshots по группам.</p>' +
+        (ks.groupPlanStats.length ? ks.groupPlanStats.map(function (gp) {
+          var clsT = Math.abs(gp.errPct) > 4 ? 't-bad' : (Math.abs(gp.errPct) > 2 ? 't-warn' : 't-good');
+          return '<div class="live-row"><div><b>' + esc(gp.group) + '</b><div class="small muted">План ' + T.fmt(gp.plan, 0) + ' → Факт ' + T.fmt(gp.fact, 0) + '\u00A0кг' + (gp.zeroBugs ? ' · 0-кг оценок: ' + gp.zeroBugs : '') + '</div></div>' +
+            '<b class="' + clsT + '">' + T.signed(gp.errPct, 1) + '%</b></div>';
+        }).join('') : '<div class="empty"><b>Планы снимков пока не получены</b>Нажмите «Догрузить недостающие» выше — баланс загрузки и разгрузки замесов рассчитается автоматически.</div>') + '</div>';
+    }
+
+    var rightCard = '<div class="card"><h2>График 1-й (утро) и 2-й (вечер) раздачи</h2><p class="small muted" style="margin:-4px 0 8px">Зелёный коридор ±30 мин от графика или 14-дн. медианы. Метка ✕2 — пропуск 2-й раздачи.</p>' +
+      renderKeplerSchedSvg(ks.schedSeries) + '</div>';
+
+    var bRows = kBoardMode === 'oper' ? ks.boardOper : ks.boardMixer;
+    var boardCard = '<div class="card"><div class="card-head"><h2>Сравнение смен и миксеров</h2>' +
+      '<div class="seg" style="flex:0 0 auto"><button type="button" data-kbmode="oper"' + (kBoardMode === 'oper' ? ' class="is-on"' : '') + '>По операторам</button>' +
+      '<button type="button" data-kbmode="mixer"' + (kBoardMode === 'mixer' ? ' class="is-on"' : '') + '>По миксерам</button></div></div>' +
+      (bRows.length ? '<div class="tbl-wrap"><table><thead><tr><th class="l">' + (kBoardMode === 'oper' ? 'Оператор / смена' : 'Миксер') + '</th><th>Замесов</th><th>' + (isTierB ? 'Дозировка' : 'Раздача') + '</th><th>Бункер 40–85%</th><th>График ±30м</th><th>Баланс ±2%</th><th>Ср. CV</th></tr></thead><tbody>' +
+        bRows.map(function (r) {
+          var sel = (kBoardMode === 'oper' && kOper === r.key) || (kBoardMode === 'mixer' && kMixer === r.key);
+          return '<tr data-kbpick="' + esc(r.key) + '" style="cursor:pointer;' + (sel ? 'background:var(--soft);font-weight:700' : '') + '">' +
+            '<td class="l"><b>' + esc(r.key) + '</b></td><td>' + r.n + '</td>' +
+            '<td class="' + (T.isNum(r.accPct) && r.accPct < 70 ? 'bad' : '') + '">' + pct(r.accPct) + '</td>' +
+            '<td>' + pct(r.fillPct) + '</td><td>' + pct(r.schedPct) + '</td><td>' + pct(r.residPct) + '</td>' +
+            '<td class="' + (T.isNum(r.avgCv) && r.avgCv > st.p.cvLimit ? 'bad' : '') + '">' + (T.isNum(r.avgCv) ? T.fix(r.avgCv, 1) + '\u00A0%' : '—') + '</td></tr>';
+        }).join('') + '</tbody></table></div>' : '<div class="empty">Нет замесов за период</div>') + '</div>';
+
+    var visBatches = ks.batches.filter(function (b) {
+      if (!kOnlyBadBatches) return true;
+      return (T.isNum(b.fillPct) && (b.fillPct > 85 || b.fillPct < 40)) ||
+        Math.abs(b.delayT1) > 30 || Math.abs(b.delayT2) > 30 || b.missedT2 || b.hasSensorIssue ||
+        (T.isNum(b.residualPct) && Math.abs(b.residualPct) > 2) ||
+        b.components.some(function (c) { return Math.abs(c.errPct) > c.tol; }) ||
+        b.deliveries.some(function (dl) { return T.isNum(dl.errPct) && Math.abs(dl.errPct) > 3; });
+    }).slice(0, 20);
+
+    var logCard = '<div class="card"><div class="card-head"><h2>Журнал замесов Kepler <small>(' + visBatches.length + ' из ' + ks.batches.length + ')</small></h2>' +
+      '<button type="button" class="link-pill' + (kOnlyBadBatches ? ' is-on' : '') + '" id="k-only-bad">Только с нарушениями</button></div>' +
+      (visBatches.length ? '<div style="display:grid;gap:8px">' + visBatches.map(function (b) {
+        var exp = kExpandedBatchId === b.id;
+        return '<div class="kp-batch"><button type="button" class="kp-batch-head" data-kbatch="' + esc(b.id) + '">' +
+          '<div><b>' + esc(shortDate(b.date) + ' · ' + b.id + ' → ' + b.groupLabel) + '</b> <small class="muted">(' + esc(b.mixer + ' · ' + b.oper) + ')</small>' +
+          '<div class="small muted">Загружено ' + T.fmt(b.loadKg, 0) + ' кг → Выгружено ' + T.fmt(b.unlKg, 0) + ' кг' +
+          (T.isNum(b.residualKg) ? ' (баланс ' + (b.residualKg > 0 ? '+' : '') + T.fmt(b.residualKg, 0) + ' кг / ' + T.signed(b.residualPct, 1) + '%)' : '') +
+          (T.isNum(b.mixMin) ? ' · цикл ' + T.fmt(b.mixMin, 0) + ' мин' : '') + '</div></div>' +
+          '<div class="actions">' +
+            (b.sharedCount > 1 ? '<span class="tag">Общий на ' + b.sharedCount + ' гр.</span>' : '') +
+            (b.hasSensorIssue ? '<span class="tag bad">Сбой весов / 0 кг</span>' : '') +
+            (b.missedT2 ? '<span class="tag bad">Пропуск 2-й разд.</span>' : '') +
+            (T.isNum(b.fillPct) ? '<span class="tag ' + (b.fillPct > 95 ? 'bad' : (b.fillPct > 85 ? 'warn' : 'good')) + '">Бункер ' + T.fmt(b.fillPct, 0) + '%</span>' : '') +
+            '<span class="link-pill">' + (exp ? 'Скрыть ▲' : 'Детали ▼') + '</span>' +
+          '</div></button>' +
+          (exp ? '<div class="kp-batch-body">' +
+            (b.deliveries.length ? '<div class="tbl-wrap"><table><thead><tr><th class="l">Группа</th><th>План снимка</th><th>Выгрузка</th><th>Откл.</th><th>1-я разд.</th><th>2-я разд.</th></tr></thead><tbody>' +
+              b.deliveries.map(function (dl) {
+                return '<tr><td class="l"><b>' + esc(dl.group) + '</b></td>' +
+                  '<td>' + (T.isNum(dl.planKg) ? T.fmt(dl.planKg, 0) + '\u00A0кг' : '—') + '</td>' +
+                  '<td class="' + (dl.estimated ? 'bad' : '') + '">' + (dl.estimated ? ('оценено ' + T.fmt(dl.effKg, 0) + '\u00A0кг') : (T.fmt(dl.rawKg, 0) + '\u00A0кг')) + '</td>' +
+                  '<td>' + (T.isNum(dl.errPct) ? T.signed(dl.errPct, 1) + '%' : '—') + '</td>' +
+                  '<td>' + esc(dl.t1Fact || '—') + (dl.t1Fact ? ' (' + (dl.delayT1 >= 0 ? '+' : '') + dl.delayT1 + 'м)' : '') + '</td>' +
+                  '<td class="' + (dl.missedT2 ? 'bad' : '') + '">' + (dl.missedT2 ? 'ПРОПУЩЕНА' : (dl.t2Fact ? esc(dl.t2Fact) + ' (' + (dl.delayT2 >= 0 ? '+' : '') + dl.delayT2 + 'м)' : '—')) + '</td></tr>';
+              }).join('') + '</tbody></table></div>' : '') +
+            (isTierB && b.components.length ? '<div class="tbl-wrap" style="margin-top:8px"><table><thead><tr><th class="l">Компонент</th><th>План, кг</th><th>Факт, кг</th><th>Допуск</th><th>Откл.</th></tr></thead><tbody>' +
+              b.components.map(function (c) {
+                var cc = Math.abs(c.errPct) > c.tol * 1.75 ? 'bad' : (Math.abs(c.errPct) > c.tol ? 'warn' : 'good');
+                return '<tr><td class="l">' + esc(c.name) + '</td><td>' + T.fmt(c.plan, 0) + '</td><td>' + T.fmt(c.fact, 0) + '</td><td>±' + T.fix(c.tol, 1) + '%</td><td class="' + cc + '">' + T.signed(c.errPct, 1) + '%</td></tr>';
+              }).join('') + '</tbody></table></div>' : '') +
+          '</div>' : '') + '</div>';
+      }).join('') + '</div>' : '<div class="empty">Нарушений по выбранным фильтрам нет</div>') + '</div>';
+
+    return syncCard + kpis + '<div class="grid cols-2">' + leftCard + rightCard + '</div>' + boardCard + logCard;
+  }
+
+  function renderBriefingModal(diag) {
+    if (!showBriefModal) return '';
+    var text = T.buildMorningBriefing(diag);
+    var tgReady = Boolean(S.state.info && S.state.info.telegram);
+    return '<div class="brief-backdrop" id="brief-backdrop"><div class="card brief-modal">' +
+      '<div class="card-head"><div><h2>Сводка на планёрку 07:30</h2><small class="muted">Готовый отчёт для Telegram и утреннего разбора.</small></div>' +
+      '<button type="button" class="btn btn-sm" id="brief-close">Закрыть ✕</button></div>' +
+      '<pre class="brief-pre" id="brief-pre">' + esc(text) + '</pre>' +
+      '<div class="actions" style="justify-content:flex-end;margin-top:10px">' +
+        '<button type="button" class="btn btn-sm" id="brief-copy">' + (briefCopied ? 'Скопировано ✓' : 'Скопировать текст') + '</button>' +
+        (tgReady ? '<button type="button" class="btn btn-sm btn-primary" id="brief-tg">Отправить в Telegram</button>' : '') +
+      '</div></div></div>';
+  }
+
+  function runSyncBatch(datesQueue) {
+    if (!datesQueue.length) {
+      kSyncBusy = false;
+      kSyncMsg = '';
+      S.sync().then(function () { viewDiag(); });
+      return;
+    }
+    kSyncBusy = true;
+    kSyncMsg = 'Загружаю (' + datesQueue.length + ' дн.)…';
+    viewDiag();
+    S.api('/api/kepler/sync-range', { dates: datesQueue, author: S.state.user || '' }).then(function (res) {
+      var rem = res.remainingDates || [];
+      return S.sync().then(function () {
+        if (rem.length) {
+          runSyncBatch(rem);
+        } else {
+          kSyncBusy = false;
+          kSyncMsg = '';
+          S.toast('Синхронизация кормоцеха Kepler завершена (режим Tier ' + (res.tier || 'A') + ')');
+          viewDiag();
+        }
+      });
+    }).catch(function (e) {
+      kSyncBusy = false;
+      kSyncMsg = '';
+      S.toast(e.message || 'Ошибка загрузки данных Kepler');
+      viewDiag();
+    });
+  }
+
+  function viewDiag() {
+    var st = S.settings(), vEl = C.getView();
+    var diag = T.diagnoseFarm(S.allData(), st, { days: diagDays, today: todayIso() });
+    var ks = T.analyzeKeplerPeriod(S.keplerDays(), S.sessions(), S.intakes(), st, {
+      days: diagDays, endDate: diag.anchorDate, oper: kOper, mixer: kMixer, forceTierA: kForceTierA
+    });
+
+    var headHtml = '<div class="page-head"><div>' +
+      '<a class="back-link only-phone" href="#/summary">← К сводке</a>' +
+      '<h1>Диагностика МТФ</h1>' +
+      '<p>' + (diag.anchorDate ? ('Окно ' + diagDays + '\u00A0дн. по ' + esc(T.ruDate(diag.anchorDate)) + (diag.anchoredToHistory ? ' (исторические данные)' : '')) : 'Сводный анализ корма, секций и кормоцеха') + '</p>' +
+      '</div><div class="actions">' +
+        '<div class="seg" style="flex:0 0 auto">' +
+          '<button type="button" data-ddays="7"' + (diagDays === 7 ? ' class="is-on"' : '') + '>7 дн.</button>' +
+          '<button type="button" data-ddays="14"' + (diagDays === 14 ? ' class="is-on"' : '') + '>14 дн.</button>' +
+        '</div>' +
+        '<button type="button" class="btn btn-sm" id="diag-brief-btn">Сводка на планёрку</button>' +
+      '</div></div>' +
+      '<div class="page-tabs">' +
+        '<button type="button" data-dtab="diag"' + (diagTab === 'diag' ? ' class="is-on"' : '') + '>Матрица МТФ и причины<span class="tab-cnt">' + diag.roots.length + '</span></button>' +
+        '<button type="button" data-dtab="kepler"' + (diagTab === 'kepler' ? ' class="is-on"' : '') + '>Кормоцех Kepler<span class="tab-cnt">Tier ' + esc(ks.activeTier) + '</span></button>' +
+      '</div>';
+
+    vEl.innerHTML = '<div class="fade-in">' + headHtml +
+      (diagTab === 'diag' ? renderDiagMain(diag, st) : renderKeplerMain(ks, st)) +
+      renderBriefingModal(diag) + '</div>';
+
+    $$('[data-ddays]', vEl).forEach(function (b) {
+      b.onclick = function () { diagDays = +b.dataset.ddays; activeRootId = null; selectedKey = ''; viewDiag(); };
+    });
+    $$('[data-dtab]', vEl).forEach(function (b) {
+      b.onclick = function () {
+        diagTab = b.dataset.dtab;
+        if (root.history && root.history.replaceState) root.history.replaceState(null, '', diagTab === 'kepler' ? '#/diag/kepler' : '#/diag');
+        viewDiag();
+      };
+    });
+    if ($('#diag-brief-btn', vEl)) {
+      $('#diag-brief-btn', vEl).onclick = function () { showBriefModal = true; briefCopied = false; viewDiag(); };
+    }
+    if ($('#brief-close', vEl)) $('#brief-close', vEl).onclick = function () { showBriefModal = false; viewDiag(); };
+    if ($('#brief-backdrop', vEl)) {
+      $('#brief-backdrop', vEl).onclick = function (e) {
+        if (e && e.target && e.target.id === 'brief-backdrop') { showBriefModal = false; viewDiag(); }
+      };
+    }
+    if ($('#brief-copy', vEl)) {
+      $('#brief-copy', vEl).onclick = function () {
+        var txt = T.buildMorningBriefing(diag);
+        if (root.navigator && root.navigator.clipboard && root.navigator.clipboard.writeText) {
+          root.navigator.clipboard.writeText(txt).catch(function () {});
+        }
+        briefCopied = true;
+        viewDiag();
+      };
+    }
+    if ($('#brief-tg', vEl)) {
+      $('#brief-tg', vEl).onclick = function () {
+        var btn = $('#brief-tg', vEl);
+        btn.disabled = true;
+        btn.textContent = 'Отправляю…';
+        S.api('/api/telegram', { text: T.buildMorningBriefing(diag) }).then(function () {
+          S.toast('Сводка отправлена в Telegram');
+          showBriefModal = false;
+          viewDiag();
+        }).catch(function (e) {
+          btn.disabled = false;
+          btn.textContent = 'Отправить в Telegram';
+          S.toast(e.message || 'Не удалось отправить в Telegram');
+        });
+      };
+    }
+
+    if (diagTab === 'diag') {
+      $$('[data-rc]', vEl).forEach(function (card) {
+        var toggleRc = function (e) {
+          if (e && e.target && e.target.closest && e.target.closest('[data-rc-fix]')) return;
+          var id = card.dataset.rc;
+          activeRootId = activeRootId === id ? null : id;
+          if (activeRootId) {
+            var hit = diag.roots.filter(function (x) { return x.id === id; })[0];
+            if (hit && hit.focusGroup && hit.focusDate) selectedKey = hit.focusGroup + '|' + hit.focusDate;
+          }
+          viewDiag();
+        };
+        card.onclick = toggleRc;
+        card.onkeydown = function (e) {
+          if (e && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleRc(e); }
+        };
+      });
+      $$('[data-rc-fix]', vEl).forEach(function (b) {
+        b.onclick = function (e) {
+          if (e && e.stopPropagation) e.stopPropagation();
+          var rc = diag.roots.filter(function (x) { return x.id === b.dataset.rcFix; })[0];
+          evDraft = {
+            date: (rc && rc.focusDate) || diag.anchorDate || todayIso(),
+            eventType: 'fix',
+            title: rc ? ('Мера: ' + rc.action.slice(0, 160)) : '',
+            group: (rc && rc.focusGroup) || '',
+            mixer: '', feed: '', isFix: true,
+            linkedCauseKey: rc ? rc.id : '',
+            note: rc ? rc.title : ''
+          };
+          showEventForm = true;
+          viewDiag();
+        };
+      });
+      $$('[data-insp-fix]', vEl).forEach(function (b) {
+        b.onclick = function () {
+          var p = b.dataset.inspFix.split('|');
+          evDraft = { date: p[1] || todayIso(), eventType: 'fix', title: '', group: p[0] || '', mixer: '', feed: '', isFix: true, note: '' };
+          showEventForm = true;
+          viewDiag();
+        };
+      });
+      if ($('#d-clear-root', vEl)) $('#d-clear-root', vEl).onclick = function () { activeRootId = null; viewDiag(); };
+      $$('[data-dmetric]', vEl).forEach(function (b) { b.onclick = function () { cellMetric = b.dataset.dmetric; viewDiag(); }; });
+      if ($('#d-grp-flt-btn', vEl)) {
+        $('#d-grp-flt-btn', vEl).onclick = function (e) {
+          e.stopPropagation();
+          C.openGroupFilterPop($('#d-grp-flt-btn', vEl), diag.groups || [], diagGroups, st, function (nextSel) {
+            diagGroups = nextSel;
+            viewDiag();
+          });
+        };
+      }
+      if ($('#d-only-bad', vEl)) $('#d-only-bad', vEl).onclick = function () { onlyBadGroups = !onlyBadGroups; viewDiag(); };
+      if ($('#d-toggle-ev', vEl)) $('#d-toggle-ev', vEl).onclick = function () { showEventForm = !showEventForm; if (showEventForm && !evDraft) evDraft = { date: diag.anchorDate || todayIso(), eventType: 'pit_layer', title: '', group: '', mixer: '', feed: '', isFix: false, note: '' }; viewDiag(); };
+      if ($('#ev-cancel', vEl)) $('#ev-cancel', vEl).onclick = function () { showEventForm = false; evDraft = null; viewDiag(); };
+      if ($('#ev-isfix', vEl)) $('#ev-isfix', vEl).onchange = function (e) { var lbl = $('#ev-fix-lbl', vEl); if (lbl) lbl.classList.toggle('is-on', !!e.target.checked); };
+      if ($('#ev-save', vEl)) {
+        $('#ev-save', vEl).onclick = function () {
+          var d = ($('#ev-date', vEl).value || '').trim();
+          var tp = $('#ev-type', vEl).value;
+          var ttl = ($('#ev-title', vEl).value || '').trim();
+          if (!d || !ttl) { S.toast('Укажите дату и описание события'); return; }
+          var grp = $('#ev-group', vEl).value;
+          var mx = $('#ev-mixer', vEl).value;
+          var note = ($('#ev-note', vEl).value || '').trim();
+          var isFx = Boolean($('#ev-isfix', vEl).checked || tp === 'fix' || tp === 'knives');
+          var dataObj = { date: d, eventType: tp, title: ttl.slice(0, 200), isFix: isFx };
+          if (grp) dataObj.groups = [grp];
+          if (mx) dataObj.mixer = mx;
+          if (note) dataObj.note = note.slice(0, 500);
+          if (evDraft && evDraft.linkedCauseKey) dataObj.linkedCauseKey = evDraft.linkedCauseKey;
+          var id = 'ev_' + U.uid();
+          S.save({ id: id, kind: 'event', data: dataObj });
+          showEventForm = false;
+          evDraft = null;
+          activeEventId = id;
+          S.toast('Маркер события сохранён');
+          viewDiag();
+        };
+      }
+      $$('[data-evid]', vEl).forEach(function (b) { b.onclick = function () { activeEventId = activeEventId === b.dataset.evid ? null : b.dataset.evid; viewDiag(); }; });
+      if ($('#d-clear-ev', vEl)) $('#d-clear-ev', vEl).onclick = function () { activeEventId = null; viewDiag(); };
+      $$('[data-ev-del]', vEl).forEach(function (b) {
+        b.onclick = function () {
+          var rec = S.getRec(b.dataset.evDel);
+          if (!rec || !confirm('Удалить событие «' + (rec.data && rec.data.title) + '»?')) return;
+          rec.deleted = true;
+          S.save(rec);
+          activeEventId = null;
+          S.toast('Событие удалено');
+          viewDiag();
+        };
+      });
+      $$('[data-dcell]', vEl).forEach(function (b) { b.onclick = function () { selectedKey = b.dataset.dcell; viewDiag(); }; });
+    } else {
+      if ($('#k-sync-btn', vEl)) {
+        $('#k-sync-btn', vEl).onclick = function () {
+          var queue = ks.missingDates.length ? ks.missingDates.slice().reverse() : ks.dates.slice(-3).reverse();
+          runSyncBatch(queue);
+        };
+      }
+      if ($('#k-check-caps', vEl)) {
+        $('#k-check-caps', vEl).onclick = function () {
+          var btn = $('#k-check-caps', vEl);
+          btn.disabled = true; btn.textContent = 'Проверяю…';
+          S.api('/api/kepler/capabilities?date=' + encodeURIComponent(diag.anchorDate || todayIso())).then(function (caps) {
+            kCaps = caps;
+            S.toast('Kepler API: режим Tier ' + caps.tier);
+            viewDiag();
+          }).catch(function (e) {
+            btn.disabled = false; btn.textContent = 'Проверить API';
+            S.toast(e.message || 'Ошибка проверки Kepler');
+          });
+        };
+      }
+      if ($('#k-oper', vEl)) $('#k-oper', vEl).onchange = function (e) { kOper = e.target.value; viewDiag(); };
+      if ($('#k-mixer', vEl)) $('#k-mixer', vEl).onchange = function (e) { kMixer = e.target.value; viewDiag(); };
+      if ($('#k-force-a', vEl)) $('#k-force-a', vEl).onchange = function (e) { kForceTierA = !!e.target.checked; viewDiag(); };
+      $$('[data-kbmode]', vEl).forEach(function (b) { b.onclick = function () { kBoardMode = b.dataset.kbmode; viewDiag(); }; });
+      $$('[data-kbpick]', vEl).forEach(function (tr) {
+        tr.onclick = function () {
+          var val = tr.dataset.kbpick;
+          if (kBoardMode === 'oper') kOper = (kOper === val ? 'all' : val);
+          else kMixer = (kMixer === val ? 'all' : val);
+          viewDiag();
+        };
+      });
+      if ($('#k-only-bad', vEl)) $('#k-only-bad', vEl).onclick = function () { kOnlyBadBatches = !kOnlyBadBatches; viewDiag(); };
+      $$('[data-kbatch]', vEl).forEach(function (b) {
+        b.onclick = function () { kExpandedBatchId = kExpandedBatchId === b.dataset.kbatch ? null : b.dataset.kbatch; viewDiag(); };
+      });
+      $$('.ch-pt', vEl).forEach(function (el) {
+        var showT = function (e) {
+          var txt = el.dataset.tip;
+          if (!txt) return;
+          var x = e && e.clientX ? e.clientX : 200, y = e && e.clientY ? e.clientY : 200;
+          U.showChartTip(txt, x, y);
+        };
+        el.onmouseenter = showT;
+        el.onmousemove = showT;
+        el.onmouseleave = U.hideChartTip;
+      });
+    }
+  }
+
+  V.setDiagTab = setDiagTab;
+  V.viewDiag = viewDiag;
+})(window);

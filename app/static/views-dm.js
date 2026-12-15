@@ -7,7 +7,7 @@
   var cls = U.cls, tag = U.tag, cvClass = U.cvClass, options = U.options, bindSelect = U.bindSelect;
   var trays = U.trays, manureTrays = U.manureTrays, sessionItem = U.sessionItem;
 
-  var dmEdit = null, dmLimit = 60;
+  var dmEdit = null, dmLimit = 10, dmBoardFilter = 'all';
   C.onReset(function () { dmEdit = null; });
 
   function viewDm() {
@@ -244,6 +244,45 @@
       if (c.repWarn) {
         h += '<div class="warn-inline" style="margin-top:8px">Разброс между повторностями ' + T.fix(c.spread, 1) + '\u00A0п.п. (выше ' + T.fmt(st.dm.repDiffMax, 1) + '\u00A0п.п.) — проверьте отбор со среза.</div>';
       }
+      if (cur.feed) {
+        var histPts = recs.filter(function (r) {
+          return r.id !== dmEdit && r.data && r.data.feed === cur.feed;
+        }).map(function (r) {
+          return { date: r.data.date || '', calc: T.dmCalc(r.data, st, cfg) };
+        }).filter(function (x) {
+          return x.calc.valid && x.date;
+        }).slice(0, 5).reverse();
+        if (histPts.length) {
+          var lastPrev = histPts[histPts.length - 1];
+          var jump = c.dm - lastPrev.calc.dm;
+          if (Math.abs(jump) >= 5.0) {
+            h += '<div class="warn-inline" style="margin-top:8px">Резкий скачок СВ на <b>' + T.signed(jump, 1) + '\u00A0п.п.</b> к предыдущему замеру (' +
+              T.fix(lastPrev.calc.dm, 1) + '\u00A0% от ' + esc(shortDate(lastPrev.date)) + ') — проверьте массу тары и сушку на опечатку.</div>';
+          }
+          var allPts = histPts.map(function (x) { return { d: shortDate(x.date), v: x.calc.dm, cur: false }; });
+          allPts.push({ d: 'сейчас', v: c.dm, cur: true });
+          var vals = allPts.map(function (p) { return p.v; });
+          var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+          var span = Math.max(4, hi - lo);
+          var yMin = lo - span * 0.15, yMax = hi + span * 0.15;
+          var sw = 240, sh = 56, px = 14, py = 8;
+          var coords = allPts.map(function (p, i) {
+            var x = allPts.length > 1 ? (px + i / (allPts.length - 1) * (sw - 2 * px)) : sw / 2;
+            var y = py + (yMax - p.v) / Math.max(0.1, yMax - yMin) * (sh - 2 * py);
+            return { x: x.toFixed(1), y: y.toFixed(1), cur: p.cur, v: p.v, d: p.d };
+          });
+          var poly = coords.map(function (pt) { return pt.x + ',' + pt.y; }).join(' ');
+          h += '<div class="dm-spark-box"><div class="small muted"><b>Последние замеры ямы (' + esc(cur.feed) + ')</b></div>' +
+            '<svg class="dm-spark-svg" viewBox="0 0 ' + sw + ' ' + sh + '" aria-hidden="true">' +
+            '<polyline fill="none" stroke="var(--green-2)" stroke-width="2" points="' + poly + '"/>' +
+            coords.map(function (pt) {
+              return '<circle cx="' + pt.x + '" cy="' + pt.y + '" r="' + (pt.cur ? '4.5' : '3') + '" fill="' + (pt.cur ? 'var(--corn)' : 'var(--green)') + '"/>';
+            }).join('') + '</svg>' +
+            '<div class="dm-spark-row">' + allPts.map(function (p) {
+              return '<span class="' + (p.cur ? 'is-cur' : '') + '">' + esc(p.d) + ': <b>' + T.fix(p.v, 1) + '%</b></span>';
+            }).join('') + '</div></div>';
+        }
+      }
       if (c.norm && (T.isNum(c.norm.lo) || T.isNum(c.norm.hi))) {
         var normRng = (T.isNum(c.norm.lo) ? T.fmt(c.norm.lo, 0) : '…') + '–' + (T.isNum(c.norm.hi) ? T.fmt(c.norm.hi, 0) : '…') + '\u00A0%';
         h += '<div class="live-row" style="margin-top:4px"><span>Ориентир (' + esc(normRng) + ')</span>' + tag(c.normStatus) + '</div>';
@@ -256,8 +295,34 @@
     var renderBoardAndChart = function () {
       var bEl = $('#dm-board'), chEl = $('#dm-chart-card');
       if (board.length) {
-        bEl.innerHTML = '<h2 style="margin:6px 0 10px">Корма и группы <small class="muted" style="font:400 13px var(--body)">нажмите — отфильтрует график и таблицу</small></h2><div class="dm-cards">' +
-          board.map(function (it) {
+        var keplerCnt = board.filter(function (x) { return x.needsAdj; }).length;
+        var staleCnt = board.filter(function (x) { return x.stale; }).length;
+        var tmrCnt = board.filter(function (x) { return x.crop === 'Готовый TMR'; }).length;
+        var visibleBoard = board.filter(function (it) {
+          if (dmBoardFilter === 'kepler') return it.needsAdj;
+          if (dmBoardFilter === 'stale') return it.stale;
+          if (dmBoardFilter === 'tmr') return it.crop === 'Готовый TMR';
+          return true;
+        });
+        if (dmBoardFilter !== 'all' && !visibleBoard.length) {
+          dmBoardFilter = 'all';
+          visibleBoard = board;
+        }
+        var fltPills = '';
+        if (board.length > 4 && (keplerCnt || staleCnt || tmrCnt)) {
+          var pillDefs = [['all', 'Все (' + board.length + ')', board.length]];
+          if (keplerCnt) pillDefs.push(['kepler', 'В Kepler (' + keplerCnt + ')', keplerCnt]);
+          if (staleCnt) pillDefs.push(['stale', 'Пора замерить (' + staleCnt + ')', staleCnt]);
+          if (tmrCnt && tmrCnt < board.length) pillDefs.push(['tmr', 'TMR (' + tmrCnt + ')', tmrCnt]);
+          if (pillDefs.length > 1) {
+            fltPills = '<div class="filter-pills">' + pillDefs.map(function (pd) {
+              return '<button type="button" class="link-pill' + (dmBoardFilter === pd[0] ? ' is-on' : '') + '" data-dmflt="' + pd[0] + '">' + pd[1] + '</button>';
+            }).join('') + '</div>';
+          }
+        }
+        bEl.innerHTML = '<h2 style="margin:6px 0 10px">Корма и группы <small class="muted" style="font:400 13px var(--body)">нажмите — отфильтрует график и таблицу</small></h2>' +
+          fltPills + '<div class="dm-cards">' +
+          visibleBoard.map(function (it) {
             var level = it.needsAdj ? 'bad' : (it.stale ? 'warn' : (it.last ? 'good' : ''));
             var on = C.filters.dm === it.name ? ' is-on' : '';
             var stTxt = it.crop === 'Готовый TMR' ? 'TMR' : (it.crop + (it.storage ? ' · ' + (T.DM_STORAGE_LABEL[it.storage] || it.storage) : '') + (it.harvestYear ? ' · закл. ' + it.harvestYear + '\u00A0г.' : ''));
@@ -283,10 +348,16 @@
               '<div class="item-tags" style="margin-top:4px">' + rightTag + (it.last && it.last.calc.normStatus !== '—' ? tag(it.last.calc.normStatus) : '') + '</div>' +
               siftLine + '</div>';
           }).join('') + '</div>';
+        $$('[data-dmflt]', bEl).forEach(function (fb) {
+          fb.onclick = function () {
+            dmBoardFilter = fb.dataset.dmflt;
+            renderBoardAndChart();
+          };
+        });
         $$('[data-dmcard]', bEl).forEach(function (card) {
           var toggle = function () {
             C.filters.dm = C.filters.dm === card.dataset.dmcard ? '' : card.dataset.dmcard;
-            dmLimit = 60;
+            dmLimit = 10;
             renderBoardAndChart();
             renderList();
           };
@@ -328,23 +399,15 @@
       var filtered = C.filters.dm ? recs.filter(function (r) { return r.data.feed === C.filters.dm; }) : recs;
       var shown = filtered.slice(0, dmLimit);
       listCard.innerHTML = '<div class="card-head"><h2>История замеров СВ <small>показано ' + shown.length + ' из ' + filtered.length + '</small></h2>' +
-        '<select id="dm-ffeed" aria-label="Фильтр по корму">' + options(allFilterFeeds, C.filters.dm, 'все корма') + '</select></div>' +
-        (shown.length ? '<div class="tbl-wrap"><table><thead><tr><th>Дата</th><th class="l">Корм / группа</th><th>СВ, %</th><th>В рационе</th><th>Откл., п.п.</th><th class="l">В Kepler</th><th class="l">Норма Penn State</th><th class="l">Пометки</th><th></th></tr></thead><tbody>' +
-          shown.map(function (r) {
-            var c = T.dmCalc(r.data, st, S.findFeed(r.data.feed));
-            return '<tr><td>' + esc(T.ruDate(r.data.date)) + '</td><td class="l"><b>' + esc(r.data.feed) + '</b><br><span class="muted small">' + esc(c.crop) + '</span></td>' +
-              '<td><b>' + (c.valid ? T.fix(c.dm, 1) : '—') + '</b></td>' +
-              '<td>' + (T.isNum(c.rationDm) ? T.fix(c.rationDm, 1) : '') + '</td>' +
-              '<td class="' + (c.needsAdj ? 'bad' : '') + '">' + T.signed(c.delta, 1) + '</td>' +
-              '<td class="l">' + (c.valid ? C.dmOpTag(c, r.data) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td>' +
-              '<td class="l">' + (c.valid && c.normStatus !== '—' ? tag(c.normStatus) : '') + '</td>' +
-              '<td class="l small">' + esc(c.tags.join(', ')) + '</td>' +
-              '<td><button class="btn btn-sm" type="button" data-edit="' + esc(r.id) + '">Изменить</button></td></tr>';
-          }).join('') + '</tbody></table></div>' +
-          (filtered.length > shown.length ? '<button class="btn btn-block" type="button" id="dm-more" style="margin-top:10px">Показать ещё (+60, осталось ' + (filtered.length - shown.length) + ')</button>' : '')
+        '<div class="actions"><select id="dm-ffeed" aria-label="Фильтр по корму">' + options(allFilterFeeds, C.filters.dm, 'все корма') + '</select>' +
+        '<a class="link-pill" style="text-decoration:none" href="#/history/dm">Весь журнал →</a></div></div>' +
+        (shown.length ? '<div class="tbl-wrap"><table><thead>' + C.dmTableHeadHtml(st, true) + '</thead><tbody>' +
+          shown.map(function (r) { return C.dmTableRowHtml(r, st, 'data-edit', r.id, true); }).join('') +
+          '</tbody></table></div>' +
+          (filtered.length > shown.length ? '<button class="btn btn-block" type="button" id="dm-more" style="margin-top:10px">Показать ещё (+30, осталось ' + (filtered.length - shown.length) + ')</button>' : '')
           : '<div class="empty"><b>Замеров СВ пока нет</b>Добавьте траншею силоса или сенажа и внесите первый замер — приложение посчитает СВ и подскажет, когда обновить его в Kepler.</div>');
-      $('#dm-ffeed').onchange = function (e) { C.filters.dm = e.target.value; dmLimit = 60; renderBoardAndChart(); renderList(); };
-      if ($('#dm-more')) $('#dm-more').onclick = function () { dmLimit += 60; renderList(); };
+      $('#dm-ffeed').onchange = function (e) { C.filters.dm = e.target.value; dmLimit = 10; renderBoardAndChart(); renderList(); };
+      if ($('#dm-more')) $('#dm-more').onclick = function () { dmLimit += 30; renderList(); };
       $$('[data-edit]', listCard).forEach(function (b) {
         b.onclick = function () {
           if (C.dirtyForm && !confirm('Есть несохранённые изменения. Перейти к другой записи без сохранения?')) return;

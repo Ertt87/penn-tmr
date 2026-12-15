@@ -590,7 +590,7 @@
       '<button class="btn btn-primary" type="button" id="share">Поделиться в Telegram</button>' +
       (S.state.info.telegram ? '<button class="btn btn-corn" type="button" id="bot">Отправить в чат фермы</button>' : '') +
       '<button class="btn" type="button" id="copy">Скопировать текст</button><button class="btn" type="button" id="png">Скачать картинку</button><button class="btn" type="button" id="print">Печать / PDF</button></div>' +
-      (S.state.info.telegram ? '' : '<p class="small muted" style="margin:10px 0 0">Чтобы итог уходил в общий чат одной кнопкой, настройте бота — см. «Настройки».</p>') + '</div>' +
+      (S.state.info.telegram ? '' : '<p class="small muted" style="margin:10px 0 0">Чтобы итог уходил в общий чат одной кнопкой, <a href="#/settings/integrations">настройте бота</a> в «Настройках».</p>') + '</div>' +
       '<details class="card no-print" id="rep-hist"><summary>История правок</summary><div id="rep-hist-body" class="small muted" style="margin-top:8px">Раскройте, чтобы загрузить прежние версии этой записи.</div></details></div>';
 
     vEl.innerHTML = html;

@@ -2,6 +2,7 @@
 """HTTP-сервер, маршрутизация REST API, раздача статики и защита от CSRF/Host/XSS."""
 import base64
 import datetime
+import gzip
 import ipaddress
 import json
 import mimetypes
@@ -12,7 +13,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from srv import backups, db, excel_io, kepler, state, telegram, win_net
+from srv import backups, db, excel_io, kepler, state, telegram, updater, win_net
 
 
 class Server(ThreadingHTTPServer):
@@ -100,15 +101,29 @@ class Handler(BaseHTTPRequestHandler):
             if ctype != 'application/json':
                 raise state.HttpError('Ожидается Content-Type: application/json', 415)
 
+    def _write_body(self, status, ctype, body, is_html=False, cache_control='no-store', compressible=False):
+        out = body
+        use_gzip = False
+        if compressible and len(body) >= 1024:
+            ae = (self.headers.get('Accept-Encoding') or '').lower()
+            if 'gzip' in ae:
+                out = gzip.compress(body, compresslevel=5)
+                use_gzip = True
+        self.send_response(status)
+        self.send_header('Content-Type', ctype)
+        if use_gzip:
+            self.send_header('Content-Encoding', 'gzip')
+        if compressible:
+            self.send_header('Vary', 'Accept-Encoding')
+        self.send_header('Content-Length', str(len(out)))
+        self.send_header('Cache-Control', cache_control)
+        self.send_security_headers(is_html)
+        self.end_headers()
+        self.wfile.write(out)
+
     def send_json(self, obj, status=200):
         body = json.dumps(obj, ensure_ascii=False, allow_nan=False).encode('utf-8')
-        self.send_response(status)
-        self.send_header('Content-Type', 'application/json; charset=utf-8')
-        self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store')
-        self.send_security_headers(False)
-        self.end_headers()
-        self.wfile.write(body)
+        self._write_body(status, 'application/json; charset=utf-8', body, is_html=False, cache_control='no-store', compressible=True)
 
     def read_json(self):
         try:
@@ -168,14 +183,25 @@ class Handler(BaseHTTPRequestHandler):
                     'version': state.VERSION,
                     'telegram': telegram.telegram_ready(),
                     'kepler': kepler.kepler_ready(),
+                    'canSelfUpdate': updater.can_self_update(),
+                    'repo': updater.public_repo_slug(),
+                    'updateHint': updater.get_cached_status(),
                     'dbId': did,
                     'epoch': ep,
                     'port': port,
                     'addrs': addrs,
                     'vpn': bool(state.NET_INFO['vpn']),
                 })
+            if url.path == '/api/update/check':
+                qs = urllib.parse.parse_qs(url.query)
+                force = qs.get('force', ['0'])[0] == '1'
+                return self.send_json(updater.check_update(force=force))
             if url.path == '/api/kepler/config':
                 return self.send_json(kepler.kepler_config_public())
+            if url.path == '/api/kepler/capabilities':
+                qs = urllib.parse.parse_qs(url.query)
+                qdate = qs.get('date', [''])[0].strip()
+                return self.send_json(kepler.kepler_detect_capabilities(qdate))
             if url.path == '/api/kepler/groups':
                 return self.send_json(kepler.kepler_fetch_groups())
             if url.path == '/api/kepler/mixers':
@@ -287,11 +313,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(backups.configure_backup_dir(body.get('extraDir')))
             if url.path == '/api/kepler/config':
                 return self.send_json(kepler.configure_kepler(body.get('url'), body.get('token'), clear=bool(body.get('clear'))))
+            if url.path == '/api/kepler/sync-range':
+                return self.send_json(kepler.kepler_sync_range(body.get('dates'), str(body.get('author') or '')))
             if url.path == '/api/backup/restore':
                 bname = str(body.get('name') or '').strip()
                 if not bname:
                     raise state.HttpError('Не указано имя резервной копии', 400)
                 return self.send_json(backups.restore_backup_file(bname))
+            if url.path == '/api/update/apply':
+                return self.send_json(updater.apply_update(expected_version=str(body.get('expectedVersion') or '').strip()))
             if url.path == '/api/telegram':
                 if not telegram.telegram_ready():
                     return self.send_json({'error': 'Бот не настроен: впишите ключ и чат в config.json на компьютере с базой.'}, 400)
@@ -340,10 +370,6 @@ class Handler(BaseHTTPRequestHandler):
                 ctype += '; charset=utf-8'
         with open(full, 'rb') as f:
             body = f.read()
-        self.send_response(200)
-        self.send_header('Content-Type', ctype)
-        self.send_header('Content-Length', str(len(body)))
-        self.send_header('Cache-Control', 'no-store' if ext in ('.html', '.js', '.css') else 'no-cache')
-        self.send_security_headers(ext == '.html')
-        self.end_headers()
-        self.wfile.write(body)
+        cache_hdr = 'no-store' if ext in ('.html', '.js', '.css') else 'no-cache'
+        can_zip = ext in ('.html', '.js', '.css', '.json', '.svg')
+        self._write_body(200, ctype, body, is_html=(ext == '.html'), cache_control=cache_hdr, compressible=can_zip)

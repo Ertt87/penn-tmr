@@ -2,6 +2,7 @@
 """Конвертация записей БД в книгу Excel (build_journal) и идемпотентный импорт."""
 import datetime
 import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -18,7 +19,7 @@ DM_STORAGE_FROM_RU = {v.lower(): k for k, v in DM_STORAGE_TO_RU.items()}
 
 PARAM_ORDER = ['cvTarget', 'cvLimit', 'nMin', 'nRec', 'sortThr', 'pefMin', 'pefMax', 'peMin', 'peMax',
                'wMin', 'wMax', 'topMax', 'dmMin', 'd0', 'd1', 'd2', 'd3', 'refMin', 'refMax']
-ALL_EXPORT_SECTIONS = ('tmr', 'forage', 'dm', 'intake', 'walk', 'manure')
+ALL_EXPORT_SECTIONS = ('tmr', 'forage', 'dm', 'intake', 'walk', 'manure', 'events', 'kepler')
 
 
 def as_date(iso):
@@ -149,6 +150,10 @@ def export_source(filters=None):
                 if d.get(k) not in (None, ''):
                     out[k] = d[k]
             notes = []
+            if d.get('headsIncomplete'):
+                notes.append('неполное поголовье секций Kepler')
+            if d.get('headsPartial'):
+                notes.append('поголовье по части снимков Kepler')
             if d.get('headsSource') == 'current':
                 notes.append('поголовье из тек. справочника Kepler')
             hr = d.get('headsRange')
@@ -156,10 +161,46 @@ def export_source(filters=None):
                 notes.append('перевод за сутки: %d–%d гол.' % (int(round(hr[0])), int(round(hr[1]))))
             if d.get('fedEstimated'):
                 notes.append('раздача оценена по загрузке миксера')
+            tag_note = ''
             if notes:
                 base_comment = str(out.get('comment') or '').strip()
                 tag_note = '[%s]' % '; '.join(notes)
                 out['comment'] = (base_comment + ' ' + tag_note).strip() if base_comment else tag_note
+            meta = {}
+            if d.get('headsManual'):
+                meta['hm'] = 1
+            if d.get('headsSource'):
+                meta['hs'] = str(d['headsSource'])
+            if isinstance(hr, list) and len(hr) == 2 and _is_num(hr[0]) and _is_num(hr[1]):
+                meta['hr'] = [int(round(hr[0])), int(round(hr[1]))]
+            if d.get('headsIncomplete'):
+                meta['hi'] = 1
+                if d.get('headsIncompleteNote'):
+                    meta['hin'] = str(d['headsIncompleteNote'])[:500]
+            if d.get('headsPartial'):
+                meta['hp'] = 1
+                if d.get('headsPartialNote'):
+                    meta['hpn'] = str(d['headsPartialNote'])[:500]
+            if d.get('fedEstimated'):
+                meta['fe'] = 1
+                if d.get('fedEstimatedNote'):
+                    meta['fen'] = str(d['fedEstimatedNote'])[:500]
+            if _is_num(d.get('heads')):
+                meta['eh'] = int(round(d['heads']))
+            if _is_num(d.get('fed')):
+                meta['ef'] = round(float(d['fed']), 1)
+            if d.get('mixer'):
+                meta['mx'] = str(d['mixer'])[:200]
+            for mk_src, mk_dst in (('batchKg', 'bk'), ('batchCount', 'bc'), ('mixerFillPct', 'mf'),
+                                   ('mixerFillMinPct', 'mfn'), ('mixerFillMaxPct', 'mfx')):
+                if _is_num(d.get(mk_src)):
+                    meta[mk_dst] = d[mk_src]
+            if _is_num(d.get('milk')) and float(d['milk']) > 0:
+                meta['mlk'] = round(float(d['milk']), 2)
+            if tag_note:
+                meta['tn'] = tag_note
+            if meta:
+                out['meta'] = json.dumps(meta, ensure_ascii=False, separators=(',', ':'))
             intake[row] = out
             row += 1
     if row - bj.I0 > bj.N_INT:
@@ -277,7 +318,68 @@ def export_source(filters=None):
             row += 1
     if row - bj.W0 > bj.N_WALK:
         raise state.HttpError('Обходов %d, а книга Excel вмещает %d.' % (row - bj.W0, bj.N_WALK), 422)
-    src = {'journal': journal, 'intake': intake, 'manure': manure, 'dm': dm_rows, 'walk': walk_rows}
+
+    events_out = []
+    if 'events' in sections:
+        for d in sorted((r['data'] for r in db.all_records('event')), key=lambda d: (d.get('date') or '', d.get('title') or '')):
+            if not d.get('date') or not d.get('title'):
+                continue
+            if not in_date(d.get('date')):
+                continue
+            ev_groups = [str(x) for x in (d.get('groups') or []) if str(x).strip()]
+            if filter_groups and ev_groups and not any(in_group(g) for g in ev_groups):
+                continue
+            etype = str(d.get('eventType') or 'pit_layer')
+            events_out.append({
+                'date': as_date(d['date']),
+                'type': etype,
+                'type_label': state.EVENT_TYPE_TO_RU.get(etype, etype),
+                'title': str(d['title']),
+                'groups': ', '.join(ev_groups),
+                'mixer': str(d.get('mixer') or ''),
+                'feed': str(d.get('feed') or ''),
+                'is_fix': 'Да' if d.get('isFix') else '',
+                'linked_cause': str(d.get('linkedCauseKey') or ''),
+                'note': str(d.get('note') or ''),
+            })
+
+    kepler_out = []
+    if 'kepler' in sections:
+        for d in sorted((r['data'] for r in db.all_records('kepler_day')), key=lambda d: (d.get('date') or '')):
+            if not d.get('date') or not in_date(d.get('date')):
+                continue
+            d_obj = as_date(d['date'])
+            tier = str(d.get('tier') or 'A')
+            for b in (d.get('batches') or []):
+                grps = b.get('grps') or []
+                g_names = ', '.join(str(x.get('g') or x.get('kn') or '') for x in grps if x.get('g') or x.get('kn'))
+                load_kg = b.get('loadKg') or 0
+                unl_kg = b.get('unlKg') or 0
+                resid_kg = round(unl_kg - load_kg, 1) if (load_kg and unl_kg is not None) else None
+                kepler_out.append({
+                    'date': d_obj,
+                    'pid': str(b.get('pid') or ''),
+                    'tier': tier,
+                    'mixer': str(b.get('mx') or ''),
+                    'oper': str(b.get('op') or ''),
+                    'groups': g_names,
+                    'load_kg': load_kg,
+                    'unl_kg': unl_kg,
+                    'plan_kg': b.get('planKg'),
+                    'resid_kg': resid_kg,
+                    'fill_pct': b.get('fill'),
+                    't0': str(b.get('t0') or ''),
+                    't1': str(b.get('t1') or ''),
+                    't2': str(b.get('t2') or ''),
+                    'mix_min': b.get('mixMin'),
+                    'zero_cnt': b.get('zeroCnt') or 0,
+                    'issues': b.get('iss') or 0,
+                })
+
+    src = {
+        'journal': journal, 'intake': intake, 'manure': manure, 'dm': dm_rows, 'walk': walk_rows,
+        'events': events_out, 'kepler': kepler_out,
+    }
     if d_from:
         src['sum_from'] = d_from
     if d_to:
@@ -365,6 +467,7 @@ def import_book(path, force=False):
     existing_manures = db.all_records('manure')
     existing_dms = db.all_records('dm')
     existing_walks = db.all_records('walk')
+    existing_events = db.all_records('event')
     if existing_sessions and not force:
         sys.exit('В базе уже есть замесы. Чтобы всё равно загрузить книгу, добавьте --force.')
     if existing_sessions or existing_intakes or existing_manures or existing_dms or existing_walks:
@@ -385,6 +488,7 @@ def import_book(path, force=False):
     man_by_key = {(r['data'].get('date') or '', r['data'].get('group') or ''): r for r in existing_manures}
     dm_by_key = {(r['data'].get('date') or '', r['data'].get('feed') or ''): r for r in existing_dms}
     walk_by_key = {(r['data'].get('date') or '', r['data'].get('group') or ''): r for r in existing_walks}
+    event_by_key = {(r['data'].get('date') or '', r['data'].get('eventType') or '', r['data'].get('title') or ''): r for r in existing_events}
 
     sessions, order = {}, []
     for r in sorted(src['journal']):
@@ -415,6 +519,7 @@ def import_book(path, force=False):
     seen_int = set()
     for r in sorted(src['intake']):
         d = dict(src['intake'][r])
+        raw_meta = d.pop('meta', None)
         if not d.get('date') or not d.get('group'):
             continue
         d['date'] = d['date'].isoformat()
@@ -422,7 +527,91 @@ def import_book(path, force=False):
         if ik in seen_int:
             continue
         seen_int.add(ik)
-        rid = int_by_key[ik]['id'] if ik in int_by_key else _import_id('intake', *ik)
+        prev_rec = int_by_key.get(ik)
+        prev_d = prev_rec['data'] if prev_rec else {}
+        meta = {}
+        if isinstance(raw_meta, str) and raw_meta.strip():
+            try:
+                parsed_m = json.loads(raw_meta)
+                if isinstance(parsed_m, dict):
+                    meta = parsed_m
+            except ValueError:
+                meta = {}
+        tn = str(meta.get('tn') or '').strip()
+        if tn and d.get('comment'):
+            cmt = str(d['comment']).strip()
+            if cmt == tn:
+                d.pop('comment', None)
+            elif cmt.endswith(' ' + tn):
+                d['comment'] = cmt[:-len(tn) - 1].rstrip()
+            elif cmt.endswith(tn):
+                d['comment'] = cmt[:-len(tn)].rstrip()
+        imp_heads = int(round(d['heads'])) if _is_num(d.get('heads')) else None
+        prev_heads = int(round(prev_d['heads'])) if _is_num(prev_d.get('heads')) else None
+        exp_heads = int(round(meta['eh'])) if _is_num(meta.get('eh')) else None
+        heads_changed = (
+            (prev_heads is not None and imp_heads is not None and imp_heads != prev_heads) or
+            (exp_heads is not None and imp_heads is not None and imp_heads != exp_heads)
+        )
+        if heads_changed and imp_heads is not None and imp_heads > 0:
+            d['headsManual'] = True
+            d['headsSource'] = 'manual'
+        else:
+            hm = bool(meta.get('hm')) or (bool(prev_d.get('headsManual')) and (prev_heads is None or imp_heads == prev_heads))
+            hs = meta.get('hs') or (prev_d.get('headsSource') if (prev_heads is None or imp_heads == prev_heads) else '')
+            if hm:
+                d['headsManual'] = True
+                d['headsSource'] = 'manual'
+            elif hs in state.VALID_HEADS_SOURCES:
+                d['headsSource'] = hs
+            if not hm:
+                hr = meta.get('hr') if isinstance(meta.get('hr'), list) else prev_d.get('headsRange')
+                if isinstance(hr, list) and len(hr) == 2 and _is_num(hr[0]) and _is_num(hr[1]):
+                    d['headsRange'] = [int(round(hr[0])), int(round(hr[1]))]
+                hi = bool(meta.get('hi')) or (bool(prev_d.get('headsIncomplete')) and not meta)
+                if hi:
+                    d['headsIncomplete'] = True
+                    hin = meta.get('hin') or prev_d.get('headsIncompleteNote')
+                    if hin:
+                        d['headsIncompleteNote'] = str(hin)[:500]
+                hp = (not hi) and (bool(meta.get('hp')) or (bool(prev_d.get('headsPartial')) and not meta))
+                if hp:
+                    d['headsPartial'] = True
+                    hpn = meta.get('hpn') or prev_d.get('headsPartialNote')
+                    if hpn:
+                        d['headsPartialNote'] = str(hpn)[:500]
+        imp_fed = float(d['fed']) if _is_num(d.get('fed')) else None
+        exp_fed = float(meta['ef']) if _is_num(meta.get('ef')) else None
+        prev_fed = float(prev_d['fed']) if _is_num(prev_d.get('fed')) else None
+        fed_unchanged = (
+            imp_fed is not None and (
+                (exp_fed is not None and abs(imp_fed - exp_fed) <= 0.05) or
+                (exp_fed is None and prev_fed is not None and abs(imp_fed - prev_fed) <= 0.05)
+            )
+        )
+        if fed_unchanged:
+            if meta.get('fe') or (not meta and prev_d.get('fedEstimated')):
+                d['fedEstimated'] = True
+                fen = meta.get('fen') or prev_d.get('fedEstimatedNote')
+                if fen:
+                    d['fedEstimatedNote'] = str(fen)[:500]
+        mx = meta.get('mx') or (prev_d.get('mixer') if not meta else '')
+        if isinstance(mx, str) and mx.strip():
+            d['mixer'] = mx.strip()[:200]
+        for mk_dst, mk_src, is_int in (
+            ('batchKg', 'bk', False),
+            ('batchCount', 'bc', True),
+            ('mixerFillPct', 'mf', False),
+            ('mixerFillMinPct', 'mfn', False),
+            ('mixerFillMaxPct', 'mfx', False),
+        ):
+            mv = meta.get(mk_src) if mk_src in meta else (prev_d.get(mk_dst) if not meta else None)
+            if _is_num(mv) and mv > 0:
+                d[mk_dst] = int(round(mv)) if is_int else mv
+        mlk = meta.get('mlk') if 'mlk' in meta else (prev_d.get('milk') if not meta else None)
+        if _is_num(mlk) and 0 < float(mlk) <= 120:
+            d['milk'] = round(float(mlk), 2)
+        rid = prev_rec['id'] if prev_rec else _import_id('intake', *ik)
         recs.append({'id': rid, 'kind': 'intake', 'data': d, 'updatedAt': now, 'author': 'импорт из Excel'})
     n_manure = 0
     seen_man = set()
@@ -556,6 +745,32 @@ def import_book(path, force=False):
         rid = walk_by_key[wk]['id'] if wk in walk_by_key else _import_id('walk', *wk)
         recs.append({'id': rid, 'kind': 'walk', 'data': rec, 'updatedAt': now, 'author': 'импорт из Excel'})
         n_walk += 1
+    ev_type_from_ru = {v.lower(): k for k, v in state.EVENT_TYPE_TO_RU.items()}
+    seen_ev = set()
+    for ev_d in (src.get('events') or []):
+        if not isinstance(ev_d, dict) or not ev_d.get('date') or not ev_d.get('title'):
+            continue
+        iso_date = ev_d['date'].isoformat() if hasattr(ev_d['date'], 'isoformat') else str(ev_d['date'])[:10]
+        raw_t = str(ev_d.get('type') or '').strip()
+        etype = raw_t if raw_t in state.VALID_EVENT_TYPES else ev_type_from_ru.get(raw_t.lower(), 'pit_layer')
+        title_s = str(ev_d['title']).strip()[:200]
+        ek = (iso_date, etype, title_s)
+        if not title_s or ek in seen_ev:
+            continue
+        seen_ev.add(ek)
+        rec = {'date': iso_date, 'eventType': etype, 'title': title_s}
+        if ev_d.get('groups'):
+            gl = [g.strip() for g in str(ev_d['groups']).split(',') if g.strip()]
+            if gl:
+                rec['groups'] = gl[:100]
+        for src_k, dst_k, lim in (('mixer', 'mixer', 200), ('feed', 'feed', 200), ('linked_cause', 'linkedCauseKey', 120), ('note', 'note', 500)):
+            sv = str(ev_d.get(src_k) or '').strip()
+            if sv:
+                rec[dst_k] = sv[:lim]
+        if str(ev_d.get('is_fix') or '').strip().lower() in ('да', 'yes', 'true', '1'):
+            rec['isFix'] = True
+        rid = event_by_key[ek]['id'] if ek in event_by_key else _import_id('event', *ek)
+        recs.append({'id': rid, 'kind': 'event', 'data': rec, 'updatedAt': now, 'author': 'импорт из Excel'})
     if not next((r for r in db.all_records('settings')), None):
         st = {'groups': src.get('groups') or [], 'mixers': [str(x) for x in src.get('mixers') or []],
               'opers': [str(x) for x in src.get('opers') or []]}

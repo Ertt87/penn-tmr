@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """BFF-клиент интеграции с Kepler External API v1."""
+import datetime
 import json
 import math
+import os
 import re
 import socket
 import threading
@@ -10,13 +12,74 @@ import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
-from srv import state
+from srv import db, state
 from srv.validator import _check_iso_date, _is_num
 
 _KEPLER_TAIL_RE = re.compile(r'/(?:admin|api)(?:/.*)?$', re.I)
 _SNAPSHOT_CACHE_LOCK = threading.Lock()
 _SNAPSHOT_CACHE = {}
-_SNAPSHOT_CACHE_MAX = 2000
+_SNAPSHOT_CACHE_LOADED_DIR = None
+_SNAPSHOT_CACHE_MAX = 1500
+_WAREHOUSE_RE = re.compile(r'(?:^|\s)(?:склад|зерно|комбикорм|шрот|премикс)(?:\s|$)', re.I)
+_CONC_COMP_RE = re.compile(r'комбикорм|концентр|шрот|жмых|премикс|буфер|зерн|дробл|сод|соль|мел|зцм|добав|паток|мелас|жыр|жир|белков|минерал', re.I)
+
+
+def _cache_file_path():
+    return os.path.join(state.DATA, 'kepler_cache.json')
+
+
+def _ensure_cache_loaded_locked():
+    global _SNAPSHOT_CACHE_LOADED_DIR
+    cur_dir = os.path.abspath(state.DATA)
+    if _SNAPSHOT_CACHE_LOADED_DIR == cur_dir:
+        return
+    _SNAPSHOT_CACHE.clear()
+    _SNAPSHOT_CACHE_LOADED_DIR = cur_dir
+    path = _cache_file_path()
+    if not os.path.isfile(path):
+        return
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return
+    if not isinstance(raw, dict):
+        return
+    cutoff = (datetime.date.today() - datetime.timedelta(days=90)).isoformat()
+    for base_k, entries in raw.items():
+        if not isinstance(entries, dict):
+            continue
+        for sid_k, entry in entries.items():
+            if not isinstance(entry, dict):
+                continue
+            ts = str(entry.get('ts') or '')
+            if ts and ts < cutoff:
+                continue
+            gmap_s = entry.get('map')
+            if isinstance(gmap_s, dict):
+                _SNAPSHOT_CACHE[(str(base_k), str(sid_k))] = {'map': gmap_s, 'ts': ts or datetime.date.today().isoformat()}
+
+
+def _save_cache_locked():
+    path = _cache_file_path()
+    cutoff = (datetime.date.today() - datetime.timedelta(days=90)).isoformat()
+    out = {}
+    items = list(_SNAPSHOT_CACHE.items())[-_SNAPSHOT_CACHE_MAX:]
+    for (base_k, sid_k), entry in items:
+        if not isinstance(entry, dict):
+            continue
+        ts = str(entry.get('ts') or '')
+        if ts and ts < cutoff:
+            continue
+        out.setdefault(base_k, {})[sid_k] = {'map': entry.get('map') or {}, 'ts': ts}
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = '%s.tmp.%d.%d' % (path, os.getpid(), threading.get_ident())
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(out, f, ensure_ascii=False, separators=(',', ':'))
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def _normalize_kepler_url(raw_url):
@@ -46,11 +109,19 @@ def kepler_config_public():
 
 
 def configure_kepler(url_val, token_val=None, clear=False):
+    global _SNAPSHOT_CACHE_LOADED_DIR
     cur = state.CONFIG.get('kepler') or {}
     cur_url = str(cur.get('url') or state.KEPLER_DEFAULT_URL).strip() or state.KEPLER_DEFAULT_URL
     norm_url = _normalize_kepler_url(url_val if url_val not in (None, '') else cur_url)
     with _SNAPSHOT_CACHE_LOCK:
         _SNAPSHOT_CACHE.clear()
+        _SNAPSHOT_CACHE_LOADED_DIR = None
+        cpath = _cache_file_path()
+        if os.path.exists(cpath):
+            try:
+                os.remove(cpath)
+            except OSError:
+                pass
     if clear:
         state.save_config_updates({'kepler': {'url': norm_url, 'token': ''}})
         return kepler_config_public()
@@ -198,9 +269,10 @@ def _kepler_fetch_snapshot_groups(base, token, sid_str):
         return None
     ck = (base, sid_str)
     with _SNAPSHOT_CACHE_LOCK:
+        _ensure_cache_loaded_locked()
         cached = _SNAPSHOT_CACHE.get(ck)
-    if cached is not None:
-        return cached
+        if cached is not None:
+            return cached.get('map')
     url = '%s/api/external/v1/feeding-snapshots/%s' % (base, urllib.parse.quote(sid_str, safe=''))
     try:
         res = _kepler_request_json(url, token)
@@ -220,11 +292,14 @@ def _kepler_fetch_snapshot_groups(base, token, sid_str):
         pval = _parse_pos_float(g.get('planned_weight'))
         if bval is not None or pval is not None:
             gmap_snap[str(gid_raw)] = {'bodies': bval, 'plannedKg': pval}
+    today_str = datetime.date.today().isoformat()
     with _SNAPSHOT_CACHE_LOCK:
-        if len(_SNAPSHOT_CACHE) >= _SNAPSHOT_CACHE_MAX:
+        _ensure_cache_loaded_locked()
+        while len(_SNAPSHOT_CACHE) >= _SNAPSHOT_CACHE_MAX:
             oldest_key = next(iter(_SNAPSHOT_CACHE))
             _SNAPSHOT_CACHE.pop(oldest_key, None)
-        _SNAPSHOT_CACHE[ck] = gmap_snap
+        _SNAPSHOT_CACHE[ck] = {'map': gmap_snap, 'ts': today_str}
+        _save_cache_locked()
     return gmap_snap
 
 
@@ -249,15 +324,16 @@ def _snap_entry_planned(bm, gid):
 def _kepler_fetch_snapshots_batch(base, token, sids):
     snap_maps = {}
     to_fetch = []
-    for s in sids:
-        if not s or s in snap_maps:
-            continue
-        with _SNAPSHOT_CACHE_LOCK:
+    with _SNAPSHOT_CACHE_LOCK:
+        _ensure_cache_loaded_locked()
+        for s in sids:
+            if not s or s in snap_maps:
+                continue
             cached = _SNAPSHOT_CACHE.get((base, s))
-        if cached is not None:
-            snap_maps[s] = cached
-        elif s not in to_fetch:
-            to_fetch.append(s)
+            if cached is not None:
+                snap_maps[s] = cached.get('map')
+            elif s not in to_fetch:
+                to_fetch.append(s)
     if not to_fetch:
         return snap_maps
     if len(to_fetch) == 1:
@@ -305,7 +381,66 @@ def _kepler_resolve_fallback_bodies(date_iso, unresolved_ids, gmap):
     return resolved, sources
 
 
-def kepler_fetch_daily_unloads(date_iso):
+def _extract_hm(raw_ts):
+    s = str(raw_ts or '').strip()
+    hm = s[11:16] if len(s) >= 16 and s[10] in ('T', ' ') else ''
+    return hm if (hm and state.TIME_HM_RE.match(hm)) else ''
+
+
+def _hm_to_min(hm):
+    if not hm or not state.TIME_HM_RE.match(hm):
+        return None
+    h, m = hm.split(':')
+    return int(h) * 60 + int(m)
+
+
+def _minutes_diff(hm_start, hm_end):
+    a, b = _hm_to_min(hm_start), _hm_to_min(hm_end)
+    if a is None or b is None:
+        return None
+    d = b - a
+    if d < 0 and d >= -180:
+        d += 1440
+    return d if 0 <= d <= 360 else None
+
+
+def _extract_operator(row):
+    if not isinstance(row, dict):
+        return ''
+    for k in ('operator_name', 'user_name', 'driver_name', 'feeder_name', 'operator', 'user', 'driver'):
+        v = row.get(k)
+        if isinstance(v, dict):
+            v = v.get('name') or v.get('full_name') or v.get('fio')
+        if isinstance(v, str) and v.strip():
+            return v.strip()[:200]
+    return ''
+
+
+def _extract_component_info(row):
+    if not isinstance(row, dict):
+        return '', None
+    cname = ''
+    for k in ('feed_name', 'component_name', 'ingredient_name', 'nomenclature_name', 'material_name', 'feed', 'component', 'ingredient', 'nomenclature'):
+        v = row.get(k)
+        if isinstance(v, dict):
+            v = v.get('name') or v.get('title')
+        if isinstance(v, str) and v.strip():
+            cname = v.strip()[:200]
+            break
+    plan_val = None
+    for pk in ('planned_weight', 'plan_weight', 'target_weight', 'norm_weight', 'planned_kg'):
+        pv = _parse_pos_float(row.get(pk))
+        if pv is not None:
+            plan_val = pv
+            break
+    return cname, plan_val
+
+
+def _component_tol(name):
+    return 2.0 if _CONC_COMP_RE.search(str(name or '')) else 3.5
+
+
+def kepler_fetch_daily_unloads(date_iso, _prefetched=None):
     _check_iso_date(date_iso, 'дата раздачи')
     if not kepler_ready():
         raise state.HttpError('Интеграция с Kepler не настроена: укажите API-ключ в разделе «Настройки».', 400)
@@ -313,28 +448,43 @@ def kepler_fetch_daily_unloads(date_iso):
     base = _normalize_kepler_url(k.get('url') or state.KEPLER_DEFAULT_URL)
     token = str(k.get('token') or '').strip()
 
-    with ThreadPoolExecutor(max_workers=4) as ex:
-        fut_groups = ex.submit(kepler_fetch_groups)
-        fut_mixers = ex.submit(kepler_fetch_mixers)
-        fut_unloads = ex.submit(_kepler_get_paginated, 'unloads', {'date_from': date_iso, 'date_to': date_iso})
-        fut_loads = ex.submit(_kepler_get_paginated, 'loads', {'date_from': date_iso, 'date_to': date_iso})
-
-        groups_list = fut_groups.result()['groups']
-        mixers_list = []
+    if _prefetched is not None:
+        groups_list, mixers_list = _prefetched
         mixer_warning = ''
-        try:
-            mixers_list = fut_mixers.result()['mixers']
-        except state.HttpError as e:
-            mixer_warning = str(e)
-        raw_unloads = fut_unloads.result()
-        raw_loads = []
-        loads_failed = False
-        try:
-            raw_loads = fut_loads.result()
-        except state.HttpError as e:
-            loads_failed = True
-            if not mixer_warning:
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fut_unloads = ex.submit(_kepler_get_paginated, 'unloads', {'date_from': date_iso, 'date_to': date_iso})
+            fut_loads = ex.submit(_kepler_get_paginated, 'loads', {'date_from': date_iso, 'date_to': date_iso})
+            raw_unloads = fut_unloads.result()
+            raw_loads = []
+            loads_failed = False
+            try:
+                raw_loads = fut_loads.result()
+            except state.HttpError as e:
+                loads_failed = True
                 mixer_warning = str(e)
+    else:
+        with ThreadPoolExecutor(max_workers=4) as ex:
+            fut_groups = ex.submit(kepler_fetch_groups)
+            fut_mixers = ex.submit(kepler_fetch_mixers)
+            fut_unloads = ex.submit(_kepler_get_paginated, 'unloads', {'date_from': date_iso, 'date_to': date_iso})
+            fut_loads = ex.submit(_kepler_get_paginated, 'loads', {'date_from': date_iso, 'date_to': date_iso})
+
+            groups_list = fut_groups.result()['groups']
+            mixers_list = []
+            mixer_warning = ''
+            try:
+                mixers_list = fut_mixers.result()['mixers']
+            except state.HttpError as e:
+                mixer_warning = str(e)
+            raw_unloads = fut_unloads.result()
+            raw_loads = []
+            loads_failed = False
+            try:
+                raw_loads = fut_loads.result()
+            except state.HttpError as e:
+                loads_failed = True
+                if not mixer_warning:
+                    mixer_warning = str(e)
 
     gmap = {g['id']: g for g in groups_list}
     gorder = [g['id'] for g in groups_list]
@@ -401,13 +551,28 @@ def kepler_fetch_daily_unloads(date_iso):
             continue
         mid_raw = ld.get('feed_mixer_id')
         mid = str(mid_raw).strip() if mid_raw not in (None, '') else ''
+        t_ld = _extract_hm(occ)
+        op_name = _extract_operator(ld)
+        cname, cplan = _extract_component_info(ld)
         lb = loads_by_proc.get(pid)
         if lb is None:
-            lb = {'loadKg': 0.0, 'mixerId': mid}
+            lb = {'loadKg': 0.0, 'mixerId': mid, 'firstLoadAt': t_ld, 'loadsCount': 0, 'operator': op_name, 'components': {}}
             loads_by_proc[pid] = lb
         lb['loadKg'] += w
+        lb['loadsCount'] += 1
         if mid and not lb['mixerId']:
             lb['mixerId'] = mid
+        if t_ld and (not lb['firstLoadAt'] or t_ld < lb['firstLoadAt']):
+            lb['firstLoadAt'] = t_ld
+        if op_name and not lb['operator']:
+            lb['operator'] = op_name
+        if cname and cplan is not None:
+            cb = lb['components'].get(cname)
+            if cb is None:
+                cb = {'name': cname, 'plan': 0.0, 'fact': 0.0, 'tol': _component_tol(cname)}
+                lb['components'][cname] = cb
+            cb['plan'] += cplan
+            cb['fact'] += w
 
     # Загружаем все уникальные снимки за сутки сразу (для точного внутрисуточного поголовья и планов).
     proc_raw = {}
@@ -442,19 +607,33 @@ def kepler_fetch_daily_unloads(date_iso):
                 'issuesCount': 0, 'processIds': [],
                 'estimatedCount': 0, 'estimatedKg': 0.0, 'estimatedDetails': [],
                 'snapObs': [],
+                'unloadObs': [], 'snapCoveredUnloads': 0, 'snapMissingUnloads': 0,
+                'snapCoveredKg': 0.0, 'snapMissingKg': 0.0,
             }
             agg[gid] = bucket
         bucket['fedKg'] += eff_w
         bucket['unloadCount'] += 1
-        if u['sid'] and eff_w > 0:
-            b_obs = _snap_entry_bodies(snap_maps.get(u['sid']), gid)
+        if eff_w > 0:
+            b_obs = _snap_entry_bodies(snap_maps.get(u['sid']), gid) if u['sid'] else None
+            bucket['unloadObs'].append((u['occ'], u['sid'], eff_w, b_obs))
             if b_obs is not None:
                 bucket['snapObs'].append((u['occ'], u['sid'], b_obs, eff_w))
+                bucket['snapCoveredUnloads'] += 1
+                bucket['snapCoveredKg'] += eff_w
+            else:
+                bucket['snapMissingUnloads'] += 1
+                bucket['snapMissingKg'] += eff_w
         if est_kind:
             estimated_unloads_cnt += 1
             bucket['estimatedCount'] += 1
             bucket['estimatedKg'] += eff_w
             bucket['estimatedDetails'].append((u['w'], eff_w, load_kg, plan_kg, est_kind))
+        if u['sid'] and plan_kg is not None and plan_kg > 0:
+            bucket.setdefault('snapPlans', {})
+            if u['sid'] not in bucket['snapPlans']:
+                bucket['snapPlans'][u['sid']] = plan_kg
+                bucket['planSnapKg'] = bucket.get('planSnapKg', 0.0) + plan_kg
+                bucket['planSnapCovKg'] = bucket.get('planSnapCovKg', 0.0) + eff_w
         if pid not in bucket['processIds']:
             bucket['processIds'].append(pid)
         if t_hm:
@@ -467,9 +646,19 @@ def kepler_fetch_daily_unloads(date_iso):
 
         pb = proc_unloads.get(pid)
         if pb is None:
-            pb = {'unloadedKg': 0.0, 'mixerId': mid, 'groupIds': [], 'firstAt': '', 'lastAt': ''}
+            pb = {
+                'unloadedKg': 0.0, 'rawUnloadedKg': 0.0, 'zeroCount': 0, 'issuesCount': 0,
+                'mixerId': mid, 'groupIds': [], 'firstAt': '', 'lastAt': '',
+                'snapPlans': {}, 'plannedKg': 0.0, 'deliveries': {},
+            }
             proc_unloads[pid] = pb
         pb['unloadedKg'] += eff_w
+        if u['w'] > 0:
+            pb['rawUnloadedKg'] += u['w']
+        else:
+            pb['zeroCount'] += 1
+        if u['issues']:
+            pb['issuesCount'] += 1
         if mid and not pb['mixerId']:
             pb['mixerId'] = mid
         if gid not in pb['groupIds']:
@@ -479,6 +668,26 @@ def kepler_fetch_daily_unloads(date_iso):
                 pb['firstAt'] = t_hm
             if not pb['lastAt'] or t_hm > pb['lastAt']:
                 pb['lastAt'] = t_hm
+        if u['sid'] and plan_kg is not None and plan_kg > 0:
+            pk_key = (u['sid'], gid)
+            if pk_key not in pb['snapPlans']:
+                pb['snapPlans'][pk_key] = plan_kg
+                pb['plannedKg'] += plan_kg
+        dl = pb['deliveries'].get(gid)
+        if dl is None:
+            dl = {'gid': gid, 'rawKg': 0.0, 'effKg': 0.0, 'planKg': 0.0, 'hasPlan': False, 'sids': set(), 'est': False, 't': t_hm}
+            pb['deliveries'][gid] = dl
+        if u['w'] > 0:
+            dl['rawKg'] += u['w']
+        if est_kind:
+            dl['est'] = True
+        dl['effKg'] += eff_w
+        if u['sid'] and plan_kg is not None and plan_kg > 0 and u['sid'] not in dl['sids']:
+            dl['sids'].add(u['sid'])
+            dl['planKg'] += plan_kg
+            dl['hasPlan'] = True
+        if t_hm and (not dl['t'] or t_hm < dl['t']):
+            dl['t'] = t_hm
 
     for pid, urecs in proc_raw.items():
         pos_recs = [u for u in urecs if u['w'] > 0]
@@ -522,20 +731,59 @@ def kepler_fetch_daily_unloads(date_iso):
         payload_kg = mobj.get('payload')
         fill_pct = round(batch_kg / payload_kg * 100.0, 1) if (payload_kg and payload_kg > 0 and batch_kg > 0) else None
         gnames = [(gmap.get(g_id) or {}).get('name') or ('Группа #' + g_id) for g_id in pu['groupIds']]
+        first_load_at = lb.get('firstLoadAt') or ''
+        mix_min = _minutes_diff(first_load_at, pu['firstAt'])
+        op_name = lb.get('operator') or ''
+        comps_raw = lb.get('components') or {}
+        comps_list = [
+            {
+                'name': cp['name'],
+                'plan': round(cp['plan'], 1),
+                'fact': round(cp['fact'], 1),
+                'tol': cp['tol'],
+            }
+            for cp in list(comps_raw.values())[:25]
+        ]
+        deliveries_out = []
+        for g_id in pu['groupIds']:
+            dl = pu['deliveries'].get(g_id)
+            if not dl:
+                continue
+            deliveries_out.append({
+                'groupId': g_id,
+                'keplerName': (gmap.get(g_id) or {}).get('name') or ('Группа #' + g_id),
+                'rawKg': round(dl['rawKg'], 1),
+                'effKg': round(dl['effKg'], 1),
+                'plannedKg': round(dl['planKg'], 1) if dl['hasPlan'] else None,
+                'estimated': dl['est'],
+                'time': dl['t'],
+            })
         b_info = {
             'processId': pid,
             'mixerId': mid,
             'mixerName': mname,
             'payloadKg': payload_kg,
             'batchKg': batch_kg,
+            'loadKg': round(load_kg, 1),
+            'loadsCount': lb.get('loadsCount') or 0,
             'unloadedKg': round(pu['unloadedKg'], 1),
+            'rawUnloadedKg': round(pu['rawUnloadedKg'], 1),
+            'plannedKg': round(pu['plannedKg'], 1) if pu['plannedKg'] > 0 else None,
             'fillPct': fill_pct,
             'source': batch_src,
             'groupIds': list(pu['groupIds']),
             'groupNames': gnames,
             'groupsCount': len(pu['groupIds']),
+            'groupDeliveries': deliveries_out,
+            'firstLoadAt': first_load_at,
             'firstAt': pu['firstAt'],
             'lastAt': pu['lastAt'],
+            'mixMin': mix_min,
+            'zeroCount': pu['zeroCount'],
+            'issuesCount': pu['issuesCount'],
+            'operator': op_name,
+            'operatorSource': 'kepler' if op_name else '',
+            'components': comps_list,
         }
         proc_info[pid] = b_info
         batches_list.append(b_info)
@@ -556,8 +804,11 @@ def kepler_fetch_daily_unloads(date_iso):
     bodies_sources = {}
     bodies_ranges = {}
     bodies_notes = {}
+    bodies_partial = {}
+    bodies_partial_notes = {}
     for gid in ordered_ids:
-        obs = agg[gid].get('snapObs') or []
+        st_agg_g = agg[gid]
+        obs = st_agg_g.get('snapObs') or []
         if not obs:
             continue
         obs_sorted = sorted(obs, key=lambda o: (o[0] or '', int(o[1]) if o[1].isdigit() else 0, o[1]))
@@ -580,6 +831,29 @@ def kepler_fetch_daily_unloads(date_iso):
             bodies_sources[gid] = 'snapshot'
             bodies_ranges[gid] = [distinct[0], distinct[-1]]
             bodies_notes[gid] = 'За сутки поголовье менялось (%s): средневзв. %d гол.' % (' → '.join(str(x) for x in seq_vals), h_eff)
+        if st_agg_g['snapMissingUnloads'] > 0:
+            bodies_partial[gid] = True
+            bodies_partial_notes[gid] = (
+                'Снимки Kepler получены для %d из %d раздач (%s из %s кг) — поголовье оценочное'
+                % (st_agg_g['snapCoveredUnloads'], st_agg_g['unloadCount'],
+                   _fmt_kg(st_agg_g['snapCoveredKg']), _fmt_kg(st_agg_g['fedKg']))
+            )
+        else:
+            bodies_partial[gid] = False
+            bodies_partial_notes[gid] = ''
+
+    ordered_set = set(ordered_ids)
+    snapshots_out = {}
+    for sid, smap in snap_maps.items():
+        if not isinstance(smap, dict):
+            continue
+        compact = {}
+        for gid in ordered_set:
+            bv = _snap_entry_bodies(smap, gid)
+            if bv is not None:
+                compact[gid] = bv
+        if compact:
+            snapshots_out[sid] = compact
 
     unresolved_ids = [gid for gid in ordered_ids if gid not in resolved_bodies]
     if unresolved_ids:
@@ -623,14 +897,43 @@ def kepler_fetch_daily_unloads(date_iso):
         bkgs = [bo['batchKg'] for bo in b_objs if bo['batchKg'] > 0]
         single_mid = m_ids[0] if len(m_ids) == 1 else ''
         single_payload = (mmap.get(single_mid) or {}).get('payload') if single_mid else None
+        plan_snap_kg = st_agg.get('planSnapKg') or 0.0
+        plan_snap_cov = st_agg.get('planSnapCovKg') or 0.0
+        bodies_val = resolved_bodies.get(gid)
+        norma_val = grp.get('norma')
+        if plan_snap_kg > 0:
+            item_plan_kg = round(plan_snap_kg, 1)
+            item_plan_cov = round(plan_snap_cov, 1)
+            item_plan_src = 'snapshot'
+        elif bodies_val and norma_val and norma_val > 0:
+            item_plan_kg = round(bodies_val * norma_val, 1)
+            item_plan_cov = round(st_agg['fedKg'], 1)
+            item_plan_src = 'norma'
+        else:
+            item_plan_kg = None
+            item_plan_cov = 0.0
+            item_plan_src = ''
         items.append({
             'groupId': gid,
             'keplerName': grp.get('name') or ('Группа #' + gid),
-            'bodies': resolved_bodies.get(gid),
+            'bodies': bodies_val,
             'bodiesSource': b_src,
             'bodiesRange': bodies_ranges.get(gid),
             'bodiesNote': bodies_notes.get(gid, ''),
+            'bodiesPartial': bodies_partial.get(gid, False),
+            'bodiesPartialNote': bodies_partial_notes.get(gid, ''),
+            'snapCoveredUnloads': st_agg['snapCoveredUnloads'],
+            'snapMissingUnloads': st_agg['snapMissingUnloads'],
+            'snapCoveredKg': round(st_agg['snapCoveredKg'], 1),
+            'snapMissingKg': round(st_agg['snapMissingKg'], 1),
+            'unloadObs': [
+                {'occ': o[0], 'sid': o[1], 'fedKg': round(o[2], 1), 'bodies': o[3]}
+                for o in (st_agg.get('unloadObs') or [])
+            ],
             'fedKg': round(st_agg['fedKg'], 1),
+            'plannedKg': item_plan_kg,
+            'planCoveredKg': item_plan_cov,
+            'planSource': item_plan_src,
             'unloadCount': st_agg['unloadCount'],
             'estimatedCount': est_cnt,
             'estimatedKg': est_kg,
@@ -648,16 +951,266 @@ def kepler_fetch_daily_unloads(date_iso):
             'lastAt': st_agg['lastAt'],
             'issuesCount': st_agg['issuesCount'],
         })
+    tier = 'B' if any(b.get('components') for b in batches_list) else 'A'
     res = {
         'date': date_iso,
+        'tier': tier,
         'totalUnloads': total_cnt,
         'items': items,
         'groups': groups_list,
         'mixers': mixers_list,
         'batches': batches_list,
+        'snapshots': snapshots_out,
         'bodiesSummary': bodies_summary,
         'estimatedSummary': {'groups': estimated_groups_cnt, 'unloads': estimated_unloads_cnt},
     }
     if mixer_warning:
         res['mixerWarning'] = mixer_warning
     return res
+
+
+def _split_unload_slots(unload_obs, first_at, last_at):
+    times = sorted({_extract_hm(o.get('occ')) for o in (unload_obs or []) if _extract_hm(o.get('occ'))})
+    if not times:
+        t1 = first_at if (first_at and state.TIME_HM_RE.match(first_at)) else ''
+        t2 = last_at if (last_at and state.TIME_HM_RE.match(last_at) and last_at != t1 and (_hm_to_min(last_at) or 0) >= 720) else ''
+        return t1, t2
+    morning = [t for t in times if (_hm_to_min(t) or 0) < 720]
+    later = [t for t in times if (_hm_to_min(t) or 0) >= 720]
+    t1 = morning[0] if morning else times[0]
+    t2 = later[0] if later else ''
+    return t1, t2
+
+
+def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
+    st_obj = st_data or {}
+    kg_map = st_obj.get('keplerGroups') or {}
+    shift_op = str((st_obj.get('shiftMap') or {}).get(unloads_res.get('date') or '') or '').strip()
+    sift_ops_by_mixer = {}
+    for s in (sessions_for_date or []):
+        mx = str(s.get('mixer') or '').strip()
+        op = str(s.get('oper') or '').strip()
+        if mx and op and mx not in sift_ops_by_mixer:
+            sift_ops_by_mixer[mx] = op
+
+    def resolve_local(gid, kname):
+        cfg = kg_map.get(str(gid))
+        if isinstance(cfg, dict):
+            if cfg.get('enabled') is False:
+                return ''
+            loc = str(cfg.get('localGroup') or '').strip()
+            if loc:
+                return loc
+            return ''
+        if _WAREHOUSE_RE.search(str(kname or '')):
+            return ''
+        return str(kname or '').strip()
+
+    groups_out = []
+    for it in (unloads_res.get('items') or []):
+        gid = str(it.get('groupId') or '')
+        kn = str(it.get('keplerName') or '')
+        loc = resolve_local(gid, kn)
+        if not loc and gid not in kg_map and _WAREHOUSE_RE.search(kn):
+            continue
+        t1, t2 = _split_unload_slots(it.get('unloadObs'), it.get('firstAt'), it.get('lastAt'))
+        ge = {
+            'gid': gid[:40],
+            'kn': kn[:200],
+            'g': (loc or kn)[:200],
+            'fed': round(float(it.get('fedKg') or 0), 1),
+            'n': int(it.get('unloadCount') or 0),
+            'est': int(it.get('estimatedCount') or 0),
+            'sCov': int(it.get('snapCoveredUnloads') or 0),
+            'sTot': int(it.get('snapCoveredUnloads') or 0) + int(it.get('snapMissingUnloads') or 0),
+            'iss': int(it.get('issuesCount') or 0),
+        }
+        if _is_num(it.get('bodies')) and it['bodies'] > 0:
+            ge['bodies'] = int(round(it['bodies']))
+        if _is_num(it.get('plannedKg')) and it['plannedKg'] > 0:
+            ge['plan'] = round(float(it['plannedKg']), 1)
+            ge['planCov'] = round(float(it.get('planCoveredKg') or 0), 1)
+            ge['planSrc'] = it.get('planSource') or 'snapshot'
+        if t1:
+            ge['t1'] = t1
+        if t2:
+            ge['t2'] = t2
+        groups_out.append(ge)
+
+    batches_out = []
+    for b in (unloads_res.get('batches') or [])[:120]:
+        mx = str(b.get('mixerName') or '')
+        op = str(b.get('operator') or '').strip()
+        op_src = 'kepler' if op else ''
+        if not op and mx in sift_ops_by_mixer:
+            op = sift_ops_by_mixer[mx]
+            op_src = 'sift'
+        elif not op and shift_op:
+            op = shift_op
+            op_src = 'shift'
+        grps_out = []
+        for dl in (b.get('groupDeliveries') or [])[:20]:
+            dg_gid = str(dl.get('groupId') or '')
+            dg_kn = str(dl.get('keplerName') or '')
+            dg_loc = resolve_local(dg_gid, dg_kn) or dg_kn
+            item_dl = {
+                'gid': dg_gid[:40],
+                'kn': dg_kn[:200],
+                'g': dg_loc[:200],
+                'rawKg': round(float(dl.get('rawKg') or 0), 1),
+                'effKg': round(float(dl.get('effKg') or 0), 1),
+                'est': bool(dl.get('estimated')),
+            }
+            if _is_num(dl.get('plannedKg')) and dl['plannedKg'] > 0:
+                item_dl['planKg'] = round(float(dl['plannedKg']), 1)
+            if dl.get('time') and state.TIME_HM_RE.match(dl['time']):
+                item_dl['t'] = dl['time']
+            grps_out.append(item_dl)
+        be = {
+            'pid': str(b.get('processId') or '')[:80],
+            'mx': mx[:200],
+            'loadKg': round(float(b.get('loadKg') or 0), 1),
+            'unlKg': round(float(b.get('rawUnloadedKg') if _is_num(b.get('rawUnloadedKg')) else (b.get('unloadedKg') or 0)), 1),
+            'effUnlKg': round(float(b.get('unloadedKg') or 0), 1),
+            'loadsCnt': int(b.get('loadsCount') or 0),
+            'zeroCnt': int(b.get('zeroCount') or 0),
+            'iss': int(b.get('issuesCount') or 0),
+            'grps': grps_out,
+        }
+        if op:
+            be['op'] = op[:200]
+            be['opSrc'] = op_src
+        if _is_num(b.get('plannedKg')) and b['plannedKg'] > 0:
+            be['planKg'] = round(float(b['plannedKg']), 1)
+        if _is_num(b.get('fillPct')):
+            be['fill'] = round(float(b['fillPct']), 1)
+        if _is_num(b.get('mixMin')):
+            be['mixMin'] = round(float(b['mixMin']), 1)
+        if b.get('firstLoadAt') and state.TIME_HM_RE.match(b['firstLoadAt']):
+            be['t0'] = b['firstLoadAt']
+        if b.get('firstAt') and state.TIME_HM_RE.match(b['firstAt']):
+            be['t1'] = b['firstAt']
+        if b.get('lastAt') and state.TIME_HM_RE.match(b['lastAt']) and b.get('lastAt') != b.get('firstAt'):
+            be['t2'] = b['lastAt']
+        if b.get('components'):
+            be['comps'] = b['components'][:25]
+        batches_out.append(be)
+
+    out = {
+        'date': unloads_res['date'],
+        'tier': unloads_res.get('tier') or 'A',
+        'groups': groups_out[:100],
+        'batches': batches_out[:120],
+    }
+    # Жёсткий контроль бюджета локального кэша (<= 15 КБ)
+    if len(json.dumps(out, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > 15000:
+        for be in out['batches']:
+            be.pop('comps', None)
+    if len(json.dumps(out, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > 15000:
+        for be in out['batches']:
+            be['grps'] = be['grps'][:4]
+            for dg in be['grps']:
+                dg.pop('kn', None)
+    return out
+
+
+def kepler_detect_capabilities(date_iso=''):
+    if not kepler_ready():
+        raise state.HttpError('Интеграция с Kepler не настроена: укажите API-ключ в разделе «Настройки».', 400)
+    target_date = date_iso or datetime.date.today().isoformat()
+    _check_iso_date(target_date, 'дата проверки')
+    k = state.CONFIG['kepler']
+    base = _normalize_kepler_url(k.get('url') or state.KEPLER_DEFAULT_URL)
+    token = str(k.get('token') or '').strip()
+
+    u_url = '%s/api/external/v1/unloads?%s' % (base, urllib.parse.urlencode({'date_from': target_date, 'date_to': target_date, 'per_page': '25'}))
+    l_url = '%s/api/external/v1/loads?%s' % (base, urllib.parse.urlencode({'date_from': target_date, 'date_to': target_date, 'per_page': '25'}))
+
+    u_rows = (_kepler_request_json(u_url, token).get('data') or [])
+    l_rows = []
+    try:
+        l_rows = (_kepler_request_json(l_url, token).get('data') or [])
+    except state.HttpError:
+        l_rows = []
+
+    has_comp = False
+    has_plan = False
+    has_oper = False
+    for row in (l_rows + u_rows):
+        if not isinstance(row, dict):
+            continue
+        if _extract_operator(row):
+            has_oper = True
+    for row in l_rows:
+        if not isinstance(row, dict):
+            continue
+        cn, pv = _extract_component_info(row)
+        if cn:
+            has_comp = True
+        if pv is not None:
+            has_plan = True
+    tier = 'B' if (has_comp and has_plan) else 'A'
+    return {
+        'configured': True,
+        'date': target_date,
+        'tier': tier,
+        'hasComponentNames': has_comp,
+        'hasPlannedComponents': has_comp and has_plan,
+        'hasOperator': has_oper,
+        'hasSnapshots': True,
+        'sampleLoads': len(l_rows),
+        'sampleUnloads': len(u_rows),
+    }
+
+
+def kepler_sync_range(dates, author=''):
+    if not kepler_ready():
+        raise state.HttpError('Интеграция с Kepler не настроена: укажите API-ключ в разделе «Настройки».', 400)
+    if not isinstance(dates, list) or not dates:
+        raise state.HttpError('Передайте список дат для загрузки из Kepler', 422)
+    if len(dates) > 31:
+        raise state.HttpError('За один цикл можно запланировать не более 31 даты', 422)
+    uniq_dates = []
+    for raw_d in dates:
+        _check_iso_date(raw_d, 'дата периода')
+        if raw_d not in uniq_dates:
+            uniq_dates.append(raw_d)
+
+    todo = uniq_dates[:3]
+    remaining = uniq_dates[3:]
+
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        fg = ex.submit(kepler_fetch_groups)
+        fm = ex.submit(kepler_fetch_mixers)
+        groups_list = fg.result()['groups']
+        mixers_list = []
+        try:
+            mixers_list = fm.result()['mixers']
+        except state.HttpError:
+            mixers_list = []
+
+    st_rec = next((r.get('data') for r in db.all_records('settings')), None) or {}
+    sessions_all = [r.get('data') or {} for r in db.all_records('session')]
+    now_iso = datetime.datetime.now().isoformat(timespec='seconds')
+    to_push = []
+    tiers = set()
+    for d_iso in todo:
+        res_day = kepler_fetch_daily_unloads(d_iso, _prefetched=(groups_list, mixers_list))
+        tiers.add(res_day.get('tier') or 'A')
+        day_sessions = [s for s in sessions_all if s.get('date') == d_iso]
+        day_data = build_kepler_day_data(res_day, st_rec, day_sessions)
+        to_push.append({
+            'id': 'kp_' + d_iso,
+            'kind': 'kepler_day',
+            'data': day_data,
+            'updatedAt': now_iso,
+            'author': str(author or 'Kepler API')[:200],
+        })
+    pushed = db.push(to_push)
+    return {
+        'saved': pushed['saved'],
+        'rev': pushed['rev'],
+        'processedDates': todo,
+        'remainingDates': remaining,
+        'tier': 'B' if 'B' in tiers else 'A',
+    }

@@ -15,6 +15,7 @@
     'dm': ['dm', V.viewDm],
     'add': ['add', V.viewAdd],
     'summary': ['summary', V.viewSummary],
+    'diag': ['diag', V.viewDiag],
     'settings': ['settings', V.viewSettings],
     'help': ['help', V.viewHelp]
   };
@@ -36,6 +37,7 @@
     group: 'Группы — Анализ кормления',
     history: 'Журнал — Анализ кормления',
     summary: 'Сводка — Анализ кормления',
+    diag: 'Диагностика МТФ — Анализ кормления',
     settings: 'Настройки — Анализ кормления',
     help: 'Методика — Анализ кормления'
   };
@@ -49,7 +51,7 @@
     U.$$('#nav a').forEach(function (a) {
       var k = a.dataset.nav;
       var on = k === navKey || (phone && k === 'add' && /^(edit|intake|manure|dm|walk)$/.test(navKey)) ||
-        (phone && k === 'history' && navKey === 'summary');
+        (phone && k === 'history' && (navKey === 'summary' || navKey === 'diag'));
       a.classList.toggle('is-on', on);
       if (on) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');
@@ -65,6 +67,83 @@
     }
     var helpNav = U.$('#nav a[data-nav="help"]');
     if (helpNav) helpNav.setAttribute('href', helpHref);
+  }
+
+  var badgeSig = '';
+  function updateNavBadges(force) {
+    var bHome = document.getElementById('nav-badge-home');
+    var bDm = document.getElementById('nav-badge-dm');
+    var bDiag = document.getElementById('nav-badge-diag');
+    var bSet = document.getElementById('nav-badge-settings');
+    var uh = S.state.info && S.state.info.updateHint;
+    var hasUpd = Boolean(uh && uh.updateAvailable && uh.latestVersion && S.compareVer(uh.latestVersion, S.NEED_SERVER) > 0);
+    if (bSet) {
+      if (hasUpd) {
+        bSet.textContent = '↑';
+        bSet.className = 'nav-badge is-warn';
+        bSet.title = 'Доступно обновление на GitHub: v' + uh.latestVersion;
+        bSet.hidden = false;
+      } else {
+        bSet.hidden = true;
+      }
+    }
+    var nextSig = (S.state.user ? '1' : '0') + '|' + (S.dataVer ? S.dataVer() : 0) + '|' + U.todayIso() + '|' + (hasUpd ? uh.latestVersion : '');
+    if (!force && nextSig === badgeSig) return;
+    badgeSig = nextSig;
+    if (!S.state.user) {
+      if (bHome) bHome.hidden = true;
+      if (bDm) bDm.hidden = true;
+      if (bDiag) bDiag.hidden = true;
+      return;
+    }
+    if (bHome) {
+      var counts = V.countHomeAlerts ? V.countHomeAlerts() : { total: 0, bad: 0, warn: 0 };
+      if (counts.bad > 0) {
+        bHome.textContent = counts.bad > 99 ? '99+' : String(counts.bad);
+        bHome.className = 'nav-badge is-bad';
+        bHome.title = 'Критичных оповещений: ' + counts.bad + ' (всего ' + counts.total + ')';
+        bHome.hidden = false;
+      } else if (counts.warn > 0) {
+        bHome.textContent = counts.warn > 99 ? '99+' : String(counts.warn);
+        bHome.className = 'nav-badge is-warn';
+        bHome.title = 'Оповещений для проверки: ' + counts.warn;
+        bHome.hidden = false;
+      } else {
+        bHome.hidden = true;
+      }
+    }
+    if (bDm && root.TMR && typeof root.TMR.dmBoard === 'function') {
+      var st = S.settings();
+      var dmItems = root.TMR.dmBoard(S.dms(), st, U.todayIso());
+      var adjCnt = dmItems.filter(function (x) { return x.needsAdj; }).length;
+      if (adjCnt > 0) {
+        bDm.textContent = String(adjCnt);
+        bDm.className = 'nav-badge is-bad';
+        bDm.title = 'Пора обновить СВ в Kepler: ' + adjCnt;
+        bDm.hidden = false;
+      } else {
+        bDm.hidden = true;
+      }
+    }
+    if (bDiag && root.TMR && typeof root.TMR.diagnoseFarm === 'function') {
+      var stD = S.settings();
+      var diagRes = root.TMR.diagnoseFarm(S.allData(), stD, { days: 14, today: U.todayIso() });
+      var badRoots = (diagRes.roots || []).filter(function (r) { return r.level === 'bad'; }).length;
+      var warnRoots = (diagRes.roots || []).filter(function (r) { return r.level === 'warn'; }).length;
+      if (badRoots > 0) {
+        bDiag.textContent = String(badRoots);
+        bDiag.className = 'nav-badge is-bad';
+        bDiag.title = 'Критичных коренных причин: ' + badRoots;
+        bDiag.hidden = false;
+      } else if (warnRoots > 0) {
+        bDiag.textContent = String(warnRoots);
+        bDiag.className = 'nav-badge is-warn';
+        bDiag.title = 'Коренных причин для проверки: ' + warnRoots;
+        bDiag.hidden = false;
+      } else {
+        bDiag.hidden = true;
+      }
+    }
   }
 
   function render(fromRemote) {
@@ -108,8 +187,14 @@
       if (key === 'history' && parts[1] && V.setHistoryTab) {
         V.setHistoryTab(decodeId(parts[1]));
       }
+      if (key === 'settings' && parts[1] && V.setSettingsTab) {
+        V.setSettingsTab(decodeId(parts[1]));
+      }
       if (key === 'help' && parts[1] && V.setHelpTab) {
         V.setHelpTab(decodeId(parts[1]));
+      }
+      if (key === 'diag' && V.setDiagTab) {
+        V.setDiagTab(parts[1] ? decodeId(parts[1]) : 'diag');
       }
       var r = routes[key] || routes[''];
       navKey = r[0];
@@ -119,6 +204,7 @@
     lastNavKey = navKey;
     if (S.state.user) document.title = TITLES[navKey] || 'Анализ кормления';
     applyNavHighlight(navKey);
+    updateNavBadges();
     if (!fromRemote) {
       root.scrollTo(0, 0);
       var active = document.activeElement;
@@ -155,7 +241,8 @@
   root.App = {
     render: render,
     renderSeq: function () { return renderSeq; },
-    prevHash: function () { return prevHash; }
+    prevHash: function () { return prevHash; },
+    updateBadges: updateNavBadges
   };
 
   root.addEventListener('hashchange', function () {
@@ -205,6 +292,13 @@
 
   document.getElementById('sync').onclick = function () {
     if (S.state.info.version && S.state.info.version !== S.NEED_SERVER) {
+      if (S.compareVer && S.compareVer(S.state.info.version, S.NEED_SERVER) > 0) {
+        V.flushEdit();
+        S.persist();
+        S.toast('Программа обновлена до v' + S.state.info.version + ' — перезагружаю страницу…');
+        setTimeout(function () { location.reload(); }, 350);
+        return;
+      }
       S.toast('На компьютере фермы запущена другая версия. Закройте «Анализ кормления» (правый клик по иконке возле часов → Выход) и запустите новую версию.');
       return;
     }
@@ -217,7 +311,8 @@
   S.api('/api/info').then(function (i) {
     S.state.info = i;
     S.paintSync();
-    if (/^#\/(s|settings|intake)(\/|$)/.test(location.hash) && !isEditingInView() && !V.isDirty()) render(true);
+    updateNavBadges();
+    if (/^#\/(s|settings|intake|diag)(\/|$)/.test(location.hash) && !isEditingInView() && !V.isDirty()) render(true);
   }).catch(function () { /* нет связи — обойдёмся */ });
 
   if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
@@ -235,5 +330,5 @@
 
   S.paintSync();
   render(false);
-  S.sync();
+  Promise.resolve(S.sync()).then(updateNavBadges);
 })(window);

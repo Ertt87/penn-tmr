@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Граничная валидация входящих записей и числовых/календарных полей."""
 import datetime
+import json
 import math
 
 from srv import state
@@ -32,6 +33,112 @@ def _check_num(val, label, lo=None, hi=None, gt=None, integer=False):
         raise state.HttpError('Поле «%s» не может быть меньше %s' % (label, lo), 422)
     if hi is not None and val > hi:
         raise state.HttpError('Поле «%s» не может быть больше %s' % (label, hi), 422)
+
+
+def _check_hhmm(val, label='время'):
+    if not isinstance(val, str) or not state.TIME_HM_RE.match(val):
+        raise state.HttpError('Поле «%s» должно быть в формате ЧЧ:ММ: %r' % (label, val), 422)
+
+
+def _validate_event_data(data):
+    _check_iso_date(data.get('date'), 'дата события')
+    etype = data.get('eventType')
+    if not isinstance(etype, str) or etype not in state.VALID_EVENT_TYPES:
+        raise state.HttpError('Некорректный тип события: %r' % (etype,), 422)
+    title = data.get('title')
+    if not isinstance(title, str) or not title.strip() or len(title) > 200:
+        raise state.HttpError('Название события должно быть непустой строкой до 200 символов', 422)
+    groups = data.get('groups')
+    if groups is not None:
+        if not isinstance(groups, list) or len(groups) > 100 or any(not isinstance(g, str) or not g.strip() or len(g) > 200 for g in groups):
+            raise state.HttpError('Некорректный список групп события', 422)
+    for skey, lim in (('mixer', 200), ('feed', 200), ('linkedCauseKey', 120), ('note', 500)):
+        sval = data.get(skey)
+        if sval not in (None, '') and (not isinstance(sval, str) or len(sval) > lim):
+            raise state.HttpError('Некорректное поле %s события' % skey, 422)
+    if 'isFix' in data and data.get('isFix') is not None and not isinstance(data.get('isFix'), bool):
+        raise state.HttpError('Поле isFix должно быть логическим', 422)
+
+
+def _validate_kepler_day_data(rid, data):
+    _check_iso_date(data.get('date'), 'дата сводки Kepler')
+    if rid.startswith('kp_') and rid != 'kp_' + data['date']:
+        raise state.HttpError('Идентификатор %r не соответствует дате %r' % (rid, data['date']), 422)
+    tier = data.get('tier', 'A')
+    if tier not in ('A', 'B'):
+        raise state.HttpError('Некорректный режим Kepler tier: %r' % (tier,), 422)
+    encoded = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    if len(encoded) > 16384:
+        raise state.HttpError('Размер суточной сводки Kepler превышает 16 КБ', 422)
+    groups = data.get('groups')
+    if groups is not None:
+        if not isinstance(groups, list) or len(groups) > 100:
+            raise state.HttpError('Некорректный список групп сводки Kepler', 422)
+        for g in groups:
+            if not isinstance(g, dict):
+                raise state.HttpError('Элемент groups сводки Kepler должен быть объектом', 422)
+            for skey, lim in (('gid', 40), ('kn', 200), ('g', 200)):
+                sv = g.get(skey)
+                if sv not in (None, '') and (not isinstance(sv, str) or len(sv) > lim):
+                    raise state.HttpError('Некорректное поле %s группы Kepler' % skey, 422)
+            if g.get('planSrc') not in (None, '', 'snapshot', 'norma'):
+                raise state.HttpError('Некорректный источник плана группы Kepler', 422)
+            for tk in ('t1', 't2'):
+                if g.get(tk) not in (None, ''):
+                    _check_hhmm(g[tk], tk)
+            for nk in ('fed', 'plan', 'planCov'):
+                _check_num(g.get(nk), nk, lo=0, hi=100000000)
+            for ik in ('n', 'est', 'sCov', 'sTot', 'iss', 'bodies'):
+                _check_num(g.get(ik), ik, lo=0, hi=1000000, integer=True)
+    batches = data.get('batches')
+    if batches is not None:
+        if not isinstance(batches, list) or len(batches) > 120:
+            raise state.HttpError('Некорректный список замесов сводки Kepler', 422)
+        for b in batches:
+            if not isinstance(b, dict):
+                raise state.HttpError('Элемент batches сводки Kepler должен быть объектом', 422)
+            for skey, lim in (('pid', 80), ('mx', 200), ('op', 200)):
+                sv = b.get(skey)
+                if sv not in (None, '') and (not isinstance(sv, str) or len(sv) > lim):
+                    raise state.HttpError('Некорректное поле %s замеса Kepler' % skey, 422)
+            if b.get('opSrc') not in (None, '', 'kepler', 'sift', 'shift'):
+                raise state.HttpError('Некорректный источник оператора замеса Kepler', 422)
+            for tk in ('t0', 't1', 't2'):
+                if b.get(tk) not in (None, ''):
+                    _check_hhmm(b[tk], tk)
+            for nk in ('loadKg', 'unlKg', 'effUnlKg', 'planKg'):
+                _check_num(b.get(nk), nk, lo=0, hi=100000000)
+            _check_num(b.get('fill'), 'fill', lo=0, hi=300)
+            _check_num(b.get('mixMin'), 'mixMin', lo=0, hi=1440)
+            for ik in ('loadsCnt', 'zeroCnt', 'iss'):
+                _check_num(b.get(ik), ik, lo=0, hi=1000, integer=True)
+            grps = b.get('grps')
+            if grps is not None:
+                if not isinstance(grps, list) or len(grps) > 20:
+                    raise state.HttpError('Некорректный список групп в замесе Kepler', 422)
+                for dg in grps:
+                    if not isinstance(dg, dict):
+                        raise state.HttpError('Элемент grps замеса должен быть объектом', 422)
+                    for skey, lim in (('gid', 40), ('kn', 200), ('g', 200)):
+                        sv = dg.get(skey)
+                        if sv not in (None, '') and (not isinstance(sv, str) or len(sv) > lim):
+                            raise state.HttpError('Некорректное поле %s раздачи замеса' % skey, 422)
+                    if dg.get('t') not in (None, ''):
+                        _check_hhmm(dg['t'], 'время раздачи')
+                    for nk in ('rawKg', 'effKg', 'planKg'):
+                        _check_num(dg.get(nk), nk, lo=0, hi=100000000)
+                    if 'est' in dg and dg.get('est') is not None and not isinstance(dg.get('est'), bool):
+                        raise state.HttpError('Поле est раздачи должно быть логическим', 422)
+            comps = b.get('comps')
+            if comps is not None:
+                if not isinstance(comps, list) or len(comps) > 25:
+                    raise state.HttpError('Некорректный список компонентов замеса Kepler', 422)
+                for cp in comps:
+                    if not isinstance(cp, dict) or not isinstance(cp.get('name'), str) or len(cp['name']) > 200:
+                        raise state.HttpError('Некорректный компонент замеса Kepler', 422)
+                    _check_num(cp.get('plan'), 'plan', lo=0, hi=100000000)
+                    _check_num(cp.get('fact'), 'fact', lo=0, hi=100000000)
+                    _check_num(cp.get('tol'), 'tol', lo=0, hi=100)
 
 
 def validate_record(r):
@@ -95,6 +202,7 @@ def validate_record(r):
             _check_num(data.get('dm'), 'dm', gt=0, hi=100)
             _check_num(data.get('ref'), 'ref', lo=0, hi=100000000)
             _check_num(data.get('refdm'), 'refdm', gt=0, hi=100)
+            _check_num(data.get('milk'), 'milk', gt=0, hi=120)
             if data.get('mixer') not in (None, '') and (not isinstance(data.get('mixer'), str) or len(data['mixer']) > 200):
                 raise state.HttpError('Некорректное название миксера', 422)
             _check_num(data.get('batchKg'), 'batchKg', gt=0, hi=1000000)
@@ -122,6 +230,14 @@ def validate_record(r):
             fen = data.get('fedEstimatedNote')
             if fen not in (None, '') and (not isinstance(fen, str) or len(fen) > 500):
                 raise state.HttpError('Некорректное примечание fedEstimatedNote', 422)
+            for bkey in ('headsIncomplete', 'headsPartial'):
+                bval = data.get(bkey)
+                if bval is not None and not isinstance(bval, bool):
+                    raise state.HttpError('Поле %s должно быть логическим' % bkey, 422)
+            for skey in ('headsIncompleteNote', 'headsPartialNote'):
+                sval = data.get(skey)
+                if sval not in (None, '') and (not isinstance(sval, str) or len(sval) > 500):
+                    raise state.HttpError('Некорректное примечание %s' % skey, 422)
         elif kind == 'manure':
             if data.get('date') not in (None, ''):
                 _check_iso_date(data['date'])
@@ -174,6 +290,10 @@ def validate_record(r):
                     raise state.HttpError('В оценке навоза должно быть 5 баллов (1–5)', 422)
                 for x in scores:
                     _check_num(x, 'балл навоза', lo=0, hi=100000, integer=True)
+        elif kind == 'event':
+            _validate_event_data(data)
+        elif kind == 'kepler_day':
+            _validate_kepler_day_data(rid, data)
         elif kind == 'settings':
             for lk in ('groups', 'mixers', 'opers', 'users'):
                 lv = data.get(lk)
@@ -226,6 +346,33 @@ def validate_record(r):
                             raise state.HttpError('Некорректное название группы Kepler (%s)' % sk, 422)
                     if 'enabled' in kv and not isinstance(kv.get('enabled'), bool):
                         raise state.HttpError('Поле enabled для группы Kepler должно быть логическим', 422)
+            fsched = data.get('feedingSchedule')
+            if fsched is not None:
+                if not isinstance(fsched, dict) or len(fsched) > 500:
+                    raise state.HttpError('Некорректный график раздач feedingSchedule', 422)
+                for gk, times in fsched.items():
+                    if not isinstance(gk, str) or not gk.strip() or len(gk) > 200:
+                        raise state.HttpError('Некорректное название группы в feedingSchedule', 422)
+                    if not isinstance(times, list) or not (1 <= len(times) <= 4):
+                        raise state.HttpError('График группы «%s» должен содержать от 1 до 4 времён раздачи' % gk, 422)
+                    for tv in times:
+                        _check_hhmm(tv, 'время раздачи (%s)' % gk)
+            fstages = data.get('feedStages')
+            if fstages is not None:
+                if not isinstance(fstages, dict) or len(fstages) > 200:
+                    raise state.HttpError('Некорректный справочник feedStages', 422)
+                for fk, stgs in fstages.items():
+                    if not isinstance(fk, str) or not fk.strip() or len(fk) > 200:
+                        raise state.HttpError('Некорректное название корма в feedStages', 422)
+                    if not isinstance(stgs, list) or len(stgs) > 20 or any(s not in state.VALID_STAGES for s in stgs):
+                        raise state.HttpError('Некорректный список стадий для корма «%s»' % fk, 422)
+            smap = data.get('shiftMap')
+            if smap is not None:
+                if not isinstance(smap, dict) or len(smap) > 400:
+                    raise state.HttpError('Некорректный справочник смен shiftMap', 422)
+                for dk, op in smap.items():
+                    if not isinstance(dk, str) or not dk.strip() or len(dk) > 40 or not isinstance(op, str) or len(op) > 200:
+                        raise state.HttpError('Некорректная запись в shiftMap', 422)
     return {
         'id': rid,
         'kind': kind,

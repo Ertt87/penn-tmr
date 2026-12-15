@@ -139,11 +139,20 @@ jobs:
           '@ | python -X utf8 -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Path dist/TMR.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  TMR.exe" | Set-Content -Path dist/TMR.exe.sha256 -Encoding ASCII
+          Get-Content dist/TMR.exe.sha256
+
       - name: Upload TMR.exe artifact
         uses: actions/upload-artifact@v7
         with:
           name: TMR-exe
-          path: dist/TMR.exe
+          path: |
+            dist/TMR.exe
+            dist/TMR.exe.sha256
           retention-days: 30
 
       - name: Publish GitHub Release
@@ -167,8 +176,8 @@ jobs:
 
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
-              gh release upload $tag dist/TMR.exe --clobber
+              gh release upload $tag dist/TMR.exe dist/TMR.exe.sha256 --clobber
           } else {
-              gh release create $tag dist/TMR.exe --title "Анализ кормления $tag" --notes-file $notesPath
+              gh release create $tag dist/TMR.exe dist/TMR.exe.sha256 --title "Анализ кормления $tag" --notes-file $notesPath
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

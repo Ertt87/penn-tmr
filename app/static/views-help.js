@@ -20,7 +20,7 @@
       ['walk', 'Обход группы'],
       ['manure', 'Промывка навоза']
     ];
-    var tabBar = '<div class="seg" id="help-tabs" style="margin-bottom:14px">' + tabs.map(function (t) {
+    var tabBar = '<div class="page-tabs" id="help-tabs">' + tabs.map(function (t) {
       var on = t[0] === tab;
       return '<button type="button" data-hlptab="' + t[0] + '"' + (on ? ' class="is-on"' : '') + ' aria-pressed="' + (on ? 'true' : 'false') + '">' + t[1] + '</button>';
     }).join('') + '</div>';

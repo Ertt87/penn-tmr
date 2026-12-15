@@ -6,7 +6,7 @@ import re
 import sys
 import threading
 
-VERSION = '2.2.5'
+VERSION = '2.3.0'
 SCHEMA_VERSION = 1
 FROZEN = bool(getattr(sys, 'frozen', False))
 ROOT = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,16 +21,30 @@ SOCKET_TIMEOUT = 60
 
 LOCK = threading.Lock()
 EXPORT_LOCK = threading.Lock()
+UPDATE_LOCK = threading.Lock()
 NET_LOCK = threading.Lock()
 NET_REFRESH_TS = 0.0
 CONFIG_ERROR = None
 NO_CONSOLE = False
 LOG_PATH = None
+LAUNCH_ARGS = []
+SHUTDOWN_HOOK = None
 NET_INFO = {'port': None, 'addrs': [], 'vpn': False}
 
-VALID_KINDS = ('session', 'intake', 'manure', 'dm', 'walk', 'settings')
+VALID_KINDS = ('session', 'intake', 'manure', 'dm', 'walk', 'event', 'kepler_day', 'settings')
 VALID_STAGES = ('fresh', 'lact', 'dry', 'dry1', 'dry2', 'heif_3_6', 'heif_6_9', 'heif_9_12', 'heif_12')
 VALID_HEADS_SOURCES = ('snapshot', 'leftovers', 'current', 'manual', 'prev')
+VALID_EVENT_TYPES = ('pit_layer', 'weather', 'ration', 'knives', 'regroup', 'equipment', 'fix')
+EVENT_TYPE_TO_RU = {
+    'pit_layer': 'Новый слой ямы',
+    'weather': 'Погода (дождь / жара)',
+    'ration': 'Смена рациона',
+    'knives': 'Заточка / замена ножей',
+    'regroup': 'Перегруппировка',
+    'equipment': 'Ремонт / сбой техники',
+    'fix': 'Корректирующая мера',
+}
+TIME_HM_RE = re.compile(r'^(?:[01]\d|2[0-3]):[0-5]\d$')
 STAGE_TO_RU = {
     'fresh': 'Новотел',
     'lact': 'Дойные',
@@ -74,6 +88,7 @@ def load_config():
         'backup_dir': '',
         'telegram': {},
         'kepler': {'url': KEPLER_DEFAULT_URL, 'token': ''},
+        'update': {'repo': 'Ertt87/penn-tmr', 'api_base': 'https://api.github.com', 'token': ''},
     }
     path = os.environ.get('TMR_CONFIG_PATH') or os.path.join(ROOT, 'config.json')
     if os.path.exists(path):
@@ -82,11 +97,13 @@ def load_config():
                 user = json.load(f)
             if not isinstance(user, dict):
                 raise ValueError('корень config.json должен быть объектом {...}')
-            cfg.update({k: v for k, v in user.items() if k not in ('telegram', 'kepler')})
+            cfg.update({k: v for k, v in user.items() if k not in ('telegram', 'kepler', 'update')})
             if isinstance(user.get('telegram'), dict):
                 cfg['telegram'].update(user['telegram'])
             if isinstance(user.get('kepler'), dict):
                 cfg['kepler'].update(user['kepler'])
+            if isinstance(user.get('update'), dict):
+                cfg['update'].update(user['update'])
         except (OSError, ValueError) as e:
             CONFIG_ERROR = str(e)
     return cfg

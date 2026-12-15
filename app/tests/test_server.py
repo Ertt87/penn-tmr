@@ -3,11 +3,14 @@
 Запуск:  python -X utf8 app/tests/test_server.py
 """
 import base64
+import gzip
+import hashlib
 import io
 import json
 import os
 import shutil
 import sqlite3
+import struct
 import sys
 import tempfile
 import threading
@@ -34,12 +37,14 @@ class ServerTestBase(unittest.TestCase):
         self.orig_cfg = dict(server.CONFIG)
         self.orig_tg = dict(server.CONFIG.get('telegram') or {})
         self.orig_kp = dict(server.CONFIG.get('kepler') or {})
+        self.orig_upd = dict(server.CONFIG.get('update') or {})
         self.orig_cfg_path = os.environ.get('TMR_CONFIG_PATH')
         os.environ['TMR_CONFIG_PATH'] = os.path.join(self.tmp, 'config.json')
         server.DATA = self.tmp
         server.DB_PATH = os.path.join(self.tmp, 'tmr.sqlite')
         server.CONFIG['telegram'] = {}
         server.CONFIG['kepler'] = {'url': 'https://farm.gstar.su', 'token': ''}
+        server.CONFIG['update'] = {'repo': 'Ertt87/penn-tmr', 'api_base': 'https://api.github.com', 'token': ''}
         server.init_db()
         self.httpd = server.Server(('127.0.0.1', 0), server.Handler)
         self.port = self.httpd.server_address[1]
@@ -59,6 +64,7 @@ class ServerTestBase(unittest.TestCase):
             server.CONFIG.update(self.orig_cfg)
             server.CONFIG['telegram'] = self.orig_tg
             server.CONFIG['kepler'] = self.orig_kp
+            server.CONFIG['update'] = self.orig_upd
             if self.orig_cfg_path is None:
                 os.environ.pop('TMR_CONFIG_PATH', None)
             else:
@@ -1308,6 +1314,572 @@ class TestExcelTelegramAndImport(ServerTestBase):
         self.assertIn('тек. справочника Kepler', comment_val)
         self.assertIn('перевод за сутки: 85–98 гол.', comment_val)
         self.assertIn('раздача оценена по загрузке миксера', comment_val)
+
+    def test_kepler_partial_snapshots_combined_and_excel_roundtrip(self):
+        import openpyxl
+        from srv import db, excel_io
+        secret = '6|KP-PARTIAL-EXCEL'
+
+        class PartialStub(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if (self.headers.get('Authorization') or '') != 'Bearer ' + secret:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                path = urllib.parse.urlparse(self.path).path
+                if path == '/api/external/v1/feeding-references/groups':
+                    payload = {'success': True, 'data': [
+                        {'id': 301, 'name': 'Секция А', 'bodies': 100, 'archived': False},
+                        {'id': 302, 'name': 'Секция Б', 'bodies': 100, 'archived': False},
+                        {'id': 303, 'name': 'Группа 404', 'bodies': 120, 'archived': False},
+                    ], 'meta': {'has_more': False}}
+                elif path == '/api/external/v1/feeding-references/feed-mixers':
+                    payload = {'success': True, 'data': [], 'meta': {'has_more': False}}
+                elif path == '/api/external/v1/loads':
+                    payload = {'success': True, 'data': [], 'meta': {'has_more': False}}
+                elif path == '/api/external/v1/unloads':
+                    payload = {'success': True, 'data': [
+                        {'id': 1, 'process_id': 'u1', 'group_id': 301, 'snapshot_id': 801, 'weight': 2500, 'occurred_at': '2026-12-12T08:00:00Z', 'data_issues': []},
+                        {'id': 2, 'process_id': 'u1', 'group_id': 302, 'snapshot_id': 801, 'weight': 2500, 'occurred_at': '2026-12-12T08:00:00Z', 'data_issues': []},
+                        {'id': 3, 'process_id': 'u2', 'group_id': 301, 'snapshot_id': 802, 'weight': 2500, 'occurred_at': '2026-12-12T18:00:00Z', 'data_issues': []},
+                        {'id': 4, 'process_id': 'u2', 'group_id': 302, 'snapshot_id': 802, 'weight': 2500, 'occurred_at': '2026-12-12T18:00:00Z', 'data_issues': []},
+                        {'id': 5, 'process_id': 'u3', 'group_id': 303, 'snapshot_id': 801, 'weight': 2500, 'occurred_at': '2026-12-12T08:05:00Z', 'data_issues': []},
+                        {'id': 6, 'process_id': 'u4', 'group_id': 303, 'snapshot_id': 803, 'weight': 2500, 'occurred_at': '2026-12-12T18:05:00Z', 'data_issues': []},
+                    ], 'meta': {'has_more': False}}
+                elif path == '/api/external/v1/feeding-snapshots/801':
+                    payload = {'success': True, 'data': {'id': 801, 'groups': [
+                        {'group_id': 301, 'bodies': 100},
+                        {'group_id': 302, 'bodies': 100},
+                        {'group_id': 303, 'bodies': 100},
+                    ]}}
+                elif path == '/api/external/v1/feeding-snapshots/802':
+                    payload = {'success': True, 'data': {'id': 802, 'groups': [
+                        {'group_id': 301, 'bodies': 50},
+                        {'group_id': 302, 'bodies': 150},
+                    ]}}
+                elif path == '/api/external/v1/feeding-snapshots/803':
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        stub = ThreadingHTTPServer(('127.0.0.1', 0), PartialStub)
+        threading.Thread(target=stub.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (stub.shutdown(), stub.server_close()))
+        self.post_json('/api/kepler/config', {'url': 'http://127.0.0.1:%d' % stub.server_address[1], 'token': secret})
+
+        res = self.get_json('/api/kepler/unloads?date=2026-12-12')
+        by_id = {it['groupId']: it for it in res['items']}
+        # Группа 303: вечерний снимок 803 вернул 404 -> bodiesPartial=True, покрытие 1 из 2 раздач (2500 из 5000 кг)
+        self.assertEqual(by_id['303']['bodies'], 100)
+        self.assertEqual(by_id['303']['bodiesSource'], 'snapshot')
+        self.assertTrue(by_id['303']['bodiesPartial'])
+        self.assertEqual(by_id['303']['snapCoveredUnloads'], 1)
+        self.assertEqual(by_id['303']['snapMissingUnloads'], 1)
+        self.assertEqual(by_id['303']['snapCoveredKg'], 2500.0)
+        self.assertEqual(by_id['303']['snapMissingKg'], 2500.0)
+        self.assertIn('1 из 2 раздач', by_id['303']['bodiesPartialNote'])
+        # Для объединённых секций отдаются снимки и наблюдения раздач
+        self.assertEqual(res['snapshots']['801']['301'], 100)
+        self.assertEqual(res['snapshots']['802']['302'], 150)
+        self.assertEqual(len(by_id['301']['unloadObs']), 2)
+        self.assertFalse(by_id['301']['bodiesPartial'])
+
+        # Валидация новых полей headsIncomplete / headsPartial
+        ok_flags = self.post_json('/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {'groups': ['Дойные АБ', 'Группа 404', 'Группа Неполн']}},
+            {'id': 'int-rt-manual', 'kind': 'intake', 'data': {
+                'date': '2026-12-12', 'group': 'Дойные АБ', 'heads': 100, 'fed': 5000, 'dm': 50, 'ref': 100,
+                'headsManual': True, 'headsSource': 'manual', 'fedEstimated': True, 'fedEstimatedNote': 'из загрузки',
+                'mixer': 'Koblik 18', 'batchKg': 5000, 'mixerFillPct': 83.3, 'comment': 'Ручная правка',
+            }},
+            {'id': 'int-rt-part', 'kind': 'intake', 'data': {
+                'date': '2026-12-12', 'group': 'Группа 404', 'heads': 100, 'fed': 5000, 'dm': 50, 'ref': 100,
+                'headsSource': 'snapshot', 'headsPartial': True, 'headsPartialNote': 'Снимки 1 из 2 раздач',
+            }},
+            {'id': 'int-rt-inc', 'kind': 'intake', 'data': {
+                'date': '2026-12-12', 'group': 'Группа Неполн', 'heads': 90, 'fed': 7500, 'dm': 50, 'ref': 100,
+                'headsSource': 'snapshot', 'headsIncomplete': True, 'headsIncompleteNote': 'Нет по Секции Б',
+            }},
+        ]})
+        self.assertEqual(len(ok_flags['saved']), 4)
+
+        for bad_f in (
+            {'headsIncomplete': 'yes'},
+            {'headsPartial': 1},
+            {'headsIncompleteNote': 123},
+            {'headsPartialNote': 'x' * 501},
+        ):
+            rec = {'date': '2026-12-12', 'group': 'Группа 404', 'heads': 100, 'fed': 5000, 'dm': 50}
+            rec.update(bad_f)
+            self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+                {'id': 'int-rt-bad', 'kind': 'intake', 'data': rec},
+            ]})
+
+        # Экспорт и обратный импорт Excel: проверка сохранения headsManual, headsSource, headsPartial, headsIncomplete
+        raw_xlsx, _ = self.get_bytes('/api/export.xlsx')
+        tmp_xlsx = os.path.join(self.tmp, 'roundtrip.xlsx')
+        with open(tmp_xlsx, 'wb') as f:
+            f.write(raw_xlsx)
+
+        # 1) Повторный импорт без изменений сохраняет метаданные и не дублирует теги в comment
+        excel_io.import_book(tmp_xlsx, force=True)
+        recs_after_same = {r['data']['group']: r['data'] for r in db.all_records('intake')}
+        self.assertTrue(recs_after_same['Дойные АБ'].get('headsManual'))
+        self.assertEqual(recs_after_same['Дойные АБ'].get('headsSource'), 'manual')
+        self.assertTrue(recs_after_same['Дойные АБ'].get('fedEstimated'))
+        self.assertEqual(recs_after_same['Дойные АБ'].get('mixer'), 'Koblik 18')
+        self.assertEqual(recs_after_same['Дойные АБ'].get('comment'), 'Ручная правка')
+        self.assertTrue(recs_after_same['Группа 404'].get('headsPartial'))
+        self.assertIn('1 из 2', recs_after_same['Группа 404'].get('headsPartialNote', ''))
+        self.assertTrue(recs_after_same['Группа Неполн'].get('headsIncomplete'))
+        self.assertIn('Секции Б', recs_after_same['Группа Неполн'].get('headsIncompleteNote', ''))
+        self.assertFalse(recs_after_same['Группа 404'].get('comment'))
+
+        # 2) Оператор исправил поголовье прямо в Excel для «Группа 404» (100 -> 112): должно стать manual, partial снят
+        wb = openpyxl.load_workbook(tmp_xlsx)
+        ws_p = wb['Потребление']
+        for r in range(4, 10):
+            if ws_p.cell(r, 2).value == 'Группа 404':
+                ws_p.cell(r, 3).value = 112
+                break
+        edited_xlsx = os.path.join(self.tmp, 'roundtrip_edited.xlsx')
+        wb.save(edited_xlsx)
+        excel_io.import_book(edited_xlsx, force=True)
+        recs_after_edit = {r['data']['group']: r['data'] for r in db.all_records('intake')}
+        self.assertEqual(recs_after_edit['Группа 404']['heads'], 112)
+        self.assertTrue(recs_after_edit['Группа 404'].get('headsManual'))
+        self.assertEqual(recs_after_edit['Группа 404'].get('headsSource'), 'manual')
+        self.assertFalse(recs_after_edit['Группа 404'].get('headsPartial'))
+
+        # 3) Импорт оригинальной выгрузки в чистую БД также восстанавливает headsManual без опоры на prev_rec
+        with db.db_tx(write=True) as con:
+            con.execute('delete from rec')
+        excel_io.import_book(tmp_xlsx, force=True)
+        recs_clean = {r['data']['group']: r['data'] for r in db.all_records('intake')}
+        self.assertTrue(recs_clean['Дойные АБ'].get('headsManual'))
+        self.assertEqual(recs_clean['Дойные АБ'].get('headsSource'), 'manual')
+        self.assertEqual(recs_clean['Дойные АБ'].get('comment'), 'Ручная правка')
+
+    def test_v230_events_kepler_day_validation_and_excel(self):
+        import openpyxl
+
+        # Валидный event + kepler_day + обновлённые поля settings (feedingSchedule, feedStages, shiftMap)
+        ok_push = self.post_json('/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {
+                'groups': ['Д1', 'Д2'],
+                'feedingSchedule': {'Д1': ['06:30', '16:00']},
+                'feedStages': {'Яма 1': ['lact', 'fresh']},
+                'shiftMap': {'2026-12-13': 'Петров'},
+            }},
+            {'id': 'ev_1', 'kind': 'event', 'data': {
+                'date': '2026-12-12', 'eventType': 'pit_layer', 'title': 'Новый слой Ямы 1',
+                'groups': ['Д1'], 'feed': 'Яма 1', 'note': '=1+1',
+            }},
+            {'id': 'ev_fix_1', 'kind': 'event', 'data': {
+                'date': '2026-12-13', 'eventType': 'fix', 'title': 'Обновили СВ в Kepler',
+                'groups': ['Д1'], 'isFix': True, 'linkedCauseKey': 'rc-feed-sync',
+            }},
+            {'id': 'kp_2026-12-13', 'kind': 'kepler_day', 'data': {
+                'date': '2026-12-13', 'tier': 'A',
+                'groups': [{'gid': '1', 'kn': 'K-Д1', 'g': 'Д1', 'fed': 5000.0, 'plan': 4950.0, 'n': 2, 't1': '06:35', 't2': '16:10', 'bodies': 100}],
+                'batches': [{'pid': 'P-77', 'mx': 'RMH 14', 'op': 'Петров', 'opSrc': 'shift', 'loadKg': 5050.0, 'unlKg': 5000.0, 'effUnlKg': 5000.0, 'planKg': 4950.0, 'fill': 82.0, 'mixMin': 32, 't0': '06:00', 't1': '06:35', 'grps': [{'gid': '1', 'g': 'Д1', 'rawKg': 5000.0, 'effKg': 5000.0, 'planKg': 4950.0, 'est': False, 't': '06:35'}]}],
+            }},
+        ]})
+        self.assertEqual(len(ok_push['saved']), 4)
+
+        # Отказы валидатора (422)
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+            {'id': 'ev_bad1', 'kind': 'event', 'data': {'date': '2026-12-13', 'eventType': 'unknown_type', 'title': 'X'}},
+        ]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+            {'id': 'kp_2026-12-13', 'kind': 'kepler_day', 'data': {'date': '2026-12-14', 'tier': 'A'}},
+        ]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+            {'id': 'kp_2026-12-13', 'kind': 'kepler_day', 'data': {'date': '2026-12-13', 'tier': 'A', 'groups': [{'gid': '1', 'g': 'X' * 200}] * 80}},
+        ]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+            {'id': 'settings', 'kind': 'settings', 'data': {'feedingSchedule': {'Д1': ['99:99']}}},
+        ]})
+
+        # Экспорт Excel с новыми листами и защита от инъекции формул (=1+1)
+        raw_xlsx, _ = self.get_bytes('/api/export.xlsx')
+        wb = openpyxl.load_workbook(io.BytesIO(raw_xlsx))
+        self.assertIn('События и меры', wb.sheetnames)
+        self.assertIn('Кормоцех Kepler', wb.sheetnames)
+        ws_ev = wb['События и меры']
+        self.assertEqual(ws_ev.cell(4, 3).value, 'Новый слой Ямы 1')
+        self.assertEqual(ws_ev.cell(4, 8).value, '=1+1')
+        self.assertEqual(ws_ev.cell(4, 8).data_type, 's')
+        ws_kp = wb['Кормоцех Kepler']
+        self.assertEqual(ws_kp.cell(4, 2).value, 'P-77')
+        self.assertEqual(ws_kp.cell(4, 7).value, 5050)
+
+        # Round-trip импорт событий в чистую БД
+        rt_dir = tempfile.mkdtemp(prefix='tmr-v230-rt-')
+        self.addCleanup(lambda: shutil.rmtree(rt_dir, ignore_errors=True))
+        rt_xlsx = os.path.join(rt_dir, 'book.xlsx')
+        with open(rt_xlsx, 'wb') as f:
+            f.write(raw_xlsx)
+        orig_data, orig_db = server.DATA, server.DB_PATH
+        try:
+            server.DATA, server.DB_PATH = rt_dir, os.path.join(rt_dir, 'tmr.sqlite')
+            server.init_db()
+            server.import_book(rt_xlsx)
+            imp_ev = server.all_records('event')
+            self.assertEqual(len(imp_ev), 2)
+        finally:
+            server.DATA, server.DB_PATH = orig_data, orig_db
+
+    def test_v230_kepler_capabilities_sync_range_and_disk_cache(self):
+        secret = '5|KP-SECRET-V230'
+        snap_calls = []
+        mode = {'with_comps': False}
+
+        class DiagKeplerStub(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                if (self.headers.get('Authorization') or '') != 'Bearer ' + secret:
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                parsed = urllib.parse.urlparse(self.path)
+                if parsed.path == '/api/external/v1/feeding-references/groups':
+                    payload = {'success': True, 'data': [
+                        {'id': 1, 'name': 'Д2 Основная', 'bodies': 100, 'norma': 40, 'archived': False},
+                        {'id': 2, 'name': 'Д3 Первотёлки', 'bodies': 80, 'norma': 38, 'archived': False},
+                    ], 'meta': {'has_more': False}}
+                elif parsed.path == '/api/external/v1/feeding-references/feed-mixers':
+                    payload = {'success': True, 'data': [{'id': 9, 'name': 'RMH 14', 'payload': 5500}], 'meta': {'has_more': False}}
+                elif parsed.path == '/api/external/v1/loads':
+                    qdate = urllib.parse.parse_qs(parsed.query).get('date_from', ['2026-12-10'])[0]
+                    if mode['with_comps']:
+                        rows = [{'id': 1, 'process_id': 'pr-' + qdate, 'feed_mixer_id': 9, 'feed_name': 'Комбикорм', 'planned_weight': 1000, 'weight': 1060, 'operator_name': 'Сидоров', 'occurred_at': qdate + 'T06:20:00Z'}]
+                    else:
+                        rows = [{'id': 1, 'process_id': 'pr-' + qdate, 'feed_mixer_id': 9, 'weight': 5000, 'occurred_at': qdate + 'T06:20:00Z'}]
+                    payload = {'success': True, 'data': rows, 'meta': {'has_more': False}}
+                elif parsed.path == '/api/external/v1/unloads':
+                    qdate = urllib.parse.parse_qs(parsed.query).get('date_from', ['2026-12-10'])[0]
+                    payload = {'success': True, 'data': [
+                        {'id': 11, 'process_id': 'pr-' + qdate, 'feed_mixer_id': 9, 'group_id': 1, 'snapshot_id': 901, 'weight': 2800, 'occurred_at': qdate + 'T07:05:00Z', 'data_issues': []},
+                        {'id': 12, 'process_id': 'pr-' + qdate, 'feed_mixer_id': 9, 'group_id': 2, 'snapshot_id': 901, 'weight': 2100, 'occurred_at': qdate + 'T07:15:00Z', 'data_issues': []},
+                    ], 'meta': {'has_more': False}}
+                elif parsed.path.startswith('/api/external/v1/feeding-snapshots/'):
+                    sid = parsed.path.rsplit('/', 1)[-1]
+                    snap_calls.append(sid)
+                    payload = {'success': True, 'data': {'id': int(sid), 'groups': [
+                        {'group_id': 1, 'bodies': 100, 'planned_weight': 2850},
+                        {'group_id': 2, 'bodies': 80, 'planned_weight': 2150},
+                    ]}}
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+        stub = ThreadingHTTPServer(('127.0.0.1', 0), DiagKeplerStub)
+        threading.Thread(target=stub.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (stub.shutdown(), stub.server_close()))
+        self.post_json('/api/kepler/config', {'url': 'http://127.0.0.1:%d' % stub.server_address[1], 'token': secret})
+
+        # 1. Capabilities Tier A -> затем Tier B, без утечки секрета
+        cap_a = self.get_json('/api/kepler/capabilities?date=2026-12-10')
+        self.assertEqual(cap_a['tier'], 'A')
+        self.assertNotIn(secret, json.dumps(cap_a))
+        mode['with_comps'] = True
+        cap_b = self.get_json('/api/kepler/capabilities?date=2026-12-10')
+        self.assertEqual(cap_b['tier'], 'B')
+        self.assertTrue(cap_b['hasPlannedComponents'])
+        self.assertTrue(cap_b['hasOperator'])
+        mode['with_comps'] = False
+
+        # 2. Пакетная догрузка sync-range: лимит <= 3 дат за запрос + сохранение в БД + файловый кэш снимков
+        sr = self.post_json('/api/kepler/sync-range', {
+            'dates': ['2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13'],
+            'author': 'Зоотехник',
+        })
+        self.assertEqual(sr['processedDates'], ['2026-12-10', '2026-12-11', '2026-12-12'])
+        self.assertEqual(sr['remainingDates'], ['2026-12-13'])
+        self.assertEqual(len(server.all_records('kepler_day')), 3)
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, 'kepler_cache.json')))
+
+        # Повторный запрос использует кэш снимков — лишнего GET feeding-snapshots/901 нет
+        calls_before = len(snap_calls)
+        self.post_json('/api/kepler/sync-range', {'dates': sr['remainingDates'], 'author': 'Зоотехник'})
+        self.assertEqual(len(snap_calls), calls_before)
+        self.assertEqual(len(server.all_records('kepler_day')), 4)
+
+        kp0 = server.all_records('kepler_day')[0]['data']
+        self.assertEqual(kp0['batches'][0]['loadKg'], 5000.0)
+        self.assertEqual(kp0['batches'][0]['unlKg'], 4900.0)
+        self.assertEqual(kp0['batches'][0]['planKg'], 5000.0)
+        self.assertEqual(kp0['batches'][0]['mixMin'], 45)
+
+    def test_v230_github_updater_check_validation_and_staging(self):
+        from srv import state, updater
+
+        # 1. Semver parsing and comparison
+        self.assertEqual(updater.parse_version('v2.3.0'), (2, 3, 0))
+        self.assertEqual(updater.parse_version('2.10.1'), (2, 10, 1))
+        self.assertIsNone(updater.parse_version('v2.3.1-beta1'))
+        self.assertFalse(updater.is_newer_version('v2.2.5', '2.3.0'))
+        self.assertFalse(updater.is_newer_version('v2.3.0', '2.3.0'))
+        self.assertTrue(updater.is_newer_version('v2.3.1', '2.3.0'))
+        self.assertTrue(updater.is_newer_version('v2.10.0', '2.3.0'))
+
+        # Synthetic valid 2.1 MB PE64 executable (MZ + e_lfanew=0x80 + PE\0\0 + AMD64 0x8664)
+        pe_buf = bytearray(2 * 1024 * 1024 + 65536)
+        pe_buf[0:2] = b'MZ'
+        struct.pack_into('<I', pe_buf, 0x3C, 0x80)
+        pe_buf[0x80:0x84] = b'PE\x00\x00'
+        struct.pack_into('<H', pe_buf, 0x84, 0x8664)
+        valid_exe_bytes = bytes(pe_buf)
+        valid_sha = hashlib.sha256(valid_exe_bytes).hexdigest()
+
+        stub_state = {
+            'mode': 'old',
+            'api_calls': 0,
+        }
+        stub_port_box = [0]
+
+        class GitHubReleaseStub(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                base_url = 'http://127.0.0.1:%d' % stub_port_box[0]
+                m = stub_state['mode']
+                if self.path == '/repos/Ertt87/penn-tmr/releases/latest':
+                    stub_state['api_calls'] += 1
+                    if m == 'old':
+                        payload = {
+                            'tag_name': 'v2.2.5',
+                            'name': 'Анализ кормления v2.2.5',
+                            'body': 'Предыдущий релиз',
+                            'html_url': 'https://github.com/Ertt87/penn-tmr/releases/tag/v2.2.5',
+                            'published_at': '2026-12-12T19:01:08Z',
+                            'draft': False,
+                            'prerelease': False,
+                            'assets': [{'name': 'TMR.exe', 'size': len(valid_exe_bytes), 'browser_download_url': base_url + '/dl/good.exe'}],
+                        }
+                    elif m == 'prerelease':
+                        payload = {'tag_name': 'v9.9.9', 'draft': False, 'prerelease': True, 'assets': []}
+                    elif m == 'untrusted_host':
+                        payload = {
+                            'tag_name': 'v2.3.1',
+                            'name': 'v2.3.1',
+                            'html_url': 'https://github.com/Ertt87/penn-tmr/releases/tag/v2.3.1',
+                            'draft': False,
+                            'prerelease': False,
+                            'assets': [{'name': 'TMR.exe', 'size': len(valid_exe_bytes), 'browser_download_url': 'https://evil.example/TMR.exe'}],
+                        }
+                    else:
+                        dl_map = {
+                            'bad_pe': ('/dl/bad_pe.exe', len(b'<html>oops</html>'), ''),
+                            'wrong_sha': ('/dl/good.exe', len(valid_exe_bytes), 'sha256:' + ('0' * 64)),
+                            'good': ('/dl/good.exe', len(valid_exe_bytes), 'sha256:' + valid_sha),
+                        }
+                        dl_path, dl_sz, dl_dig = dl_map[m]
+                        asset_obj = {'name': 'TMR.exe', 'size': dl_sz, 'browser_download_url': base_url + dl_path}
+                        if dl_dig:
+                            asset_obj['digest'] = dl_dig
+                        payload = {
+                            'tag_name': 'v2.3.1',
+                            'name': 'Анализ кормления v2.3.1',
+                            'body': 'Новые возможности',
+                            'html_url': 'https://github.com/Ertt87/penn-tmr/releases/tag/v2.3.1',
+                            'published_at': '2026-12-14T10:00:00Z',
+                            'draft': False,
+                            'prerelease': False,
+                            'assets': [asset_obj],
+                        }
+                    raw = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/json')
+                    self.send_header('Content-Length', str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                elif self.path == '/dl/good.exe':
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'application/octet-stream')
+                    self.send_header('Content-Length', str(len(valid_exe_bytes)))
+                    self.end_headers()
+                    self.wfile.write(valid_exe_bytes)
+                elif self.path == '/dl/bad_pe.exe':
+                    bad_raw = b'<html>oops</html>'
+                    self.send_response(200)
+                    self.send_header('Content-Type', 'text/html')
+                    self.send_header('Content-Length', str(len(bad_raw)))
+                    self.end_headers()
+                    self.wfile.write(bad_raw)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+        stub = ThreadingHTTPServer(('127.0.0.1', 0), GitHubReleaseStub)
+        stub_port_box[0] = stub.server_address[1]
+        threading.Thread(target=stub.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (stub.shutdown(), stub.server_close()))
+        self.addCleanup(updater.clear_cache)
+
+        state.CONFIG['update'] = {
+            'repo': 'Ertt87/penn-tmr',
+            'api_base': 'http://127.0.0.1:%d' % stub.server_address[1],
+            'token': '',
+        }
+        updater.clear_cache()
+
+        # 2. Check /api/info includes update capabilities without calling GitHub
+        info = self.get_json('/api/info')
+        self.assertEqual(info['repo'], 'Ertt87/penn-tmr')
+        self.assertFalse(info['canSelfUpdate'])
+        self.assertEqual(stub_state['api_calls'], 0)
+
+        # 3. Check older tag (v2.2.5 <= 2.3.0) + cache behavior vs force=1
+        c1 = self.get_json('/api/update/check?force=1')
+        self.assertFalse(c1['updateAvailable'])
+        self.assertEqual(c1['latestVersion'], '2.2.5')
+        self.assertEqual(stub_state['api_calls'], 1)
+        c2 = self.get_json('/api/update/check')
+        self.assertEqual(stub_state['api_calls'], 1)
+        stub_state['mode'] = 'good'
+        c3 = self.get_json('/api/update/check?force=1')
+        self.assertTrue(c3['updateAvailable'])
+        self.assertEqual(c3['latestVersion'], '2.3.1')
+        self.assertTrue(c3['hasSha256'])
+        self.assertEqual(stub_state['api_calls'], 2)
+
+        # 4. Security checks: cross-origin CSRF POST rejected with 403; source mode POST returns 400
+        with self.assertRaises(urllib.error.HTTPError) as ctx_csrf:
+            self.post_json('/api/update/apply', {'expectedVersion': '2.3.1'}, headers={'Origin': 'https://evil.example'})
+        self.assertEqual(ctx_csrf.exception.code, 403)
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx_src:
+            self.post_json('/api/update/apply', {'expectedVersion': '2.3.1'})
+        self.assertEqual(ctx_src.exception.code, 400)
+
+        # 5. Pre-release & untrusted download host & corrupt PE & wrong SHA-256 rejections
+        stub_state['mode'] = 'prerelease'
+        with self.assertRaises(urllib.error.HTTPError) as ctx_pre:
+            self.get_json('/api/update/check?force=1')
+        self.assertEqual(ctx_pre.exception.code, 502)
+
+        stub_state['mode'] = 'untrusted_host'
+        with self.assertRaises(urllib.error.HTTPError) as ctx_host:
+            self.get_json('/api/update/check?force=1')
+        self.assertEqual(ctx_host.exception.code, 502)
+
+        stage_dir = tempfile.mkdtemp(prefix='tmr-upd-stage-')
+        self.addCleanup(lambda: shutil.rmtree(stage_dir, ignore_errors=True))
+        fake_exe = os.path.join(stage_dir, 'TMR.exe')
+        with open(fake_exe, 'wb') as f:
+            f.write(b'MZ' + b'\x00' * 128)
+
+        stub_state['mode'] = 'bad_pe'
+        with self.assertRaises(state.HttpError):
+            updater.stage_verified_update(fake_exe, expected_version='2.3.1')
+        self.assertEqual([n for n in os.listdir(stage_dir) if '.download.' in n], [])
+
+        stub_state['mode'] = 'wrong_sha'
+        with self.assertRaises(state.HttpError):
+            updater.stage_verified_update(fake_exe, expected_version='2.3.1')
+        self.assertEqual([n for n in os.listdir(stage_dir) if '.download.' in n], [])
+
+        # 6. Happy path staging: valid PE + matching SHA-256 + automatic tmr-premigrate SQLite backup
+        self.post_json('/api/push', {'records': [
+            {'id': 'upd-s1', 'kind': 'session', 'data': {'date': '2026-12-10', 'group': 'Д1', 'samples': [{'type': 'fresh', 'point': 1, 'w': [30, 210, 80, 180]}]}},
+        ]})
+        stub_state['mode'] = 'good'
+        staged = updater.stage_verified_update(fake_exe, expected_version='2.3.1')
+        self.assertEqual(staged['sha256'], valid_sha)
+        self.assertTrue(os.path.isfile(fake_exe + '.new'))
+        with open(fake_exe + '.new', 'rb') as f:
+            self.assertEqual(f.read(), valid_exe_bytes)
+        self.assertTrue(staged['backupName'].startswith('tmr-premigrate-'))
+        bk_full = os.path.join(self.tmp, 'backup', staged['backupName'])
+        self.assertTrue(os.path.isfile(bk_full))
+        with sqlite3.connect(bk_full) as con:
+            self.assertEqual(con.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+
+    def test_v230_wal_gzip_milk_and_update_hint(self):
+        from srv import db, excel_io
+
+        # 1. SQLite WAL mode and composite index rec_kind_del_rev
+        with sqlite3.connect(server.DB_PATH) as con:
+            jm = con.execute('PRAGMA journal_mode').fetchone()[0]
+            self.assertEqual(str(jm).lower(), 'wal')
+            idx = con.execute("SELECT name FROM sqlite_master WHERE type='index' AND name='rec_kind_del_rev'").fetchone()
+            self.assertIsNotNone(idx)
+
+        # 2. /api/info includes updateHint
+        info = self.get_json('/api/info')
+        self.assertIn('updateHint', info)
+
+        # 3. Milk validation & Excel export/import round-trip
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+            {'id': 'mlk-bad-0', 'kind': 'intake', 'data': {'date': '2026-12-10', 'group': 'Д1', 'heads': 100, 'fed': 4600, 'dm': 50, 'ref': 160, 'milk': 0}},
+        ]})
+        self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+            {'id': 'mlk-bad-hi', 'kind': 'intake', 'data': {'date': '2026-12-10', 'group': 'Д1', 'heads': 100, 'fed': 4600, 'dm': 50, 'ref': 160, 'milk': 150}},
+        ]})
+
+        res = self.post_json('/api/push', {'records': [
+            {'id': 'mlk-ok-1', 'kind': 'intake', 'data': {'date': '2026-12-10', 'group': 'Д1', 'heads': 100, 'fed': 4600, 'dm': 50, 'ref': 160, 'milk': 35.0}},
+            {'id': 'mlk-pad-2', 'kind': 'session', 'data': {'date': '2026-12-10', 'group': 'Д1', 'comment': 'Тест gzip ' + ('x' * 900), 'samples': [{'type': 'fresh', 'point': 1, 'w': [30, 210, 80, 180]}]}},
+            {'id': 'mlk-pad-3', 'kind': 'dm', 'data': {'date': '2026-12-10', 'feed': 'Силос 1', 'dm': 34.5}},
+            {'id': 'mlk-pad-4', 'kind': 'walk', 'data': {'date': '2026-12-10', 'group': 'Д1', 'chewing': 30, 'resting': 20, 'scores': [0, 3, 14, 3, 0]}},
+        ]})
+        self.assertEqual(len(res.get('saved', [])), 4)
+
+        # 4. Transparent gzip compression on /api/sync?since=0 (>= 1024 B) and static /core.js
+        with self.req('/api/sync?since=0', headers={'Accept-Encoding': 'gzip'}) as resp:
+            self.assertEqual(resp.headers.get('Content-Encoding'), 'gzip')
+            self.assertEqual(resp.headers.get('Vary'), 'Accept-Encoding')
+            raw_sync = gzip.decompress(resp.read())
+            sync_data = json.loads(raw_sync.decode('utf-8'))
+            recs = sync_data.get('records', [])
+            self.assertTrue(any(r['id'] == 'mlk-ok-1' and r['data'].get('milk') == 35.0 for r in recs))
+
+        with self.req('/core.js', headers={'Accept-Encoding': 'gzip'}) as resp:
+            self.assertEqual(resp.headers.get('Content-Encoding'), 'gzip')
+            self.assertEqual(resp.headers.get('Vary'), 'Accept-Encoding')
+            raw_js = gzip.decompress(resp.read()).decode('utf-8')
+            self.assertIn('feStatus', raw_js)
+
+        # 5. Excel export -> import round-trip preserves milk == 35.0
+        xlsx_bytes, _ = self.get_bytes('/api/export.xlsx')
+        self.assertGreater(len(xlsx_bytes), 1000)
+        tmp_xlsx = os.path.join(self.tmp, 'mlk_roundtrip.xlsx')
+        with open(tmp_xlsx, 'wb') as f:
+            f.write(xlsx_bytes)
+
+        with db.db_tx(write=True) as con:
+            con.execute('delete from rec')
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            excel_io.import_book(tmp_xlsx, force=True)
+        recs_clean = {r['data']['group']: r['data'] for r in db.all_records('intake')}
+        self.assertIn('Д1', recs_clean)
+        self.assertEqual(recs_clean['Д1'].get('milk'), 35.0)
 
 
 if __name__ == '__main__':

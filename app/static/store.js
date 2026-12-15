@@ -21,7 +21,7 @@
     }
   };
 
-  var NEED_SERVER = '2.2.5';
+  var NEED_SERVER = '2.3.0';
   var state = {
     recs: LS.get('tmr.recs', {}),
     outbox: LS.get('tmr.outbox', []),
@@ -39,8 +39,32 @@
     lastTare: LS.get('tmr.lastTare', null)
   };
 
+  var dataVer = 0, memo = {};
+  function bumpDataVer() { dataVer++; memo = {}; }
+
+  function _pruneRecsForStorage() {
+    var outboxMap = {};
+    state.outbox.forEach(function (id) { outboxMap[id] = true; });
+    var todayIsoNow = new Date().toISOString().slice(0, 10);
+    var cutDay = T.dayNum(todayIsoNow) - 60;
+    var out = {};
+    Object.keys(state.recs).forEach(function (id) {
+      var r = state.recs[id];
+      if (!r) return;
+      if (!outboxMap[id]) {
+        if (r.deleted) return;
+        if (r.kind === 'kepler_day' && r.data && r.data.date && T.isNum(cutDay)) {
+          var dn = T.dayNum(r.data.date);
+          if (T.isNum(dn) && dn < cutDay) return;
+        }
+      }
+      out[id] = r;
+    });
+    return out;
+  }
+
   function persist() {
-    LS.set('tmr.recs', state.recs);
+    LS.set('tmr.recs', _pruneRecsForStorage());
     LS.set('tmr.outbox', state.outbox);
     LS.set('tmr.rev', state.rev);
     LS.set('tmr.dbId', state.dbId);
@@ -52,6 +76,7 @@
     rec.author = state.user || '';
     state.recs[rec.id] = rec;
     if (state.outbox.indexOf(rec.id) < 0) state.outbox.push(rec.id);
+    bumpDataVer();
     persist();
     syncSoon();
     paintSync();
@@ -71,6 +96,7 @@
       state.recs[rec.id] = rec;
       if (state.outbox.indexOf(rec.id) < 0) state.outbox.push(rec.id);
     });
+    bumpDataVer();
     persist();
     syncSoon();
     paintSync();
@@ -105,6 +131,17 @@
     toastTimer = setTimeout(function () { t.classList.remove('is-on'); }, Math.max(2600, msg.length * 60));
   }
 
+  function compareVer(a, b) {
+    var pa = String(a || '').replace(/^v/i, '').match(/^(\d+)\.(\d+)(?:\.(\d+))?$/);
+    var pb = String(b || '').replace(/^v/i, '').match(/^(\d+)\.(\d+)(?:\.(\d+))?$/);
+    if (!pa || !pb) return 0;
+    for (var i = 1; i <= 3; i++) {
+      var na = +(pa[i] || 0), nb = +(pb[i] || 0);
+      if (na !== nb) return na > nb ? 1 : -1;
+    }
+    return 0;
+  }
+
   function paintSync() {
     var el = document.getElementById('sync'), tx = document.getElementById('sync-text');
     if (!el || !tx) return;
@@ -112,7 +149,7 @@
     el.classList.toggle('is-busy', state.busy && n > 0);
     var stale = state.info.version && state.info.version !== NEED_SERVER;
     el.classList.toggle('is-off', state.online === false || !!stale);
-    if (stale) tx.textContent = 'Перезапустите приложение';
+    if (stale) tx.textContent = compareVer(state.info.version, NEED_SERVER) > 0 ? ('Обновить страницу (v' + state.info.version + ')') : 'Перезапустите приложение';
     else if (state.online === false) tx.textContent = n ? 'Нет связи · ждут ' + n : 'Нет связи';
     else if (n) tx.textContent = 'Сохраняю…';
     else tx.textContent = state.online ? 'Сохранено' : '…';
@@ -141,12 +178,18 @@
     res.records.forEach(function (r) {
       if (state.outbox.indexOf(r.id) >= 0) return;          // своя неотправленная правка важнее
       var mine = state.recs[r.id];
-      if (!mine || mine.rev !== r.rev) { state.recs[r.id] = r; changed = true; }
+      if (r.deleted) {
+        if (mine) { delete state.recs[r.id]; changed = true; }
+      } else if (!mine || mine.rev !== r.rev) {
+        state.recs[r.id] = r;
+        changed = true;
+      }
     });
     state.rev = res.rev;
     if (res.dbId) state.dbId = res.dbId;
     if (res.epoch !== undefined && res.epoch !== null) state.epoch = String(res.epoch);
     state.online = true;
+    if (changed) bumpDataVer();
     persist();
     if (changed && onRemoteCallback) onRemoteCallback();
   }
@@ -158,6 +201,7 @@
     state.rev = 0;
     state.dbId = newDbId || '';
     state.epoch = newEpoch !== undefined && newEpoch !== null ? String(newEpoch) : '';
+    bumpDataVer();
     persist();
     return api('/api/sync?since=0').then(function (full) {
       applySyncResponse(full, true);
@@ -265,7 +309,7 @@
     } catch (e) { /* игнорируем при уходе со страницы */ }
   }
 
-  function settings() {
+  function _buildSettings() {
     var d = T.defaults(), r = state.recs.settings, s = (r && !r.deleted && r.data) || {};
     var out = Object.assign({}, d, s);
     out.p = Object.assign({}, d.p, s.p || {});
@@ -320,39 +364,103 @@
         };
       });
     }
+    out.feedingSchedule = {};
+    if (s.feedingSchedule && typeof s.feedingSchedule === 'object') {
+      Object.keys(s.feedingSchedule).forEach(function (g) {
+        var arr = s.feedingSchedule[g];
+        if (!Array.isArray(arr)) return;
+        var cleanT = arr.map(String).filter(function (x) { return /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(x); }).slice(0, 4);
+        if (cleanT.length) out.feedingSchedule[String(g)] = cleanT;
+      });
+    }
+    out.feedStages = {};
+    if (s.feedStages && typeof s.feedStages === 'object') {
+      Object.keys(s.feedStages).forEach(function (f) {
+        var arr = s.feedStages[f];
+        if (!Array.isArray(arr)) return;
+        var cleanS = arr.map(String).filter(function (x) { return Boolean(T.GROUP_TYPE_LABEL[x]); }).slice(0, 20);
+        if (cleanS.length) out.feedStages[String(f)] = cleanS;
+      });
+    }
+    out.shiftMap = {};
+    if (s.shiftMap && typeof s.shiftMap === 'object') {
+      Object.keys(s.shiftMap).forEach(function (d) {
+        if (s.shiftMap[d]) out.shiftMap[String(d)] = String(s.shiftMap[d]);
+      });
+    }
     ['groups', 'mixers', 'opers', 'users'].forEach(function (k) { out[k] = (s[k] || []).map(String); });
     return out;
   }
 
+  function settings() {
+    if (!memo.settingsJson || memo.settingsVer !== dataVer) {
+      memo.settingsJson = JSON.stringify(_buildSettings());
+      memo.settingsVer = dataVer;
+    }
+    return JSON.parse(memo.settingsJson);
+  }
+
+  function _memoList(key, fn) {
+    if (memo.ver !== dataVer) { memo.ver = dataVer; memo.lists = {}; }
+    if (!memo.lists[key]) memo.lists[key] = fn();
+    return memo.lists[key].slice();
+  }
+
   function saveSettings(st) { save({ id: 'settings', kind: 'settings', data: st }); }
   function list(kind) {
-    return Object.keys(state.recs).map(function (k) { return state.recs[k]; }).filter(function (r) { return r.kind === kind && !r.deleted; });
+    return _memoList('raw:' + kind, function () {
+      return Object.keys(state.recs).map(function (k) { return state.recs[k]; }).filter(function (r) { return r.kind === kind && !r.deleted; });
+    });
   }
   function sessions() {
-    return list('session').sort(function (a, b) {
-      return (b.data.date || '').localeCompare(a.data.date || '') || (b.data.createdAt || '').localeCompare(a.data.createdAt || '');
+    return _memoList('sessions', function () {
+      return list('session').sort(function (a, b) {
+        return (b.data.date || '').localeCompare(a.data.date || '') || (b.data.createdAt || '').localeCompare(a.data.createdAt || '');
+      });
     });
   }
   function intakes() {
-    return list('intake').sort(function (a, b) {
-      return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.group || '').localeCompare(b.data.group || '');
+    return _memoList('intakes', function () {
+      return list('intake').sort(function (a, b) {
+        return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.group || '').localeCompare(b.data.group || '');
+      });
     });
   }
   function manures() {
-    return list('manure').sort(function (a, b) {
-      return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.group || '').localeCompare(b.data.group || '');
+    return _memoList('manures', function () {
+      return list('manure').sort(function (a, b) {
+        return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.group || '').localeCompare(b.data.group || '');
+      });
     });
   }
   function walks() {
-    return list('walk').sort(function (a, b) {
-      return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.group || '').localeCompare(b.data.group || '') ||
-        String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    return _memoList('walks', function () {
+      return list('walk').sort(function (a, b) {
+        return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.group || '').localeCompare(b.data.group || '') ||
+          String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      });
     });
   }
   function dms() {
-    return list('dm').sort(function (a, b) {
-      return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.feed || '').localeCompare(b.data.feed || '') ||
-        String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    return _memoList('dms', function () {
+      return list('dm').sort(function (a, b) {
+        return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.feed || '').localeCompare(b.data.feed || '') ||
+          String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      });
+    });
+  }
+  function events() {
+    return _memoList('events', function () {
+      return list('event').sort(function (a, b) {
+        return (b.data.date || '').localeCompare(a.data.date || '') || String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      });
+    });
+  }
+  function keplerDays() {
+    return _memoList('keplerDays', function () {
+      return list('kepler_day').sort(function (a, b) {
+        return (b.data.date || '').localeCompare(a.data.date || '');
+      });
     });
   }
   function findFeed(name) {
@@ -543,13 +651,19 @@
     return best;
   }
   function allData() {
-    return {
-      sessions: list('session').map(function (r) { return r.data; }),
-      intakes: list('intake').map(function (r) { return r.data; }),
-      walks: list('walk').map(function (r) { return r.data; }),
-      manures: list('manure').map(function (r) { return r.data; }),
-      dms: list('dm').map(function (r) { return r.data; })
-    };
+    if (!memo.allData || memo.allDataVer !== dataVer) {
+      memo.allDataVer = dataVer;
+      memo.allData = {
+        sessions: list('session').map(function (r) { return r.data; }),
+        intakes: list('intake').map(function (r) { return r.data; }),
+        walks: list('walk').map(function (r) { return r.data; }),
+        manures: list('manure').map(function (r) { return r.data; }),
+        dms: list('dm').map(function (r) { return r.data; }),
+        events: list('event').map(function (r) { return Object.assign({ id: r.id }, r.data || {}); }),
+        keplerDays: list('kepler_day').map(function (r) { return r.data; })
+      };
+    }
+    return memo.allData;
   }
   function walkAfter(date, group, maxDays) {
     if (!date || !group) return null;
@@ -896,6 +1010,8 @@
 
   root.Store = {
     NEED_SERVER: NEED_SERVER,
+    compareVer: compareVer,
+    dataVer: function () { return dataVer; },
     LS: LS,
     state: state,
     persist: persist,
@@ -917,6 +1033,8 @@
     walks: walks,
     manures: manures,
     dms: dms,
+    events: events,
+    keplerDays: keplerDays,
     findFeed: findFeed,
     upsertFeed: upsertFeed,
     updateFeedRationDm: updateFeedRationDm,

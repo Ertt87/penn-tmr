@@ -15,6 +15,7 @@ def db():
     con = sqlite3.connect(state.DB_PATH, timeout=15)
     con.row_factory = sqlite3.Row
     con.execute('PRAGMA busy_timeout = 15000')
+    con.execute('PRAGMA synchronous = NORMAL')
     return con
 
 
@@ -24,6 +25,7 @@ def db_tx(write=False):
     con.row_factory = sqlite3.Row
     try:
         con.execute('PRAGMA busy_timeout = 15000')
+        con.execute('PRAGMA synchronous = NORMAL')
         con.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
         try:
             yield con
@@ -58,6 +60,13 @@ def init_db():
     if _db_needs_migration():
         from srv.backups import backup_db
         backup_db(prefix='tmr-premigrate', force=True)
+    wal_con = sqlite3.connect(state.DB_PATH, timeout=15, isolation_level=None)
+    try:
+        wal_con.execute('PRAGMA busy_timeout = 15000')
+        wal_con.execute('PRAGMA journal_mode = WAL')
+        wal_con.execute('PRAGMA synchronous = NORMAL')
+    finally:
+        wal_con.close()
     with db_tx(write=True) as con:
         con.execute('''
             create table if not exists rec (
@@ -65,6 +74,7 @@ def init_db():
                 rev integer not null, updated_at text, author text, deleted integer not null default 0)
         ''')
         con.execute('create index if not exists rec_rev on rec(rev)')
+        con.execute('create index if not exists rec_kind_del_rev on rec(kind, deleted, rev)')
         con.execute('''
             create table if not exists history (
                 id text not null, rev integer not null, data text not null, updated_at text, author text,

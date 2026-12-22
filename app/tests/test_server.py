@@ -2003,6 +2003,108 @@ class TestExcelTelegramAndImport(ServerTestBase):
         self.assertIn('/api/info', ps_txt)
         self.assertIn('Rolled back to previous TMR.exe', ps_txt)
 
+    def test_v232_kepler_day_sanitization_and_size_budget(self):
+        from srv import kepler, validator
+
+        items = [
+            {
+                'groupId': str(i),
+                'keplerName': 'Очень длинное наименование группы Kepler №%02d высокопродуктивные' % i,
+                'fedKg': -10.0 if i == 1 else 4500.0,
+                'unloadCount': 2,
+                'firstAt': '08:00',
+                'lastAt': '18:00',
+            }
+            for i in range(1, 35)
+        ]
+        batches = [
+            {
+                'processId': 'PROC_%03d' % bi,
+                'mixerName': 'Миксер %d' % (bi % 4 + 1),
+                'loadKg': 12000.0,
+                'rawUnloadedKg': -50.0,
+                'unloadedKg': 12000.0,
+                'loadsCount': 1500,
+                'zeroCount': 0,
+                'issuesCount': 0,
+                'fillPct': 420.5 if bi == 0 else 72.0,
+                'mixMin': 2000.0 if bi == 0 else 35.0,
+                'firstLoadAt': '07:10',
+                'firstAt': '08:00',
+                'lastAt': '18:00',
+                'groupDeliveries': [
+                    {
+                        'groupId': str(gi),
+                        'keplerName': 'Очень длинное наименование группы Kepler №%02d высокопродуктивные' % gi,
+                        'rawKg': -20.0,
+                        'effKg': 1500.0,
+                        'estimated': False,
+                        'time': '08:00',
+                    }
+                    for gi in range(1, 10)
+                ],
+                'components': [
+                    {
+                        'name': 'Компонент кормоцеха №%02d силос кукурузный' % ci,
+                        'plan': 500.0,
+                        'fact': 510.0,
+                        'tol': 120.0,
+                    }
+                    for ci in range(1, 25)
+                ],
+            }
+            for bi in range(100)
+        ]
+        kd = kepler.build_kepler_day_data({'date': '2026-12-19', 'tier': 'B', 'items': items, 'batches': batches}, {}, [])
+        encoded = json.dumps(kd, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        self.assertLessEqual(len(encoded), 65536)
+        self.assertEqual(kd['groups'][0]['fed'], 0.0)
+        if kd['batches']:
+            self.assertEqual(kd['batches'][0]['fill'], 300.0)
+            self.assertEqual(kd['batches'][0]['unlKg'], 0.0)
+            self.assertEqual(kd['batches'][0]['loadsCnt'], 1000)
+            self.assertNotIn('mixMin', kd['batches'][0])
+        validated = validator.validate_record({'id': 'kp_2026-12-19', 'kind': 'kepler_day', 'data': kd})
+        self.assertEqual(validated['kind'], 'kepler_day')
+        pushed = self.post_json('/api/push', {'records': [{'id': 'kp_2026-12-19', 'kind': 'kepler_day', 'data': kd}]})
+        self.assertEqual(len(pushed['saved']), 1)
+
+        # Аномальный замес Kepler (25 000 кг при payload 5 000 кг -> 500%) зажимается до 300%
+        orig_req = kepler._kepler_request_json
+        orig_save = kepler._save_cache_locked
+        try:
+            kepler._SNAPSHOT_CACHE.clear()
+            kepler._SNAPSHOT_CACHE_LOADED = True
+
+            def fake_anom(url, token, timeout=15):
+                if '/unloads' in url:
+                    return {'data': [{'id': 1, 'process_id': 'panom', 'group_id': 10, 'weight': 4500, 'occurred_at': '2026-12-19 08:00:00'}], 'meta': {'current_page': 1, 'last_page': 1}}
+                if '/loads' in url:
+                    return {'data': [{'id': 2, 'process_id': 'panom', 'feed_mixer_id': 1, 'weight': 25000, 'occurred_at': '2026-12-19 07:30:00'}], 'meta': {'current_page': 1, 'last_page': 1}}
+                if '/leftovers' in url:
+                    return {'data': [], 'meta': {'current_page': 1, 'last_page': 1}}
+                if '/groups' in url:
+                    return {'data': [{'id': 10, 'name': 'Д1', 'bodies': 100}]}
+                if '/feed-mixers' in url:
+                    return {'data': [{'id': 1, 'name': 'М1', 'payload': 5000}]}
+                return {'data': []}
+
+            kepler._kepler_request_json = fake_anom
+            kepler._save_cache_locked = lambda: None
+            server.CONFIG['kepler'] = {'url': 'https://farm.gstar.su', 'token': 'stub-tok'}
+            res_anom = kepler.kepler_fetch_daily_unloads('2026-12-19')
+            self.assertEqual(res_anom['batches'][0]['fillPct'], 300.0)
+            it_anom = res_anom['items'][0]
+            self.assertEqual(it_anom['mixerFillPct'], 300.0)
+            pushed_in = self.post_json('/api/push', {'records': [{
+                'id': 'in-anom-1', 'kind': 'intake',
+                'data': {'date': '2026-12-19', 'group': 'Д1', 'heads': 100, 'fed': 4500, 'dm': 50, 'ref': 100, 'mixerFillPct': it_anom['mixerFillPct'], 'batchKg': it_anom['batchKg']},
+            }]})
+            self.assertEqual(len(pushed_in['saved']), 1)
+        finally:
+            kepler._kepler_request_json = orig_req
+            kepler._save_cache_locked = orig_save
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

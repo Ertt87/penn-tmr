@@ -782,7 +782,7 @@ def kepler_fetch_daily_unloads(date_iso, _prefetched=None):
         mobj = mmap.get(mid) or {}
         mname = mobj.get('name') or (('Миксер #' + mid) if mid else '')
         payload_kg = mobj.get('payload')
-        fill_pct = round(batch_kg / payload_kg * 100.0, 1) if (payload_kg and payload_kg > 0 and batch_kg > 0) else None
+        fill_pct = min(300.0, round(batch_kg / payload_kg * 100.0, 1)) if (payload_kg and payload_kg > 0 and batch_kg > 0) else None
         gnames = [(gmap.get(g_id) or {}).get('name') or ('Группа #' + g_id) for g_id in pu['groupIds']]
         first_load_at = lb.get('firstLoadAt') or ''
         mix_min = _minutes_diff(first_load_at, pu['firstAt'])
@@ -1067,6 +1067,22 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
             return ''
         return str(kname or '').strip()
 
+    def _clamp_kg(val):
+        try:
+            fv = float(val or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        if not math.isfinite(fv) or fv < 0:
+            return 0.0
+        return round(min(100000000.0, fv), 1)
+
+    def _clamp_int(val, hi=1000000):
+        try:
+            iv = int(val or 0)
+        except (TypeError, ValueError):
+            return 0
+        return max(0, min(hi, iv))
+
     groups_out = []
     for it in (unloads_res.get('items') or []):
         gid = str(it.get('groupId') or '')
@@ -1079,23 +1095,23 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
             'gid': gid[:40],
             'kn': kn[:200],
             'g': (loc or kn)[:200],
-            'fed': round(float(it.get('fedKg') or 0), 1),
-            'n': int(it.get('unloadCount') or 0),
-            'est': int(it.get('estimatedCount') or 0),
-            'sCov': int(it.get('snapCoveredUnloads') or 0),
-            'sTot': int(it.get('snapCoveredUnloads') or 0) + int(it.get('snapMissingUnloads') or 0),
-            'iss': int(it.get('issuesCount') or 0),
+            'fed': _clamp_kg(it.get('fedKg')),
+            'n': _clamp_int(it.get('unloadCount')),
+            'est': _clamp_int(it.get('estimatedCount')),
+            'sCov': _clamp_int(it.get('snapCoveredUnloads')),
+            'sTot': _clamp_int(int(it.get('snapCoveredUnloads') or 0) + int(it.get('snapMissingUnloads') or 0)),
+            'iss': _clamp_int(it.get('issuesCount')),
         }
         if int(it.get('unrecoveredZeroCount') or 0) > 0:
-            ge['unrecZero'] = int(it['unrecoveredZeroCount'])
+            ge['unrecZero'] = _clamp_int(it.get('unrecoveredZeroCount'))
         if times_list:
             ge['times'] = times_list[:12]
         if _is_num(it.get('bodies')) and it['bodies'] > 0:
-            ge['bodies'] = int(round(it['bodies']))
+            ge['bodies'] = _clamp_int(round(it['bodies']))
         if _is_num(it.get('plannedKg')) and it['plannedKg'] > 0:
-            ge['plan'] = round(float(it['plannedKg']), 1)
-            ge['planCov'] = round(float(it.get('planCoveredKg') or 0), 1)
-            ge['planSrc'] = it.get('planSource') or 'snapshot'
+            ge['plan'] = _clamp_kg(it.get('plannedKg'))
+            ge['planCov'] = _clamp_kg(it.get('planCoveredKg'))
+            ge['planSrc'] = 'norma' if it.get('planSource') == 'norma' else 'snapshot'
         if t1:
             ge['t1'] = t1
         if t2:
@@ -1122,34 +1138,34 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
                 'gid': dg_gid[:40],
                 'kn': dg_kn[:200],
                 'g': dg_loc[:200],
-                'rawKg': round(float(dl.get('rawKg') or 0), 1),
-                'effKg': round(float(dl.get('effKg') or 0), 1),
+                'rawKg': _clamp_kg(dl.get('rawKg')),
+                'effKg': _clamp_kg(dl.get('effKg')),
                 'est': bool(dl.get('estimated')),
             }
             if _is_num(dl.get('plannedKg')) and dl['plannedKg'] > 0:
-                item_dl['planKg'] = round(float(dl['plannedKg']), 1)
+                item_dl['planKg'] = _clamp_kg(dl.get('plannedKg'))
             if dl.get('time') and state.TIME_HM_RE.match(dl['time']):
                 item_dl['t'] = dl['time']
             grps_out.append(item_dl)
         be = {
             'pid': str(b.get('processId') or '')[:80],
             'mx': mx[:200],
-            'loadKg': round(float(b.get('loadKg') or 0), 1),
-            'unlKg': round(float(b.get('rawUnloadedKg') if _is_num(b.get('rawUnloadedKg')) else (b.get('unloadedKg') or 0)), 1),
-            'effUnlKg': round(float(b.get('unloadedKg') or 0), 1),
-            'loadsCnt': int(b.get('loadsCount') or 0),
-            'zeroCnt': int(b.get('zeroCount') or 0),
-            'iss': int(b.get('issuesCount') or 0),
+            'loadKg': _clamp_kg(b.get('loadKg')),
+            'unlKg': _clamp_kg(b.get('rawUnloadedKg') if _is_num(b.get('rawUnloadedKg')) else b.get('unloadedKg')),
+            'effUnlKg': _clamp_kg(b.get('unloadedKg')),
+            'loadsCnt': _clamp_int(b.get('loadsCount'), hi=1000),
+            'zeroCnt': _clamp_int(b.get('zeroCount'), hi=1000),
+            'iss': _clamp_int(b.get('issuesCount'), hi=1000),
             'grps': grps_out,
         }
         if op:
             be['op'] = op[:200]
             be['opSrc'] = op_src
         if _is_num(b.get('plannedKg')) and b['plannedKg'] > 0:
-            be['planKg'] = round(float(b['plannedKg']), 1)
-        if _is_num(b.get('fillPct')):
-            be['fill'] = round(float(b['fillPct']), 1)
-        if _is_num(b.get('mixMin')):
+            be['planKg'] = _clamp_kg(b.get('plannedKg'))
+        if _is_num(b.get('fillPct')) and b['fillPct'] >= 0:
+            be['fill'] = round(min(300.0, float(b['fillPct'])), 1)
+        if _is_num(b.get('mixMin')) and 0 <= float(b['mixMin']) <= 1440:
             be['mixMin'] = round(float(b['mixMin']), 1)
         if b.get('firstLoadAt') and state.TIME_HM_RE.match(b['firstLoadAt']):
             be['t0'] = b['firstLoadAt']
@@ -1158,26 +1174,48 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
         if b.get('lastAt') and state.TIME_HM_RE.match(b['lastAt']) and b.get('lastAt') != b.get('firstAt'):
             be['t2'] = b['lastAt']
         if b.get('components'):
-            be['comps'] = b['components'][:25]
+            be['comps'] = [
+                {
+                    'name': str(cp.get('name') or '')[:200],
+                    'plan': _clamp_kg(cp.get('plan')),
+                    'fact': _clamp_kg(cp.get('fact')),
+                    'tol': round(max(0.0, min(100.0, float(cp.get('tol') or 0.0))), 1) if _is_num(cp.get('tol')) else 2.0,
+                }
+                for cp in b['components'][:25]
+                if isinstance(cp, dict) and isinstance(cp.get('name'), str)
+            ]
         batches_out.append(be)
 
     out = {
         'date': unloads_res['date'],
-        'tier': unloads_res.get('tier') or 'A',
+        'tier': 'B' if unloads_res.get('tier') == 'B' else 'A',
         'groups': groups_out[:100],
         'batches': batches_out[:120],
     }
-    # Контроль бюджета размера (<= 60 КБ при лимите валидатора 64 КБ)
-    if len(json.dumps(out, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > 58000:
+
+    def _encoded_len():
+        return len(json.dumps(out, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+
+    # Контроль бюджета размера (<= 63 КБ при лимите валидатора 64 КБ)
+    if _encoded_len() > 58000:
         for be in out['batches']:
             be.pop('comps', None)
-    if len(json.dumps(out, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > 58000:
+    if _encoded_len() > 58000:
         for be in out['batches']:
             for dg in be['grps']:
                 dg.pop('kn', None)
-    if len(json.dumps(out, ensure_ascii=False, separators=(',', ':')).encode('utf-8')) > 62000:
+    if _encoded_len() > 60000:
+        for ge in out['groups']:
+            ge.pop('kn', None)
+    if _encoded_len() > 62000:
         for be in out['batches']:
             be['grps'] = be['grps'][:6]
+    while _encoded_len() > 63000 and out['batches']:
+        cut = max(1, len(out['batches']) // 5)
+        out['batches'] = out['batches'][:max(0, len(out['batches']) - cut)]
+    while _encoded_len() > 63000 and out['groups']:
+        cut_g = max(1, len(out['groups']) // 5)
+        out['groups'] = out['groups'][:max(0, len(out['groups']) - cut_g)]
     return out
 
 

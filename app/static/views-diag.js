@@ -144,7 +144,7 @@
         return '<div class="alert-row warn"><span class="alert-txt"><b>' + esc(shortDate(ev.date)) + ' · ' + esc(T.EVENT_TYPE_LABEL[ev.eventType] || ev.eventType) + ':</b> ' + esc(ev.title) + '</span></div>';
       }).join('') + '</div>' : '') +
       '<div class="actions" style="margin-top:12px">' +
-        (c.hasIntakeNoRef ? '<a class="btn btn-sm btn-primary" href="#/intake">Внести остатки →</a>' : '') +
+        (c.hasIntakeNoRef ? '<a class="btn btn-sm btn-primary" href="#/intake/refs" data-insp-refs="' + esc(c.date) + '">Внести остатки →</a>' : '') +
         '<a class="btn btn-sm" href="#/group/' + encodeURIComponent(c.group) + '">Карточка группы →</a>' +
         '<button type="button" class="btn btn-sm" data-insp-fix="' + esc(c.group) + '|' + esc(c.date) + '">＋ Записать меру</button>' +
       '</div></div>';
@@ -623,6 +623,11 @@
           };
           showEventForm = true;
           viewDiag();
+        };
+      });
+      $$('[data-insp-refs]', vEl).forEach(function (a) {
+        a.onclick = function () {
+          if (a.dataset.inspRefs) C.setWorkDate('intake', a.dataset.inspRefs);
         };
       });
       $$('[data-insp-fix]', vEl).forEach(function (b) {

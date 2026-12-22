@@ -306,8 +306,77 @@
         '<button type="button" class="btn btn-sm btn-danger" id="q-discard-btn">Отбросить устаревшие правки</button>' +
       '</div></div>') : '';
 
+    var peList = S.pushErrors ? S.pushErrors() : [];
+    var pushErrorsHtml = peList.length ? ('<div class="card" id="push-errors-banner" style="border-left:6px solid var(--bad);margin-bottom:14px">' +
+      '<h2>Ошибки синхронизации <span class="tag bad">' + peList.length + '</span></h2>' +
+      '<p class="small" style="margin:6px 0 10px">Остальные записи успешно сохраняются в общую базу, а эти отклонил сервер. ' +
+      'Проверьте причину ниже, скачайте JSON-снимок при необходимости, либо повторите/уберите запись.</p>' +
+      '<div class="hist-list" style="margin-bottom:10px">' + peList.slice(0, 20).map(function (it) {
+        return '<div class="hist-item" style="align-items:flex-start;gap:8px"><div style="min-width:0;flex:1 1 200px"><strong>' + esc(it.label || it.id) + '</strong>' +
+          '<small class="t-bad" style="display:block;overflow-wrap:anywhere">' + esc(it.error || 'Ошибка проверки') + '</small></div>' +
+          '<div class="actions"><button type="button" class="btn btn-sm" data-pe-retry="' + esc(it.id) + '">Повторить</button>' +
+          '<button type="button" class="btn btn-sm btn-danger" data-pe-discard="' + esc(it.id) + '">Убрать</button></div></div>';
+      }).join('') + '</div>' +
+      (peList.length > 20 ? '<p class="small muted" style="margin:0 0 10px">И ещё ' + (peList.length - 20) + ' запис. — скачайте JSON-снимок, чтобы посмотреть все.</p>' : '') +
+      '<div class="actions">' +
+        '<button type="button" class="btn btn-sm btn-primary" id="pe-retry-all">Повторить отправку всех</button>' +
+        '<button type="button" class="btn btn-sm" id="pe-backup-json">Скачать JSON-снимок</button>' +
+        '<button type="button" class="btn btn-sm btn-danger" id="pe-discard-all">Очистить все ошибочные</button>' +
+      '</div></div>') : '';
+
     vEl.innerHTML = '<div class="fade-in"><div class="page-head"><div><h1>Настройки</h1><p>Общие для всех устройств: правка сразу видна остальным.</p></div></div>' +
-      quarantineHtml + tabBarHtml + tabBodyHtml + '</div>';
+      quarantineHtml + pushErrorsHtml + tabBarHtml + tabBodyHtml + '</div>';
+
+    if ($('#pe-retry-all')) {
+      $('#pe-retry-all').onclick = function () {
+        var cntR = S.retryPushErrors ? S.retryPushErrors() : 0;
+        S.toast('В очередь отправки возвращено записей: ' + cntR);
+        if (root.App && root.App.updateBadges) root.App.updateBadges(true);
+        viewSettings();
+      };
+    }
+    if ($('#pe-backup-json')) {
+      $('#pe-backup-json').onclick = function () {
+        var dump = {
+          app: 'tmr-sieve',
+          saved: new Date().toISOString(),
+          records: Object.keys(S.state.recs).map(function (k) { return S.state.recs[k]; }),
+          pushErrors: S.pushErrors ? S.pushErrors() : []
+        };
+        var blob = new Blob([JSON.stringify(dump, null, 1)], { type: 'application/json' });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'Анализ кормления ' + T.ruDate(todayIso()) + '.json';
+        a.click();
+        setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+      };
+    }
+    if ($('#pe-discard-all')) {
+      $('#pe-discard-all').onclick = function () {
+        if (!confirm('Убрать все отклонённые записи из списка ошибок? Если среди них были новые записи, сохраните JSON-снимок заранее.')) return;
+        var cntD = S.discardAllPushErrors ? S.discardAllPushErrors() : 0;
+        S.toast('Очищено ошибочных записей: ' + cntD);
+        if (root.App && root.App.updateBadges) root.App.updateBadges(true);
+        viewSettings();
+      };
+    }
+    $$('[data-pe-retry]', vEl).forEach(function (btn) {
+      btn.onclick = function () {
+        if (S.retryPushError) S.retryPushError(btn.dataset.peRetry);
+        S.toast('Запись возвращена в очередь отправки');
+        if (root.App && root.App.updateBadges) root.App.updateBadges(true);
+        viewSettings();
+      };
+    });
+    $$('[data-pe-discard]', vEl).forEach(function (btn) {
+      btn.onclick = function () {
+        if (!confirm('Убрать эту отклонённую запись?')) return;
+        if (S.discardPushError) S.discardPushError(btn.dataset.peDiscard);
+        S.toast('Запись убрана из ошибок синхронизации');
+        if (root.App && root.App.updateBadges) root.App.updateBadges(true);
+        viewSettings();
+      };
+    });
 
     if ($('#q-apply-btn')) {
       $('#q-apply-btn').onclick = function () {
@@ -916,12 +985,19 @@
                 if (stEl) { stEl.hidden = false; stEl.textContent = 'Отправляю несохранённые записи на сервер…'; }
                 return S.sync().then(function () {
                   if (S.state.outbox.length) {
-                    throw new Error('В очереди остались неотправленные записи (' + S.state.outbox.length + '). Дождитесь синхронизации перед обновлением.');
+                    var reason = S.state.lastPushError ? (' Причина: ' + S.state.lastPushError) : '';
+                    throw new Error('В очереди остались неотправленные записи (' + S.state.outbox.length + ').' + reason + ' Дождитесь синхронизации перед обновлением.');
                   }
                 });
               })()
             : Promise.resolve();
           flushOutbox.then(function () {
+            var peNow = S.pushErrors ? S.pushErrors().length : 0;
+            if (root.App && root.App.updateBadges) root.App.updateBadges(true);
+            if (peNow > 0) {
+              var okCont = confirm('Все обычные записи сохранены в базу, но ' + peNow + ' запис. отклонил текущий сервер (см. «Ошибки синхронизации» выше). Продолжить обновление до v' + u.latestVersion + '? После перезапуска можно будет повторить их отправку.');
+              if (!okCont) throw new Error('Обновление отложено. Проверьте блок «Ошибки синхронизации» выше.');
+            }
             if (stEl) {
               stEl.hidden = false;
               stEl.textContent = 'Скачиваю TMR.exe, проверяю цифровую целостность и создаю копию базы…';

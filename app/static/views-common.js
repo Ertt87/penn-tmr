@@ -742,6 +742,113 @@
       '<td class="l small" title="' + esc(marksTitle) + '">' + esc(marksTxt) + '</td><td><button class="btn btn-sm" type="button" ' + editAttrName + '="' + esc(editAttrVal) + '">Изменить</button></td></tr>';
   };
 
+  C.sessionTableHeadHtml = function (st, fltBtns) {
+    var f = fltBtns || null;
+    var P = (st && st.p) || T.defaults().p;
+    return '<tr>' +
+      '<th title="Дата раздачи (для TMR) или отбора пробы корма">' + (f && f.date ? f.date : 'Дата') + '</th>' +
+      '<th class="l" title="Группа коров (для TMR) или траншея / партия объёмистого корма">' + (f && f.group ? f.group : 'Группа / корм') + '</th>' +
+      '<th class="l" title="Вид просеиваемого корма (TMR, силос, сенаж, солома)">' + (f && f.kind ? f.kind : 'Вид') + '</th>' +
+      '<th title="Средний остаток на верхнем сите 19 мм (длинная фракция)">19\u00A0мм, %</th>' +
+      '<th title="Средний остаток на среднем сите 8 мм">8\u00A0мм, %</th>' +
+      '<th title="Средний остаток на нижнем сите 4 мм">4\u00A0мм, %</th>' +
+      '<th title="Средняя доля мелкой фракции в поддоне">Поддон, %</th>' +
+      '<th title="Худший коэффициент вариации смешивания TMR (цель ≤ ' + T.fmt(P.cvTarget, 1) + ' %, допустимо ≤ ' + T.fmt(P.cvLimit, 1) + ' %)">' + (f && f.unif ? f.unif : 'CV, %') + '</th>' +
+      '<th class="l" title="Итоговая оценка структуры по ситам и сортировки остатков">' + (f && f.verdict ? f.verdict : 'Оценка') + '</th>' +
+      '<th></th></tr>';
+  };
+
+  C.sessionTableRowHtml = function (r, st, calcOpt) {
+    var s = r.data || {}, c = calcOpt || T.sessionCalc(s, st), encId = esc(encodeURIComponent(r.id));
+    var P = (st && st.p) || T.defaults().p;
+    var dispName = s.group ? (c.kind === 'TMR' ? s.group : C.feedLabel(s.group, st)) : 'Без группы';
+    var loadSuffix = (s.loadNo && s.loadNo !== 1) ? ((c.kind === 'TMR' ? ' · замес ' : ' · проба ') + s.loadNo) : '';
+
+    var who = [];
+    if (s.mixer) who.push('миксер ' + s.mixer);
+    if (s.oper) who.push('оператор ' + s.oper);
+    if (T.isNum(s.mixmin)) who.push('смеш. ' + T.fmt(s.mixmin, 1) + ' мин');
+    if (T.isNum(s.loadkg)) {
+      who.push('загр. ' + T.fmt(s.loadkg, 0) + ' кг' + (c.mixerFill ? ' (' + T.fmt(c.mixerFill.fillPct, 0) + ' %)' : ''));
+    }
+    var dateParts = [T.ruDate(s.date) + ' · ' + dispName + loadSuffix + ' (' + c.kind + ')'];
+    if (who.length) dateParts.push(who.join(', '));
+    if (r.author) dateParts.push('внёс(ла) ' + r.author);
+    if (s.comment) dateParts.push('Комментарий: ' + s.comment);
+    var dateTitle = dateParts.join(' · ');
+
+    var metaParts = ['проб: ' + c.n + (c.nref ? ' + ост.' : '')];
+    if (s.mixer) metaParts.push(s.mixer);
+    var grpParts = [dispName + loadSuffix];
+    if (c.kind === 'TMR' && s.group) grpParts.push(C.groupTypeBadge(s.group, st, 'sift'));
+    grpParts.push('проб: ' + c.n + (c.nref ? ' + остатки (' + c.nref + ')' : ''));
+    if (c.n) {
+      grpParts.push('> 4 мм: ' + T.fmt(c.pef, 1) + ' %' + (T.isNum(c.pendf) ? ', peNDF ' + T.fmt(c.pendf, 1) + ' % СВ' : ''));
+    }
+    var grpTitle = grpParts.join(' · ');
+
+    var kindTitle = 'Вид корма: ' + c.kind + ' · ' + (c.kind === 'TMR' ? (c.normLabel || st.activeNorm || 'нормы TMR') : 'нормы вида корма');
+
+    var sieveTds = '';
+    if (c.n > 0) {
+      sieveTds = [0, 1, 2, 3].map(function (i) {
+        var band = C.normBandTxt(c.norms[2 * i], c.norms[2 * i + 1], 0);
+        var sSt = c.fl[i] === 0 ? 'в норме' : (c.fl[i] > 0 ? 'выше нормы' : 'ниже нормы');
+        var sTitle = T.SIEVES[i] + ': ' + T.fix(c.mean[i], 1) + ' %' + (band !== '—' ? ' · норма ' + band + ' % — ' + sSt : '');
+        return '<td class="' + (c.fl[i] ? 'bad' : '') + '" title="' + esc(sTitle) + '">' + T.fix(c.mean[i], 1) + '</td>';
+      }).join('');
+    } else {
+      var noS = '<td title="В замесе пока нет заполненных проб"></td>';
+      sieveTds = noS + noS + noS + noS;
+    }
+
+    var unifTip = '', unifCell = '';
+    if (c.kind !== 'TMR') {
+      unifTip = 'Однородность (CV) рассчитывается только для TMR';
+      unifCell = '<td title="' + esc(unifTip) + '"><span class="muted">—</span></td>';
+    } else if (c.n >= P.nMin && T.isNum(c.worst)) {
+      unifTip = 'Однородность (проб: ' + c.n + ', мин. ' + P.nMin + '): CV 8 мм ' + T.fix(c.cv8, 2) +
+        ' %, CV (4 мм + поддон) ' + T.fix(c.cvBot, 2) + ' % · цель ≤ ' + T.fmt(P.cvTarget, 1) +
+        ' %, доп. ≤ ' + T.fmt(P.cvLimit, 1) + ' %' +
+        (c.mixerFill ? ' · миксер ' + T.fmt(c.mixerFill.fillPct, 0) + ' % (' + c.mixerFill.label + ')' : '');
+      unifCell = '<td title="' + esc(unifTip) + '"><span class="tag ' + U.cvClass(c.worst, st) + '" title="' + esc(unifTip) + '">' + T.fix(c.worst, 1) + '\u00A0%</span></td>';
+    } else {
+      unifTip = 'Проб: ' + c.n + ' из ' + P.nMin + ' минимальных для расчёта CV';
+      unifCell = '<td title="' + esc(unifTip) + '"><span class="muted small">n=' + c.n + '</span></td>';
+    }
+
+    var structTip = '', sortTip = '', evalCell = '', evalTitle = '';
+    if (c.n > 0) {
+      structTip = 'Структура (' + c.n + ' проб): ' + T.SIEVES.map(function (nm, i) {
+        var lo = c.norms[2 * i], hi = c.norms[2 * i + 1];
+        var b = (T.isNum(lo) || T.isNum(hi)) ? ' (' + (T.isNum(lo) ? T.fmt(lo, 0) : '0') + '–' + (T.isNum(hi) ? T.fmt(hi, 0) : '…') + ')' : '';
+        return nm + ' ' + T.fmt(c.mean[i], 1) + '%' + b;
+      }).join(', ') + ' · > 4 мм: ' + T.fmt(c.pef, 1) + ' %' + (c.normLabel ? ' · ' + c.normLabel : '');
+      if (c.sort) {
+        sortTip = c.delta
+          ? ('Отклонение остатков от свежего корма (порог ±' + T.fmt(P.sortThr, 1) + ' п.п.): ' +
+             T.SIEVES.map(function (nm, i) { return nm + ' ' + T.signed(c.delta[i], 1); }).join(', ') + ' п.п.')
+          : c.sort;
+      }
+      var eParts = [c.struct];
+      if (c.kind === 'TMR' && c.unif && c.unif !== '—') eParts.push('однородность: ' + c.unif.toLowerCase());
+      if (c.sort) eParts.push(c.sort);
+      evalTitle = eParts.join(' · ');
+      evalCell = '<div class="item-tags" style="margin-top:0">' + tag(c.struct, structTip) + (c.sort ? tag(c.sort, sortTip) : '') + '</div>';
+    } else {
+      evalTitle = 'В замесе пока нет заполненных проб';
+      evalCell = '<span class="muted small">нет проб</span>';
+    }
+
+    return '<tr>' +
+      '<td title="' + esc(dateTitle) + '">' + esc(T.ruDate(s.date)) + '</td>' +
+      '<td class="l" title="' + esc(grpTitle) + '"><a href="#/s/' + encId + '"><b>' + esc(dispName) + '</b></a>' + esc(loadSuffix) + '<br><span class="muted small">' + esc(metaParts.join(' · ')) + '</span></td>' +
+      '<td class="l" title="' + esc(kindTitle) + '">' + esc(c.kind) + '</td>' +
+      sieveTds + unifCell +
+      '<td class="l" title="' + esc(evalTitle) + '">' + evalCell + '</td>' +
+      '<td><a class="btn btn-sm" href="#/s/' + encId + '">Открыть</a></td></tr>';
+  };
+
   V.setDmFeed = function (f) { C.filters.dm = f || ''; };
   V.isDirty = function () { return !!C.dirtyForm; };
   V.flushEdit = function () {

@@ -21,7 +21,7 @@
     }
   };
 
-  var NEED_SERVER = '2.3.1';
+  var NEED_SERVER = '2.3.2';
   var state = {
     recs: LS.get('tmr.recs', {}),
     outbox: LS.get('tmr.outbox', []),
@@ -33,6 +33,7 @@
     busy: false,
     syncAgain: false,
     storageError: false,
+    lastPushError: '',
     info: {},
     draft: null,
     lastGroup: LS.get('tmr.lastGroup', ''),
@@ -95,11 +96,146 @@
     return batch.length;
   }
 
+  function _pushErrorsKey() { return 'tmr.pushErrors'; }
+  function pushErrors() {
+    var list = LS.get(_pushErrorsKey(), []);
+    if (!Array.isArray(list)) return [];
+    return list.filter(function (x) { return x && x.id && x.record && x.record.kind; });
+  }
+  function _savePushErrors(list) {
+    if (!list || !list.length) {
+      try { localStorage.removeItem(_pushErrorsKey()); } catch (e) {}
+      return true;
+    }
+    return LS.set(_pushErrorsKey(), list);
+  }
+  function _removePushErrorByIds(ids) {
+    if (!ids || !ids.length) return;
+    var cur = pushErrors();
+    if (!cur.length) return;
+    var idMap = {};
+    ids.forEach(function (id) { if (id) idMap[id] = true; });
+    var next = cur.filter(function (x) { return !idMap[x.id]; });
+    if (next.length !== cur.length) {
+      _savePushErrors(next);
+      if (!next.length) state.lastPushError = '';
+    }
+  }
+  function _recShortLabel(rec) {
+    if (!rec) return '';
+    var d = rec.data || {};
+    var kindMap = {
+      session: 'Просев',
+      intake: 'Потребление',
+      manure: 'Промывка навоза',
+      dm: 'СВ кормов',
+      walk: 'Обход группы',
+      event: 'Событие',
+      kepler_day: 'Сводка Kepler',
+      settings: 'Настройки'
+    };
+    var parts = [kindMap[rec.kind] || rec.kind];
+    if (d.date) parts.push(typeof T.ruDate === 'function' ? T.ruDate(d.date) : d.date);
+    if (d.group) parts.push(d.group);
+    else if (d.feed) parts.push(d.feed);
+    else if (d.title) parts.push(String(d.title).slice(0, 40));
+    return parts.join(' · ');
+  }
+  function _recordPushError(rec, err) {
+    if (!rec || !rec.id) return;
+    var cur = pushErrors().filter(function (x) { return x.id !== rec.id; });
+    var msg = (err && err.message) ? String(err.message) : ('Ошибка сервера (' + ((err && err.status) || '?') + ')');
+    cur.push({
+      id: rec.id,
+      kind: rec.kind,
+      date: (rec.data && rec.data.date) || '',
+      label: _recShortLabel(rec),
+      error: msg,
+      status: (err && err.status) || 0,
+      at: new Date().toISOString(),
+      record: _cloneRec(rec)
+    });
+    _savePushErrors(cur);
+  }
+  function _requeuePushErrorList(items) {
+    if (!items.length) return 0;
+    var batch = [];
+    items.forEach(function (it) {
+      var r = _cloneRec(it.record);
+      if (r.kind === 'kepler_day' && T && typeof T.sanitizeKeplerDayData === 'function') {
+        var cleanKd = T.sanitizeKeplerDayData(r.data);
+        if (cleanKd) r.data = cleanKd;
+      } else if (r.kind === 'intake' && T && typeof T.sanitizeIntakeMixerFields === 'function') {
+        T.sanitizeIntakeMixerFields(r.data);
+      }
+      if (state.recs[r.id] && typeof state.recs[r.id].rev === 'number' && state.recs[r.id].rev > 0) {
+        r.rev = state.recs[r.id].rev;
+      }
+      batch.push(r);
+    });
+    saveBatch(batch);
+    return batch.length;
+  }
+  function retryPushError(id) {
+    var cur = pushErrors();
+    var target = cur.filter(function (x) { return x.id === id; });
+    if (!target.length) return 0;
+    var rest = cur.filter(function (x) { return x.id !== id; });
+    _savePushErrors(rest);
+    if (!rest.length) state.lastPushError = '';
+    return _requeuePushErrorList(target);
+  }
+  function retryPushErrors() {
+    var cur = pushErrors();
+    if (!cur.length) return 0;
+    _savePushErrors([]);
+    state.lastPushError = '';
+    return _requeuePushErrorList(cur);
+  }
+  function _discardPushErrorIds(idList) {
+    if (!idList.length) return 0;
+    var idMap = {};
+    idList.forEach(function (id) { idMap[id] = true; });
+    var cur = pushErrors();
+    var rest = cur.filter(function (x) { return !idMap[x.id]; });
+    _savePushErrors(rest);
+    if (!rest.length) state.lastPushError = '';
+    state.outbox = state.outbox.filter(function (id) { return !idMap[id]; });
+    var needPull = false;
+    idList.forEach(function (id) {
+      var mine = state.recs[id];
+      if (!mine) return;
+      if (typeof mine.rev === 'number' && mine.rev > 0) {
+        mine.rev = -1;
+        needPull = true;
+      } else {
+        delete state.recs[id];
+      }
+    });
+    bumpDataVer();
+    persist();
+    paintSync();
+    if (needPull) {
+      api('/api/sync?since=0').then(function (full) {
+        applySyncResponse(full, false);
+      }).catch(function () {});
+    }
+    return cur.length - rest.length;
+  }
+  function discardPushError(id) {
+    return _discardPushErrorIds(id ? [id] : []);
+  }
+  function discardAllPushErrors() {
+    var ids = pushErrors().map(function (x) { return x.id; });
+    return _discardPushErrorIds(ids);
+  }
+
   function save(rec) {
     rec.updatedAt = new Date().toISOString();
     rec.author = state.user || '';
     state.recs[rec.id] = rec;
     if (state.outbox.indexOf(rec.id) < 0) state.outbox.push(rec.id);
+    _removePushErrorByIds([rec.id]);
     bumpDataVer();
     persist();
     syncSoon();
@@ -107,6 +243,7 @@
   }
 
   function saveBatch(records) {
+    var touchedIds = [];
     records.forEach(function (r) {
       if (!r || !r.id || !r.kind) return;
       var rec = {
@@ -117,9 +254,12 @@
         updatedAt: r.updatedAt || new Date().toISOString(),
         author: r.author || state.user || ''
       };
+      if (typeof r.rev === 'number' && r.rev > 0) rec.rev = r.rev;
       state.recs[rec.id] = rec;
       if (state.outbox.indexOf(rec.id) < 0) state.outbox.push(rec.id);
+      touchedIds.push(rec.id);
     });
+    _removePushErrorByIds(touchedIds);
     bumpDataVer();
     persist();
     syncSoon();
@@ -170,13 +310,29 @@
     var el = document.getElementById('sync'), tx = document.getElementById('sync-text');
     if (!el || !tx) return;
     var n = state.outbox.length;
-    el.classList.toggle('is-busy', state.busy && n > 0);
+    var errN = pushErrors().length;
+    el.classList.toggle('is-busy', state.busy && n > 0 && !errN && !state.lastPushError);
     var stale = state.info.version && state.info.version !== NEED_SERVER;
-    el.classList.toggle('is-off', state.online === false || !!stale);
-    if (stale) tx.textContent = compareVer(state.info.version, NEED_SERVER) > 0 ? ('Обновить страницу (v' + state.info.version + ')') : 'Перезапустите приложение';
-    else if (state.online === false) tx.textContent = n ? 'Нет связи · ждут ' + n : 'Нет связи';
-    else if (n) tx.textContent = 'Сохраняю…';
-    else tx.textContent = state.online ? 'Сохранено' : '…';
+    el.classList.toggle('is-off', state.online === false || !!stale || errN > 0 || Boolean(state.lastPushError && n > 0));
+    if (stale) {
+      tx.textContent = compareVer(state.info.version, NEED_SERVER) > 0 ? ('Обновить страницу (v' + state.info.version + ')') : 'Перезапустите приложение';
+      el.title = 'Версия сервера отличается от открытой вкладки';
+    } else if (state.online === false) {
+      tx.textContent = n ? 'Нет связи · ждут ' + n : 'Нет связи';
+      el.title = 'Нет связи с сервером фермы';
+    } else if (errN > 0) {
+      tx.textContent = 'Ошибка синхр. · ' + errN;
+      el.title = 'Отклонено сервером записей: ' + errN + ' — нажмите, чтобы посмотреть в Настройках';
+    } else if (state.lastPushError && n > 0) {
+      tx.textContent = 'Ошибка · ждут ' + n;
+      el.title = state.lastPushError;
+    } else if (n) {
+      tx.textContent = 'Сохраняю… (' + n + ')';
+      el.title = 'Очередь отправки: ' + n;
+    } else {
+      tx.textContent = state.online ? 'Сохранено' : '…';
+      el.title = 'Состояние сохранения';
+    }
   }
 
   function updateUserBadge() {
@@ -194,7 +350,7 @@
   var onRemoteCallback = null;
   function setOnRemote(fn) { onRemoteCallback = fn; }
 
-  var syncTimer = null;
+  var syncTimer = null, lastToastedErr = '';
   function syncSoon() { clearTimeout(syncTimer); syncTimer = setTimeout(sync, 700); }
 
   function applySyncResponse(res, fullReset) {
@@ -251,6 +407,7 @@
     state.outbox = [];
     state.recs = {};
     state.rev = 0;
+    state.lastPushError = '';
     state.dbId = newDbId || '';
     state.epoch = newEpoch !== undefined && newEpoch !== null ? String(newEpoch) : '';
     bumpDataVer();
@@ -260,7 +417,8 @@
     });
   }
 
-  function sync() {
+  function sync(opts) {
+    var silent = Boolean(opts && opts.silent);
     if (state.busy) {
       state.syncAgain = true;
       return Promise.resolve();
@@ -287,24 +445,109 @@
         });
       }
 
+      // Очистка сиротских ID, которых больше нет в state.recs
+      var cleanOutbox = state.outbox.filter(function (id) { return Boolean(state.recs[id]); });
+      if (cleanOutbox.length !== state.outbox.length) {
+        state.outbox = cleanOutbox;
+        persist();
+      }
       var sending = state.outbox.slice();
       var sentStamp = {};
       sending.forEach(function (id) { if (state.recs[id]) sentStamp[id] = state.recs[id].updatedAt; });
-      var pushBody = {
-        records: sending.map(function (id) { return state.recs[id]; }).filter(Boolean)
-      };
-      if (state.dbId) pushBody.expectedDbId = state.dbId;
-      if (state.epoch) pushBody.expectedEpoch = state.epoch;
+      var sanitizedTried = {};
 
-      var step = sending.length ? api('/api/push', pushBody).then(function (res) {
-        res.saved.forEach(function (s) { if (state.recs[s.id]) state.recs[s.id].rev = s.rev; });
-        var confirmed = res.saved.map(function (s) { return s.id; });
-        state.outbox = state.outbox.filter(function (id) {
-          return confirmed.indexOf(id) < 0 || (state.recs[id] && sentStamp[id] !== state.recs[id].updatedAt);
+      var isRecordRejectErr = function (err) {
+        return Boolean(err && (err.status === 400 || err.status === 413 || err.status === 422));
+      };
+
+      var pushIds = function (ids) {
+        if (!ids.length) return Promise.resolve({ saved: 0, rejected: 0 });
+        var recsToSend = ids.map(function (id) { return state.recs[id]; }).filter(Boolean);
+        if (!recsToSend.length) return Promise.resolve({ saved: 0, rejected: 0 });
+        var pushBody = { records: recsToSend };
+        if (state.dbId) pushBody.expectedDbId = state.dbId;
+        if (state.epoch) pushBody.expectedEpoch = state.epoch;
+        return api('/api/push', pushBody).then(function (res) {
+          var savedList = Array.isArray(res.saved) ? res.saved : [];
+          savedList.forEach(function (s) { if (state.recs[s.id]) state.recs[s.id].rev = s.rev; });
+          var confirmed = savedList.map(function (s) { return s.id; });
+          state.outbox = state.outbox.filter(function (id) {
+            return confirmed.indexOf(id) < 0 || (state.recs[id] && sentStamp[id] !== state.recs[id].updatedAt);
+          });
+          _removePushErrorByIds(confirmed);
+          if (res.dbId) state.dbId = res.dbId;
+          if (res.epoch !== undefined && res.epoch !== null) state.epoch = String(res.epoch);
+          persist();
+          return { saved: recsToSend.length, rejected: 0 };
+        }).catch(function (err) {
+          if (err && err.status === 409) throw err;
+          if (isRecordRejectErr(err)) {
+            if (ids.length > 1) {
+              var mid = Math.floor(ids.length / 2);
+              return pushIds(ids.slice(0, mid)).then(function (r1) {
+                return pushIds(ids.slice(mid)).then(function (r2) {
+                  return { saved: r1.saved + r2.saved, rejected: r1.rejected + r2.rejected };
+                });
+              });
+            }
+            var badId = ids[0];
+            var badRec = state.recs[badId];
+            if (badRec && badRec.kind === 'kepler_day' && !sanitizedTried[badId] && T && typeof T.sanitizeKeplerDayData === 'function') {
+              sanitizedTried[badId] = true;
+              var cleanData = T.sanitizeKeplerDayData(badRec.data);
+              if (cleanData) {
+                badRec.data = cleanData;
+                bumpDataVer();
+                persist();
+                return pushIds([badId]);
+              }
+            }
+            if (badRec && badRec.kind === 'intake' && !sanitizedTried[badId] && T && typeof T.sanitizeIntakeMixerFields === 'function') {
+              sanitizedTried[badId] = true;
+              if (T.sanitizeIntakeMixerFields(badRec.data)) {
+                bumpDataVer();
+                persist();
+                return pushIds([badId]);
+              }
+            }
+            if (!badRec || !state.recs[badId] || sentStamp[badId] === state.recs[badId].updatedAt) {
+              state.outbox = state.outbox.filter(function (id) { return id !== badId; });
+              if (badRec) _recordPushError(badRec, err);
+              state.lastPushError = (err && err.message) || ('Ошибка (' + ((err && err.status) || '?') + ')');
+              persist();
+            }
+            return { saved: 0, rejected: 1 };
+          }
+          throw err;
         });
-        if (res.dbId) state.dbId = res.dbId;
-        if (res.epoch !== undefined && res.epoch !== null) state.epoch = String(res.epoch);
-        persist();
+      };
+
+      var pushAllChunks = function () {
+        if (!sending.length) return Promise.resolve({ saved: 0, rejected: 0 });
+        var chunks = [];
+        for (var ci = 0; ci < sending.length; ci += 200) {
+          chunks.push(sending.slice(ci, ci + 200));
+        }
+        return chunks.reduce(function (p, ch) {
+          return p.then(function (acc) {
+            return pushIds(ch).then(function (resC) {
+              return { saved: acc.saved + resC.saved, rejected: acc.rejected + resC.rejected };
+            });
+          });
+        }, Promise.resolve({ saved: 0, rejected: 0 }));
+      };
+
+      var step = sending.length ? pushAllChunks().then(function (stats) {
+        if (stats.rejected > 0) {
+          state.online = true;
+          lastToastedErr = '';
+          toast('Отклонено сервером записей: ' + stats.rejected + (stats.saved ? (' (остальные ' + stats.saved + ' сохранены)') : '') + '. Подробности в Настройках.');
+          if (root.App && root.App.updateBadges) root.App.updateBadges(true);
+          if (onRemoteCallback && stats.saved > 0) onRemoteCallback();
+        } else if (stats.saved > 0 && !pushErrors().length) {
+          state.lastPushError = '';
+          lastToastedErr = '';
+        }
       }).catch(function (err) {
         if (err && err.status === 409) {
           return api('/api/info').then(function (i) {
@@ -333,16 +576,21 @@
     }).catch(function (err) {
       if (err && err.status >= 400 && err.status < 500) {
         state.online = true;
-        toast(err.message || 'Ошибка проверки данных на сервере');
+        state.lastPushError = err.message || 'Ошибка проверки данных на сервере';
+        if (!silent || lastToastedErr !== state.lastPushError) {
+          lastToastedErr = state.lastPushError;
+          toast(state.lastPushError);
+        }
       } else {
         state.online = false;
       }
     }).then(function () {
+      if (state.online && !state.lastPushError && !state.outbox.length && !pushErrors().length) lastToastedErr = '';
       state.busy = false;
       paintSync();
       if (state.syncAgain) {
         state.syncAgain = false;
-        sync();
+        sync(opts);
       }
     });
   }
@@ -1101,6 +1349,11 @@
     quarantine: quarantine,
     discardQuarantine: discardQuarantine,
     applyQuarantine: applyQuarantine,
+    pushErrors: pushErrors,
+    retryPushError: retryPushError,
+    retryPushErrors: retryPushErrors,
+    discardPushError: discardPushError,
+    discardAllPushErrors: discardAllPushErrors,
     save: save,
     saveBatch: saveBatch,
     api: api,

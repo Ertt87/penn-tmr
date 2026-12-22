@@ -7,8 +7,14 @@
   var cls = U.cls, tag = U.tag, cvClass = U.cvClass, options = U.options, bindSelect = U.bindSelect;
   var trays = U.trays, manureTrays = U.manureTrays, sessionItem = U.sessionItem;
 
-  var intakeEdit = null, intakeLimit = 10, intakeMode = 'sheet', intakeSheetState = null, keplerPullMeta = {}, keplerDayBatches = {}, keplerLastRaw = {};
-  C.onReset(function () { intakeEdit = null; intakeMode = 'sheet'; intakeSheetState = null; });
+  var intakeEdit = null, intakeLimit = 10, intakeMode = 'sheet', refsOnlyEmpty = false, intakeSheetState = null, keplerPullMeta = {}, keplerDayBatches = {}, keplerLastRaw = {};
+  function setIntakeMode(m) {
+    if (/^(sheet|refs|single)$/.test(m)) {
+      intakeMode = m;
+      intakeEdit = null;
+    }
+  }
+  C.onReset(function () { intakeEdit = null; intakeMode = 'sheet'; refsOnlyEmpty = false; intakeSheetState = null; });
 
   function viewIntake() {
     if (C.pendingEdit.kind === 'intake') {
@@ -27,6 +33,8 @@
     if (C.filters.intake && groupsSeen.indexOf(C.filters.intake) < 0) C.filters.intake = '';
 
     var sheetMode = intakeMode === 'sheet' && !intakeEdit;
+    var refsMode = intakeMode === 'refs' && !intakeEdit;
+    var gridMode = sheetMode || refsMode;
 
     var autoDmForGroup = function (group, date, prevRec) {
       var tmrInfo = (S.latestTmrDm && group) ? S.latestTmrDm(group, date) : null;
@@ -282,7 +290,7 @@
     };
 
     var cur = null, dmManual = false, headsManual = false, origHeads = null, origFed = null, headsTouched = false, fedTouched = false, prefill = null, tmrDmInfo = null;
-    if (sheetMode) {
+    if (gridMode) {
       var targetDate = C.getWorkDate('intake');
       if (!intakeSheetState || intakeSheetState.date !== targetDate || (!C.dirtyForm && !intakeSheetState.restoredDraft && intakeSheetState.dbSig !== intakeDaySig(targetDate))) {
         initSheetForDate(targetDate);
@@ -321,18 +329,33 @@
       C.dirtyForm = false;
     }
 
-    var modeBarHtml = !intakeEdit ? '<div class="seg" id="i-mode-seg" style="max-width:340px">' +
-      '<button type="button" data-imode="sheet"' + (sheetMode ? ' class="is-on"' : '') + '>Суточная ведомость</button>' +
-      '<button type="button" data-imode="single"' + (!sheetMode ? ' class="is-on"' : '') + '>Одна группа</button></div>' : '';
+    var refsTabBadgeText = function () {
+      var totalG = st.groups.length;
+      if (intakeSheetState && intakeSheetState.rows) {
+        var extra = 0, filled = 0;
+        intakeSheetState.rows.forEach(function (rw) {
+          if (rw.group && st.groups.indexOf(rw.group) < 0) extra++;
+          if (T.isNum(rw.ref)) filled++;
+        });
+        totalG += extra;
+        return totalG ? (filled + '/' + totalG) : '';
+      }
+      return totalG ? ('0/' + totalG) : '';
+    };
+    var tabBarHtml = !intakeEdit ? '<div class="page-tabs" id="i-tabs">' +
+      '<button type="button" data-imode="sheet"' + (sheetMode ? ' class="is-on"' : '') + ' aria-pressed="' + (sheetMode ? 'true' : 'false') + '">Суточная ведомость</button>' +
+      '<button type="button" data-imode="refs"' + (refsMode ? ' class="is-on"' : '') + ' aria-pressed="' + (refsMode ? 'true' : 'false') + '">Остатки<span class="tab-cnt" id="i-refs-tab-cnt">' + esc(refsTabBadgeText()) + '</span></button>' +
+      '<button type="button" data-imode="single"' + (!gridMode ? ' class="is-on"' : '') + ' aria-pressed="' + (!gridMode ? 'true' : 'false') + '">Одна группа</button></div>' : '';
 
     var headHtml = '<div class="page-head"><div><h1>Потребление</h1><p>' +
-      (sheetMode ? 'Раздачи за сутки из Kepler и утренние остатки с кормового стола в одной таблице.'
-        : 'Одна запись — одна группа за сутки. Считается сухое вещество на голову.') +
-      '</p></div><div class="actions">' + modeBarHtml +
+      (refsMode ? 'Быстрый ввод остатков с кормового стола по всем группам — вводите число и жмите Enter.'
+        : (sheetMode ? 'Раздачи за сутки из Kepler и утренние остатки с кормового стола в одной таблице.'
+          : 'Одна запись — одна группа за сутки. Считается сухое вещество на голову.')) +
+      '</p></div><div class="actions">' +
       (recs.length ? '<button class="btn btn-sm only-phone" type="button" id="i-jump">К записям ↓</button>' : '') +
-      '</div></div>';
+      '</div></div>' + tabBarHtml;
 
-    if (sheetMode) {
+    if (gridMode) {
       vEl.innerHTML = '<div class="fade-in">' + headHtml +
         '<div class="card" id="is-card"></div>' +
         '<div class="card" id="i-list-card"></div></div>';
@@ -361,11 +384,17 @@
       btn.onclick = function () {
         var nextM = btn.dataset.imode;
         if (nextM === intakeMode) return;
-        if (C.dirtyForm && !confirm('Есть несохранённые изменения. Переключить режим без сохранения?')) return;
-        clearSheetDraft();
-        intakeSheetState = null;
+        var stayInGrid = (intakeMode === 'sheet' || intakeMode === 'refs') && (nextM === 'sheet' || nextM === 'refs');
+        if (!stayInGrid) {
+          if (C.dirtyForm && !confirm('Есть несохранённые изменения. Переключить режим без сохранения?')) return;
+          clearSheetDraft();
+          intakeSheetState = null;
+          C.dirtyForm = false;
+        }
         intakeMode = nextM;
-        C.dirtyForm = false;
+        if (root.history && root.history.replaceState) {
+          root.history.replaceState(null, '', '#/intake' + (nextM === 'sheet' ? '' : '/' + nextM));
+        }
         viewIntake();
       };
     });
@@ -399,7 +428,7 @@
       });
     };
 
-    if (sheetMode) {
+    if (gridMode) {
       var renderSheetCard = function () {
         var card = $('#is-card');
         if (!card) return;
@@ -408,6 +437,37 @@
         var rows = intakeSheetState.rows;
         var unmapped = intakeSheetState.unmapped || [];
         var keplerOn = Boolean(S.state.info && S.state.info.kepler);
+        var shiftSheetIso = function (iso, delta) {
+          var d = new Date(iso + 'T12:00:00');
+          d.setDate(d.getDate() + delta);
+          return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+        };
+        var displayRows = rows;
+        if (refsMode) {
+          var byG = {};
+          rows.forEach(function (rw) { if (rw.group) byG[rw.group] = rw; });
+          var allRefGroups = st.groups.slice();
+          rows.forEach(function (rw) { if (rw.group && allRefGroups.indexOf(rw.group) < 0) allRefGroups.push(rw.group); });
+          displayRows = allRefGroups.map(function (g) {
+            if (byG[g]) return byG[g];
+            var vr = makeSheetRow(g, sDate, null, null);
+            vr._virtual = true;
+            return vr;
+          });
+        }
+        var materializeRow = function (rw) {
+          if (!rw || !rw._virtual) return;
+          delete rw._virtual;
+          if (rows.indexOf(rw) < 0) {
+            rows.push(rw);
+            sortSheetRows(rows, st);
+          }
+        };
+        var updateRefsTabBadge = function () {
+          var el = $('#i-refs-tab-cnt');
+          if (!el) return;
+          el.textContent = refsTabBadgeText();
+        };
         var calcRow = function (rw) {
           return T.intakeCalc({
             date: sDate,
@@ -445,29 +505,35 @@
             }
           } else if (T.isNum(rw.fed) && T.isNum(rw.heads)) {
             pctCell = '<span class="small t-bad">' + esc(c.check) + '</span>';
+          } else if (refsMode && T.isNum(rw.ref)) {
+            pctCell = '<span class="muted small">нет раздачи</span>';
           }
           return { pctCell: pctCell, dmiCell: dmiCell };
         };
         var buildSummaryParts = function () {
+          var srcRows = refsMode ? displayRows : rows;
           var withFed = 0, withRef = 0, ready = 0, mxPcts = [];
-          rows.forEach(function (rw) {
+          srcRows.forEach(function (rw) {
             if (T.isNum(rw.fed) && rw.fed > 0) withFed++;
             if (T.isNum(rw.ref)) withRef++;
             var emptyRow = rw.fed === null && rw.ref === null && rw.refdm === null && !rw.existingId;
             if (!emptyRow && calcRow(rw).valid) ready++;
             if (T.isNum(rw.mixerFillPct)) mxPcts.push(rw.mixerFillPct);
           });
-          var topHtml = '<span>Групп: <b>' + rows.length + '</b></span>' +
-            '<span>Раздача: <b>' + withFed + ' / ' + rows.length + '</b></span>' +
-            '<span>Остатки внесены: <b>' + withRef + ' / ' + rows.length + '</b></span>' +
-            (mxPcts.length ? '<span>Ср. загрузка миксера: <b>' + T.fmt(T.mean(mxPcts), 0) + '\u00A0%</b></span>' : '');
-          var footHtml = '<span>Групп в ведомости: <b>' + rows.length + '</b> · с раздачей: <b>' + withFed + '</b> · с остатками: <b>' + withRef + '</b> · готовы к сохранению: <b>' + ready + '</b></span>';
-          return { topHtml: topHtml, footHtml: footHtml };
+          var emptyRefCnt = srcRows.length - withRef;
+          var topHtml = '<span>Групп: <b>' + srcRows.length + '</b></span>' +
+            '<span>Остатки внесены: <b>' + withRef + ' / ' + srcRows.length + '</b></span>' +
+            '<span>Раздача: <b>' + withFed + ' / ' + srcRows.length + '</b></span>' +
+            (!refsMode && mxPcts.length ? '<span>Ср. загрузка миксера: <b>' + T.fmt(T.mean(mxPcts), 0) + '\u00A0%</b></span>' : '');
+          var footHtml = refsMode
+            ? ('<span>Заполнено остатков: <b>' + withRef + '</b> из <b>' + srcRows.length + '</b> · с раздачей: <b>' + withFed + '</b> · готовы к сохранению: <b>' + ready + '</b></span>')
+            : ('<span>Групп в ведомости: <b>' + srcRows.length + '</b> · с раздачей: <b>' + withFed + '</b> · с остатками: <b>' + withRef + '</b> · готовы к сохранению: <b>' + ready + '</b></span>');
+          return { topHtml: topHtml, footHtml: footHtml, withFed: withFed, withRef: withRef, emptyRefCnt: emptyRefCnt };
         };
         var updateRowUi = function (idx) {
-          var rw = rows[idx];
+          var rw = (refsMode ? displayRows : rows)[idx];
           if (!rw) return;
-          var tr = $('tr[data-is-row="' + idx + '"]', card);
+          var tr = $(refsMode ? ('tr[data-ir-row="' + idx + '"]') : ('tr[data-is-row="' + idx + '"]'), card);
           if (!tr) return;
           tr.classList.remove('is-row-err');
           var cells = rowOutcomeCells(rw, calcRow(rw));
@@ -478,6 +544,9 @@
           var footSum = $('#is-summary', card), topSum = $('#is-top-summary', card);
           if (footSum) footSum.innerHTML = parts.footHtml;
           if (topSum) topSum.innerHTML = parts.topHtml;
+          var empBtn = $('#ir-only-empty', card);
+          if (empBtn) empBtn.textContent = 'Только пустые (' + parts.emptyRefCnt + ')';
+          updateRefsTabBadge();
         };
 
         var missingK = intakeSheetState.missingFromKepler || [];
@@ -565,45 +634,87 @@
         };
 
         var initSummaryParts = buildSummaryParts();
-        var topSummaryHtml = rows.length ? ('<div class="sheet-summary-bar" id="is-top-summary">' + initSummaryParts.topHtml + '</div>') : '';
+        var topSummaryHtml = (refsMode ? displayRows.length : rows.length) ? ('<div class="sheet-summary-bar" id="is-top-summary">' + initSummaryParts.topHtml + '</div>') : '';
+        var yestIso = shiftSheetIso(todayIso(), -1);
+        var yestPendingCnt = refsMode && sDate !== yestIso
+          ? recs.filter(function (r) { var d = r.data || {}; return d.date === yestIso && T.isNum(d.fed) && d.fed > 0 && !T.isNum(d.ref); }).length
+          : 0;
+        var yestBannerHtml = yestPendingCnt
+          ? '<div class="kp-unmapped-box" id="ir-yest-hint" style="margin:0 0 10px"><div>За вчера (<b>' + esc(shortDate(yestIso)) + '</b>) раздачи есть, но не внесены остатки у <b>' + yestPendingCnt + '</b> гр.</div>' +
+            '<div class="actions"><button class="btn btn-sm btn-primary" type="button" id="ir-open-yest">Открыть вчера</button></div></div>'
+          : '';
         var draftBannerHtml = intakeSheetState.restoredDraft
           ? '<div class="warn-inline" id="is-draft-banner" style="margin:0 0 10px"><span>Восстановлен несохранённый черновик ведомости за ' + esc(T.ruDate(sDate)) + '.</span>' +
             '<button class="btn btn-sm" type="button" id="is-clear-draft">Сбросить черновик</button></div>'
           : '';
-        var allNoticesRaw = draftBannerHtml + unmappedHtml + estWarnHtml + incWarnHtml + partWarnHtml + missingHtml;
+        var allNoticesRaw = yestBannerHtml + draftBannerHtml + unmappedHtml + (refsMode ? '' : (estWarnHtml + incWarnHtml + partWarnHtml + missingHtml));
         var noticesWrapHtml = allNoticesRaw ? ('<div class="sheet-notices">' + allNoticesRaw + '</div>') : '';
 
-        var tblHtml = rows.length ? '<div class="tbl-wrap"><table class="intake-sheet-tbl"><thead><tr>' +
-          '<th class="l">Группа</th><th>Голов</th><th>Роздано, кг</th><th>Загрузка микс.</th><th>СВ корма, %</th><th class="is-ref-col">Остатки, кг</th><th>СВ ост., %</th><th title="Необязательно: среднесуточный надой на голову">Надой, кг/гол</th><th class="l">Остаток, %</th><th>СВ/гол, кг</th>' +
-          '</tr></thead><tbody>' + rows.map(function (rw, idx) {
-          var c = calcRow(rw), cells = rowOutcomeCells(rw, c);
-          var badge = C.groupTypeBadge(rw.group, st, 'intake');
-          var unloadParts = [];
-          if (rw.unloadCount) {
-            unloadParts.push(rw.unloadCount + '\u00A0разд.' + (rw.firstAt && rw.lastAt && rw.firstAt !== rw.lastAt ? (' ' + rw.firstAt + '–' + rw.lastAt) : (rw.firstAt ? ' ' + rw.firstAt : '')));
-          }
-          var unloadSub = (unloadParts.length ? '<span class="is-submeta">' + unloadParts.join('') + '</span>' : '') +
-            ((rw.estimatedCount || 0) > 0 ? '<span class="is-submeta is-fed-est t-warn" title="' + esc(rw.estimatedNote || 'Вес выгрузки в Kepler ≤ 0 — взята фактическая загрузка миксера') + '">по загр. · проверьте</span>' : '<span class="is-submeta is-fed-est" hidden></span>');
-          var headsSub = renderHeadsSub(rw, idx);
-          var dmSub = rw.dmHint ? ('<span class="is-submeta">' + esc(rw.dmHint) + '</span>') : '';
-          return '<tr data-is-row="' + idx + '">' +
-            '<td class="l is-grp-cell"><b>' + esc(rw.group) + '</b><small>' + esc(badge) + '</small></td>' +
-            '<td><input type="text" inputmode="numeric" class="is-inp" data-is-idx="' + idx + '" data-is-field="heads" value="' + show(rw.heads) + '" aria-label="Голов ' + esc(rw.group) + '">' + headsSub + '</td>' +
-            '<td><input type="text" inputmode="decimal" class="is-inp is-inp-wide" data-is-idx="' + idx + '" data-is-field="fed" value="' + show(rw.fed) + '" aria-label="Роздано кг ' + esc(rw.group) + '">' + unloadSub + '</td>' +
-            '<td>' + renderMixerFillCell(rw) + '</td>' +
-            '<td><input type="text" inputmode="decimal" class="is-inp" data-is-idx="' + idx + '" data-is-field="dm" value="' + show(rw.dm) + '" placeholder="СВ %" aria-label="СВ корма % ' + esc(rw.group) + '">' + dmSub + '</td>' +
-            '<td class="is-ref-col"><input type="text" inputmode="decimal" class="is-inp is-inp-wide is-inp-ref" data-is-idx="' + idx + '" data-is-field="ref" value="' + show(rw.ref) + '" placeholder="остатки" aria-label="Остатки кг ' + esc(rw.group) + '"></td>' +
-            '<td><input type="text" inputmode="decimal" class="is-inp" data-is-idx="' + idx + '" data-is-field="refdm" value="' + show(rw.refdm) + '" placeholder="= корм" aria-label="СВ остатков % ' + esc(rw.group) + '"></td>' +
-            '<td><input type="text" inputmode="decimal" class="is-inp" data-is-idx="' + idx + '" data-is-field="milk" value="' + show(rw.milk) + '" placeholder="опц." aria-label="Надой кг/гол ' + esc(rw.group) + '"></td>' +
-            '<td class="l is-cell-refpct">' + cells.pctCell + '</td>' +
-            '<td class="is-cell-dmi">' + cells.dmiCell + '</td>' +
-            '</tr>';
-        }).join('') + '</tbody></table></div>' +
-          '<div class="intake-sheet-foot"><div class="small muted" id="is-summary">' + initSummaryParts.footHtml + '</div>' +
-          '<div class="actions"><button class="btn btn-primary" type="button" id="is-save">Сохранить ведомость за сутки</button></div></div>'
-          : '<div class="empty"><b>Ведомость за ' + esc(T.ruDate(sDate)) + ' пока пуста</b>' +
-            (keplerOn ? 'Нажмите «Подтянуть раздачи из Kepler», чтобы загрузить суточные раздачи и поголовье, или добавьте все группы вручную.'
-              : 'Подключите Kepler в <a href="#/settings/integrations">Настройках</a> для автозагрузки раздач или нажмите «＋ Все группы стада».') + '</div>';
+        var tblHtml = '';
+        if (refsMode) {
+          var visIdxList = [];
+          displayRows.forEach(function (rw, idx) {
+            if (!refsOnlyEmpty || !T.isNum(rw.ref)) visIdxList.push(idx);
+          });
+          var lastVisIdx = visIdxList.length ? visIdxList[visIdxList.length - 1] : -1;
+          tblHtml = displayRows.length ? '<div class="tbl-wrap"><table class="intake-sheet-tbl intake-refs-tbl"><thead><tr>' +
+            '<th class="ir-num-col">№</th><th class="l">Группа</th><th class="is-ref-col">Остатки, кг</th><th class="l">Остаток, %</th><th>СВ/гол, кг</th>' +
+            '</tr></thead><tbody>' + displayRows.map(function (rw, idx) {
+            var c = calcRow(rw), cells = rowOutcomeCells(rw, c);
+            var gtLbl = T.GROUP_TYPE_LABEL[T.groupTypeFor(rw.group, st)] || 'Дойные';
+            var grpSub = gtLbl + (T.isNum(rw.fed) && rw.fed > 0 ? (' · розд. ' + T.fmt(rw.fed, 0) + '\u00A0кг') : ' · раздача не внесена');
+            var hasRef = T.isNum(rw.ref);
+            var isHidden = refsOnlyEmpty && hasRef;
+            return '<tr data-ir-row="' + idx + '"' + (isHidden ? ' hidden' : '') + '>' +
+              '<td class="ir-num-col muted small">' + (idx + 1) + '</td>' +
+              '<td class="l is-grp-cell"><b>' + esc(rw.group) + '</b><small>' + esc(grpSub) + '</small></td>' +
+              '<td class="is-ref-col"><div class="ir-ref-wrap">' +
+                '<input type="text" inputmode="decimal" enterkeyhint="' + (idx === lastVisIdx ? 'done' : 'next') + '" class="is-inp ir-ref-inp' + (hasRef ? ' is-filled' : '') + '" data-ir-idx="' + idx + '" value="' + show(rw.ref) + '" placeholder="кг" aria-label="Остатки кг ' + esc(rw.group) + '" autocomplete="off">' +
+                '<button type="button" class="ir-zero-btn" tabindex="-1" data-ir-zero="' + idx + '" title="Нет остатков (0 кг)">0</button>' +
+              '</div></td>' +
+              '<td class="l is-cell-refpct">' + cells.pctCell + '</td>' +
+              '<td class="is-cell-dmi">' + cells.dmiCell + '</td>' +
+              '</tr>';
+          }).join('') +
+            (refsOnlyEmpty && !visIdxList.length ? '<tr><td colspan="5" style="text-align:center;padding:18px 10px;white-space:normal"><div class="empty" style="padding:4px 0"><b>Все остатки заполнены</b>Пустых окошек не осталось — можно сохранять.</div></td></tr>' : '') +
+            '</tbody></table></div>' +
+            '<p class="small muted" style="margin:8px 0 0">Enter переходит к следующей группе · можно вводить сумму ковшей, например <code>80+45</code> · кнопка «0» ставит пустую кормушку и идёт дальше.</p>' +
+            '<div class="intake-sheet-foot"><div class="small muted" id="is-summary">' + initSummaryParts.footHtml + '</div>' +
+            '<div class="actions"><button class="btn btn-primary" type="button" id="is-save">Сохранить остатки</button></div></div>'
+            : '<div class="empty"><b>В справочнике пока нет групп</b>Добавьте группы стада в <a href="#/settings/farm">Настройках</a>, чтобы появилась ведомость остатков.</div>';
+        } else {
+          tblHtml = rows.length ? '<div class="tbl-wrap"><table class="intake-sheet-tbl"><thead><tr>' +
+            '<th class="l">Группа</th><th>Голов</th><th>Роздано, кг</th><th>Загрузка микс.</th><th>СВ корма, %</th><th class="is-ref-col">Остатки, кг</th><th>СВ ост., %</th><th title="Необязательно: среднесуточный надой на голову">Надой, кг/гол</th><th class="l">Остаток, %</th><th>СВ/гол, кг</th>' +
+            '</tr></thead><tbody>' + rows.map(function (rw, idx) {
+            var c = calcRow(rw), cells = rowOutcomeCells(rw, c);
+            var badge = C.groupTypeBadge(rw.group, st, 'intake');
+            var unloadParts = [];
+            if (rw.unloadCount) {
+              unloadParts.push(rw.unloadCount + '\u00A0разд.' + (rw.firstAt && rw.lastAt && rw.firstAt !== rw.lastAt ? (' ' + rw.firstAt + '–' + rw.lastAt) : (rw.firstAt ? ' ' + rw.firstAt : '')));
+            }
+            var unloadSub = (unloadParts.length ? '<span class="is-submeta">' + unloadParts.join('') + '</span>' : '') +
+              ((rw.estimatedCount || 0) > 0 ? '<span class="is-submeta is-fed-est t-warn" title="' + esc(rw.estimatedNote || 'Вес выгрузки в Kepler ≤ 0 — взята фактическая загрузка миксера') + '">по загр. · проверьте</span>' : '<span class="is-submeta is-fed-est" hidden></span>');
+            var headsSub = renderHeadsSub(rw, idx);
+            var dmSub = rw.dmHint ? ('<span class="is-submeta">' + esc(rw.dmHint) + '</span>') : '';
+            return '<tr data-is-row="' + idx + '">' +
+              '<td class="l is-grp-cell"><b>' + esc(rw.group) + '</b><small>' + esc(badge) + '</small></td>' +
+              '<td><input type="text" inputmode="numeric" class="is-inp" data-is-idx="' + idx + '" data-is-field="heads" value="' + show(rw.heads) + '" aria-label="Голов ' + esc(rw.group) + '">' + headsSub + '</td>' +
+              '<td><input type="text" inputmode="decimal" class="is-inp is-inp-wide" data-is-idx="' + idx + '" data-is-field="fed" value="' + show(rw.fed) + '" aria-label="Роздано кг ' + esc(rw.group) + '">' + unloadSub + '</td>' +
+              '<td>' + renderMixerFillCell(rw) + '</td>' +
+              '<td><input type="text" inputmode="decimal" class="is-inp" data-is-idx="' + idx + '" data-is-field="dm" value="' + show(rw.dm) + '" placeholder="СВ %" aria-label="СВ корма % ' + esc(rw.group) + '">' + dmSub + '</td>' +
+              '<td class="is-ref-col"><input type="text" inputmode="decimal" class="is-inp is-inp-wide is-inp-ref" data-is-idx="' + idx + '" data-is-field="ref" value="' + show(rw.ref) + '" placeholder="остатки" aria-label="Остатки кг ' + esc(rw.group) + '"></td>' +
+              '<td><input type="text" inputmode="decimal" class="is-inp" data-is-idx="' + idx + '" data-is-field="refdm" value="' + show(rw.refdm) + '" placeholder="= корм" aria-label="СВ остатков % ' + esc(rw.group) + '"></td>' +
+              '<td><input type="text" inputmode="decimal" class="is-inp" data-is-idx="' + idx + '" data-is-field="milk" value="' + show(rw.milk) + '" placeholder="опц." aria-label="Надой кг/гол ' + esc(rw.group) + '"></td>' +
+              '<td class="l is-cell-refpct">' + cells.pctCell + '</td>' +
+              '<td class="is-cell-dmi">' + cells.dmiCell + '</td>' +
+              '</tr>';
+          }).join('') + '</tbody></table></div>' +
+            '<div class="intake-sheet-foot"><div class="small muted" id="is-summary">' + initSummaryParts.footHtml + '</div>' +
+            '<div class="actions"><button class="btn btn-primary" type="button" id="is-save">Сохранить ведомость за сутки</button></div></div>'
+            : '<div class="empty"><b>Ведомость за ' + esc(T.ruDate(sDate)) + ' пока пуста</b>' +
+              (keplerOn ? 'Нажмите «Подтянуть раздачи из Kepler», чтобы загрузить суточные раздачи и поголовье, или добавьте все группы вручную.'
+                : 'Подключите Kepler в <a href="#/settings/integrations">Настройках</a> для автозагрузки раздач или нажмите «＋ Все группы стада».') + '</div>';
+        }
 
         var batches = intakeSheetState.batches || [];
         var mixerDayHtml = '';
@@ -655,6 +766,16 @@
             '<p class="small muted" style="margin:6px 0 0">Оптимально для вертикальных миксеров: <b>40–85 %</b> (60–85 % оптимум; &lt; 30 % недогруз, &gt; 95 % перегруз). Если один замес раздан нескольким группам, его % загрузки прописывается в каждую из них.</p></details>';
         }
 
+        var rightToolsHtml = refsMode
+          ? (displayRows.length ? '<div class="intake-sheet-bulk">' +
+            '<button class="btn btn-sm" type="button" id="ir-zero-rest" title="Поставить 0 кг во все пустые остатки">Остальным = 0</button>' +
+            '<button type="button" class="link-pill' + (refsOnlyEmpty ? ' is-on' : '') + '" id="ir-only-empty">Только пустые (' + initSummaryParts.emptyRefCnt + ')</button>' +
+            '</div>' : '')
+          : (rows.length ? '<div class="intake-sheet-bulk">' +
+            '<input type="text" inputmode="decimal" id="is-bulk-dm" placeholder="СВ %" aria-label="СВ корма для пустых строк, %">' +
+            '<button class="btn btn-sm" type="button" id="is-apply-dm">Заполнить пустые СВ</button>' +
+            '</div>' : '');
+
         card.innerHTML = '<div class="intake-sheet-bar">' +
           '<div class="intake-sheet-ctrl">' +
           '<div class="field"><span>Дата кормовых суток</span><div class="step-group">' +
@@ -662,14 +783,11 @@
           '<input type="date" id="is-date" value="' + esc(sDate) + '" style="width:155px">' +
           '<button type="button" class="step-btn" id="is-next-day" title="Следующий день" aria-label="Следующий день">›</button>' +
           '</div></div>' +
-          '<button class="btn ' + (keplerOn ? 'btn-primary' : '') + '" type="button" id="is-pull">Подтянуть раздачи из Kepler</button>' +
-          '<button class="btn" type="button" id="is-fill-groups">＋ Все группы стада</button>' +
-          '</div>' +
-          (rows.length ? '<div class="intake-sheet-bulk">' +
-            '<input type="text" inputmode="decimal" id="is-bulk-dm" placeholder="СВ %" aria-label="СВ корма для пустых строк, %">' +
-            '<button class="btn btn-sm" type="button" id="is-apply-dm">Заполнить пустые СВ</button>' +
-            '</div>' : '') +
-          '</div>' + noticesWrapHtml + topSummaryHtml + tblHtml + mixerDayHtml;
+          '<button class="btn ' + (keplerOn && (!refsMode || !initSummaryParts.withFed) ? 'btn-primary' : '') + '" type="button" id="is-pull">Подтянуть раздачи из Kepler</button>' +
+          (!refsMode ? '<button class="btn" type="button" id="is-fill-groups">＋ Все группы стада</button>' : '') +
+          '</div>' + rightToolsHtml +
+          '</div>' + noticesWrapHtml + topSummaryHtml + tblHtml + (refsMode ? '' : mixerDayHtml);
+        updateRefsTabBadge();
 
         var switchSheetDate = function (nextD) {
           if (!nextD || nextD === intakeSheetState.date) return false;
@@ -684,6 +802,9 @@
           renderSheetCard();
           return true;
         };
+        if ($('#ir-open-yest', card)) {
+          $('#ir-open-yest', card).onclick = function () { switchSheetDate(yestIso); };
+        }
         if ($('#is-clear-draft', card)) {
           $('#is-clear-draft', card).onclick = function () {
             clearSheetDraft();
@@ -693,11 +814,6 @@
             S.toast('Черновик сброшен');
           };
         }
-        var shiftSheetIso = function (iso, delta) {
-          var d = new Date(iso + 'T12:00:00');
-          d.setDate(d.getDate() + delta);
-          return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-        };
         $('#is-date', card).onchange = function (e) { switchSheetDate(e.target.value); };
         $('#is-prev-day', card).onclick = function () { switchSheetDate(shiftSheetIso(intakeSheetState.date, -1)); };
         $('#is-next-day', card).onclick = function () { switchSheetDate(shiftSheetIso(intakeSheetState.date, 1)); };
@@ -923,7 +1039,7 @@
           };
         }
 
-        $('#is-fill-groups', card).onclick = function () {
+        if ($('#is-fill-groups', card)) $('#is-fill-groups', card).onclick = function () {
           st = S.settings();
           if (!st.groups.length) {
             S.toast('В справочнике пока нет групп — добавьте их в Настройках');
@@ -1036,6 +1152,129 @@
           };
         });
 
+        if (refsMode) {
+          var visibleRefInputs = function () {
+            return $$('input[data-ir-idx]', card).filter(function (el) {
+              var tr = el.closest('tr');
+              return tr && !tr.hidden;
+            });
+          };
+          var focusNextRef = function (curInp, dir) {
+            var vis = visibleRefInputs();
+            var pos = vis.indexOf(curInp);
+            var target = pos >= 0 ? vis[pos + dir] : null;
+            if (target) {
+              target.focus();
+              target.select();
+              if (target.scrollIntoView) target.scrollIntoView({ block: 'nearest' });
+            } else if (dir > 0 && $('#is-save', card)) {
+              $('#is-save', card).focus();
+            }
+          };
+          var applyRefRaw = function (inp, commitFormat) {
+            var idx = +inp.dataset.irIdx, rw = displayRows[idx];
+            if (!rw) return true;
+            var rawStr = inp.value.trim();
+            if (rawStr === '') {
+              inp.classList.remove('is-filled');
+              if (rw.ref === null) return true;
+              rw.ref = null;
+              if (!rw._virtual) {
+                rw.dirtyFields = rw.dirtyFields || {};
+                rw.dirtyFields.ref = true;
+              }
+              C.dirtyForm = true;
+              saveSheetDraft();
+              updateRowUi(idx);
+              return true;
+            }
+            var parsed = T.parseSumInput(rawStr);
+            if (parsed === null) {
+              inp.classList.remove('is-filled');
+              return false;
+            }
+            var hasExpr = rawStr.indexOf('+') >= 0;
+            if (commitFormat && hasExpr) inp.value = show(parsed);
+            inp.classList.add('is-filled');
+            if (!rw._virtual && rw.ref === parsed) return true;
+            materializeRow(rw);
+            rw.ref = parsed;
+            rw.dirtyFields = rw.dirtyFields || {};
+            rw.dirtyFields.ref = true;
+            C.dirtyForm = true;
+            saveSheetDraft();
+            updateRowUi(idx);
+            return true;
+          };
+          $$('input[data-ir-idx]', card).forEach(function (inp) {
+            inp.oninput = function () { applyRefRaw(inp, false); };
+            inp.onblur = function () { applyRefRaw(inp, true); };
+            inp.onkeydown = function (e) {
+              if (e.key !== 'Enter' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+              e.preventDefault();
+              var rawStr = inp.value.trim();
+              if (rawStr !== '' && !applyRefRaw(inp, true)) {
+                S.toast('Введите число или сумму, например 120 или 80+45');
+                inp.select();
+                return;
+              }
+              focusNextRef(inp, e.key === 'ArrowUp' ? -1 : 1);
+            };
+          });
+          $$('[data-ir-zero]', card).forEach(function (btn) {
+            btn.onclick = function () {
+              var zIdx = +btn.dataset.irZero, rwZ = displayRows[zIdx];
+              if (!rwZ) return;
+              materializeRow(rwZ);
+              rwZ.ref = 0;
+              rwZ.dirtyFields = rwZ.dirtyFields || {};
+              rwZ.dirtyFields.ref = true;
+              var zInp = $('input[data-ir-idx="' + zIdx + '"]', card);
+              if (zInp) {
+                zInp.value = '0';
+                zInp.classList.add('is-filled');
+              }
+              C.dirtyForm = true;
+              saveSheetDraft();
+              updateRowUi(zIdx);
+              if (zInp) focusNextRef(zInp, 1);
+            };
+          });
+          if ($('#ir-zero-rest', card)) {
+            $('#ir-zero-rest', card).onclick = function () {
+              var withFedEmpty = displayRows.filter(function (rw) { return T.isNum(rw.fed) && rw.fed > 0 && !T.isNum(rw.ref); });
+              var targets = withFedEmpty.length ? withFedEmpty : displayRows.filter(function (rw) { return !T.isNum(rw.ref); });
+              if (!targets.length) {
+                S.toast('Пустых полей остатков нет');
+                return;
+              }
+              targets.forEach(function (rw) {
+                materializeRow(rw);
+                rw.ref = 0;
+                rw.dirtyFields = rw.dirtyFields || {};
+                rw.dirtyFields.ref = true;
+              });
+              C.dirtyForm = true;
+              saveSheetDraft();
+              renderSheetCard();
+              S.toast('Проставлено 0 кг в строках: ' + targets.length + (withFedEmpty.length ? ' (с раздачей)' : ''));
+            };
+          }
+          if ($('#ir-only-empty', card)) {
+            $('#ir-only-empty', card).onclick = function () {
+              refsOnlyEmpty = !refsOnlyEmpty;
+              renderSheetCard();
+            };
+          }
+          setTimeout(function () {
+            var active = document.activeElement;
+            if (active && card.contains(active) && /INPUT|SELECT|TEXTAREA/.test(active.tagName)) return;
+            var vis = visibleRefInputs();
+            var firstEmpty = vis.filter(function (el) { return el.value.trim() === ''; })[0] || vis[0];
+            if (firstEmpty && firstEmpty.focus) firstEmpty.focus({ preventScroll: true });
+          }, 0);
+        }
+
         $$('[data-is-field]', card).forEach(function (inp) {
           inp.oninput = function () {
             var idx = +inp.dataset.isIdx, field = inp.dataset.isField;
@@ -1100,6 +1339,36 @@
           $('#is-save', card).onclick = function () {
             st = S.settings();
             $$('.is-row-err', card).forEach(function (el) { el.classList.remove('is-row-err'); });
+            if (refsMode) {
+              var badRefInp = null;
+              $$('input[data-ir-idx]', card).forEach(function (inp) {
+                if (badRefInp) return;
+                var rawS = inp.value.trim();
+                if (!rawS) return;
+                var pVal = T.parseSumInput(rawS);
+                if (pVal === null) {
+                  badRefInp = inp;
+                } else if (rawS.indexOf('+') >= 0) {
+                  var rIdx = +inp.dataset.irIdx, rwP = displayRows[rIdx];
+                  if (rwP) {
+                    materializeRow(rwP);
+                    rwP.ref = pVal;
+                    rwP.dirtyFields = rwP.dirtyFields || {};
+                    rwP.dirtyFields.ref = true;
+                    inp.value = show(pVal);
+                  }
+                }
+              });
+              if (badRefInp) {
+                var badTr = badRefInp.closest('tr');
+                if (badTr) { badTr.hidden = false; badTr.classList.add('is-row-err'); }
+                badRefInp.focus();
+                badRefInp.select();
+                var badRw = displayRows[+badRefInp.dataset.irIdx];
+                S.toast((badRw ? badRw.group + ': ' : '') + 'введите число или сумму (например 120 или 80+45)');
+                return;
+              }
+            }
             var batch = [], errRow = null;
             for (var i = 0; i < rows.length; i++) {
               var rw = rows[i];
@@ -1118,11 +1387,11 @@
               };
               if (rw.mixer) recData.mixer = rw.mixer;
               if (T.isNum(rw.milk) && rw.milk > 0) recData.milk = rw.milk;
-              if (T.isNum(rw.batchKg) && rw.batchKg > 0) recData.batchKg = rw.batchKg;
-              if (T.isNum(rw.batchCount) && rw.batchCount > 0) recData.batchCount = rw.batchCount;
-              if (T.isNum(rw.mixerFillPct) && rw.mixerFillPct > 0) recData.mixerFillPct = rw.mixerFillPct;
-              if (T.isNum(rw.mixerFillMinPct) && rw.mixerFillMinPct > 0) recData.mixerFillMinPct = rw.mixerFillMinPct;
-              if (T.isNum(rw.mixerFillMaxPct) && rw.mixerFillMaxPct > 0) recData.mixerFillMaxPct = rw.mixerFillMaxPct;
+              if (T.isNum(rw.batchKg) && rw.batchKg > 0) recData.batchKg = Math.min(1000000, Math.round(rw.batchKg * 10) / 10);
+              if (T.isNum(rw.batchCount) && rw.batchCount > 0) recData.batchCount = Math.min(100, Math.round(rw.batchCount));
+              if (T.isNum(rw.mixerFillPct) && rw.mixerFillPct > 0) recData.mixerFillPct = Math.min(300, Math.round(rw.mixerFillPct * 10) / 10);
+              if (T.isNum(rw.mixerFillMinPct) && rw.mixerFillMinPct > 0) recData.mixerFillMinPct = Math.min(300, Math.round(rw.mixerFillMinPct * 10) / 10);
+              if (T.isNum(rw.mixerFillMaxPct) && rw.mixerFillMaxPct > 0) recData.mixerFillMaxPct = Math.min(300, Math.round(rw.mixerFillMaxPct * 10) / 10);
               if (rw.headsEdited) {
                 recData.headsManual = true;
                 recData.headsSource = 'manual';
@@ -1156,14 +1425,24 @@
               });
             }
             if (errRow) {
-              var trErr = $('tr[data-is-row="' + errRow.idx + '"]', card);
-              if (trErr) trErr.classList.add('is-row-err');
-              var focusField = !T.isNum(errRow.rw.heads) || errRow.rw.heads <= 0 ? 'heads'
-                : (!T.isNum(errRow.rw.fed) || errRow.rw.fed <= 0 ? 'fed'
-                  : (!T.isNum(errRow.rw.dm) || errRow.rw.dm <= 0 || errRow.rw.dm > 100 ? 'dm' : 'ref'));
-              var fInp = $('input[data-is-idx="' + errRow.idx + '"][data-is-field="' + focusField + '"]', card);
-              if (fInp) { fInp.focus(); fInp.select(); }
-              S.toast(errRow.rw.group + ': ' + errRow.msg);
+              if (refsMode) {
+                var rPos = displayRows.indexOf(errRow.rw);
+                var trR = rPos >= 0 ? $('tr[data-ir-row="' + rPos + '"]', card) : null;
+                if (trR) { trR.hidden = false; trR.classList.add('is-row-err'); }
+                var rInp = rPos >= 0 ? $('input[data-ir-idx="' + rPos + '"]', card) : null;
+                if (rInp) { rInp.focus(); rInp.select(); if (rInp.scrollIntoView) rInp.scrollIntoView({ block: 'nearest' }); }
+                var extraHint = !T.isNum(errRow.rw.fed) ? ' — нажмите «Подтянуть раздачи из Kepler» или заполните в «Суточной ведомости»' : '';
+                S.toast(errRow.rw.group + ': ' + errRow.msg + extraHint);
+              } else {
+                var trErr = $('tr[data-is-row="' + errRow.idx + '"]', card);
+                if (trErr) trErr.classList.add('is-row-err');
+                var focusField = !T.isNum(errRow.rw.heads) || errRow.rw.heads <= 0 ? 'heads'
+                  : (!T.isNum(errRow.rw.fed) || errRow.rw.fed <= 0 ? 'fed'
+                    : (!T.isNum(errRow.rw.dm) || errRow.rw.dm <= 0 || errRow.rw.dm > 100 ? 'dm' : 'ref'));
+                var fInp = $('input[data-is-idx="' + errRow.idx + '"][data-is-field="' + focusField + '"]', card);
+                if (fInp) { fInp.focus(); fInp.select(); }
+                S.toast(errRow.rw.group + ': ' + errRow.msg);
+              }
               return;
             }
             if (!batch.length) {
@@ -1171,6 +1450,7 @@
               return;
             }
             C.setWorkDate('intake', sDate);
+            var savedGroupCnt = batch.length;
             if (keplerLastRaw[sDate] && typeof T.buildKeplerDayData === 'function') {
               var kd = T.buildKeplerDayData(keplerLastRaw[sDate], st, S.sessions().map(function (r) { return r.data; }).filter(function (x) { return x && x.date === sDate; }));
               if (kd) batch.push({ id: 'kp_' + sDate, kind: 'kepler_day', data: kd });
@@ -1179,7 +1459,7 @@
             clearSheetDraft();
             C.dirtyForm = false;
             intakeSheetState = null;
-            S.toast('Сохранено групп: ' + batch.length);
+            S.toast('Сохранено групп: ' + savedGroupCnt);
             viewIntake();
           };
         }
@@ -1293,7 +1573,7 @@
         var sp = T.mixerSpecFor(cur.mixer, curSt);
         var fc = T.mixerFillCalc(cur.batchKg, sp.volumeM3, cur.dm, sp.maxKg, curSt);
         if (fc) {
-          cur.mixerFillPct = Math.round(fc.fillPct * 10) / 10;
+          cur.mixerFillPct = Math.min(300, Math.round(fc.fillPct * 10) / 10);
           var pInp = $('[data-i="mixerFillPct"]', vEl);
           if (pInp) pInp.value = show(cur.mixerFillPct);
         }
@@ -1380,5 +1660,6 @@
     live();
   }
 
+  V.setIntakeMode = setIntakeMode;
   V.viewIntake = viewIntake;
 })(window);

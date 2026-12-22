@@ -9,7 +9,7 @@
   var hist = { kind: '', verdict: '' };
   var jFlt = {
     tab: 'session',
-    session: { datePreset: 'all', dateFrom: '', dateTo: '', groups: null, kind: '', verdict: '' },
+    session: { datePreset: 'all', dateFrom: '', dateTo: '', groups: null, kind: null, unif: null, verdict: null },
     dm: { datePreset: 'all', dateFrom: '', dateTo: '', feeds: null, kepler: null, norm: null },
     intake: { datePreset: 'all', dateFrom: '', dateTo: '', groups: null, dmi: null, mixer: null, verdict: null },
     walk: { datePreset: 'all', dateFrom: '', dateTo: '', groups: null, eval: null },
@@ -92,15 +92,21 @@
     return base.length === allKeys.length && sameSet(base, allKeys) ? null : base;
   }
 
-  function formatGroupPickLabel(sel, groups, st) {
+  function formatGroupPickLabel(sel, groups, st, forageMap) {
     if (!Array.isArray(sel)) return '';
     if (sel.length === 0) return 'ничего';
+    if (forageMap) {
+      var fList = groups.filter(function (g) { return Boolean(forageMap[g]); });
+      if (fList.length && sameSet(sel, fList)) return 'Корма';
+    }
     for (var i = 0; i < T.GROUP_TYPES.length; i++) {
       var gt = T.GROUP_TYPES[i];
-      var sub = groups.filter(function (g) { return T.groupTypeFor(g, st) === gt[0]; });
+      var sub = groups.filter(function (g) { return (!forageMap || !forageMap[g]) && T.groupTypeFor(g, st) === gt[0]; });
       if (sub.length && sameSet(sel, sub)) return gt[1];
     }
-    if (sel.length <= 2) return sel.join(', ');
+    if (sel.length <= 2) {
+      return sel.map(function (g) { return (forageMap && forageMap[g]) ? C.feedLabel(g, st) : g; }).join(', ');
+    }
     return sel.length + ' из ' + groups.length;
   }
 
@@ -163,6 +169,49 @@
       return '<button type="button" data-htab="' + t[0] + '"' + (on ? ' class="is-on"' : '') + ' aria-pressed="' + (on ? 'true' : 'false') + '">' +
         t[1] + '<span class="tab-cnt">' + t[4] + '</span></button>';
     }).join('') + '</div>';
+
+    var sKindKeys = T.KINDS.slice();
+    allSessions.forEach(function (r) {
+      var kd = (r.data && r.data.kind) || 'TMR';
+      if (kd && sKindKeys.indexOf(kd) < 0) sKindKeys.push(kd);
+    });
+    var SESS_KIND_SHORT = { 'Кукурузный силос': 'Кук. силос', 'Дроблёная солома': 'Солома', 'TMR': 'TMR', 'Сенаж': 'Сенаж' };
+    var SESS_KIND_OPTS = sKindKeys.map(function (kd) {
+      return { key: kd, label: kd, short: SESS_KIND_SHORT[kd] || kd, cls: '' };
+    });
+    var SESS_UNIF_OPTS = [
+      { key: 'good', label: 'Однородно (CV ≤ ' + T.fmt(st.p.cvTarget, 1) + ' %)', short: 'однор.', cls: 'good' },
+      { key: 'warn', label: 'Допустимо (CV ≤ ' + T.fmt(st.p.cvLimit, 1) + ' %)', short: 'допуст.', cls: 'warn' },
+      { key: 'bad', label: 'Неоднородно (CV > ' + T.fmt(st.p.cvLimit, 1) + ' %)', short: 'неоднор.', cls: 'bad' },
+      { key: 'low_n', label: 'Мало проб (< ' + st.p.nMin + ')', short: 'мало проб', cls: '' },
+      { key: 'na', label: 'Не TMR (объёмистый корм)', short: 'не TMR', cls: '' }
+    ];
+    var SESS_EVAL_OPTS = [
+      { key: 'ok', label: 'Без замечаний (в норме)', short: 'норма', cls: 'good' },
+      { key: 'struct_bad', label: 'Отклонение по структуре', short: 'структ.', cls: 'bad' },
+      { key: 'unif_bad', label: 'Неоднородное смешивание', short: 'неоднор.', cls: 'bad' },
+      { key: 'sort_bad', label: 'Сортировка корма', short: 'сортир.', cls: 'bad' },
+      { key: 'empty', label: 'Нет заполненных проб', short: 'нет проб', cls: '' }
+    ];
+
+    var sessionUnifKeyOf = function (c) {
+      if (c.kind !== 'TMR') return 'na';
+      if (c.n < st.p.nMin || !T.isNum(c.worst)) return 'low_n';
+      if (c.worst <= st.p.cvTarget) return 'good';
+      if (c.worst <= st.p.cvLimit) return 'warn';
+      return 'bad';
+    };
+    var sessionEvalMatch = function (c, sel) {
+      if (!Array.isArray(sel)) return true;
+      if (!c.n) return sel.indexOf('empty') >= 0;
+      var structBad = cls(c.struct) === 'bad';
+      var unifBad = c.kind === 'TMR' && cls(c.unif) === 'bad';
+      var sortBad = cls(c.sort) === 'bad';
+      if (!structBad && !unifBad && !sortBad) return sel.indexOf('ok') >= 0;
+      return Boolean((structBad && sel.indexOf('struct_bad') >= 0) ||
+        (unifBad && sel.indexOf('unif_bad') >= 0) ||
+        (sortBad && sel.indexOf('sort_bad') >= 0));
+    };
 
     var INT_DMI_OPTS = [
       { key: 'good', label: 'Рост / без снижения (≥ 0 %)', short: '≥ 0 %', cls: 'good' },
@@ -258,6 +307,23 @@
     };
 
     var sGroups = uniqGroupsFor(allSessions);
+    var sTmrObj = {};
+    st.groups.forEach(function (g) { sTmrObj[g] = true; });
+    allSessions.forEach(function (r) {
+      var d = r.data || {};
+      if ((d.kind || 'TMR') === 'TMR' && d.group) sTmrObj[d.group] = true;
+    });
+    var sForageCrop = {}, sForageList = [];
+    allSessions.forEach(function (r) {
+      var d = r.data || {};
+      if ((d.kind || 'TMR') !== 'TMR' && d.group && !sTmrObj[d.group]) {
+        if (!sForageCrop[d.group]) {
+          sForageCrop[d.group] = d.kind || 'Корм';
+          sForageList.push(d.group);
+        }
+      }
+    });
+    var sAll = tab === 'session' ? allSessions.map(function (r) { return { rec: r, calc: T.sessionCalc(r.data, st) }; }) : [];
     var wGroups = uniqGroupsFor(allWalks);
     var mGroups = uniqGroupsFor(allManures);
     var iGroups = uniqGroupsFor(allIntakes);
@@ -279,6 +345,7 @@
       return (kept.length === validList.length && sameSet(kept, validList)) ? null : kept;
     };
     jFlt.session.groups = pruneArr(jFlt.session.groups, sGroups);
+    jFlt.session.kind = pruneArr(jFlt.session.kind, sKindKeys);
     jFlt.dm.feeds = pruneArr(jFlt.dm.feeds, dmFeeds);
     jFlt.intake.groups = pruneArr(jFlt.intake.groups, iGroups);
     jFlt.walk.groups = pruneArr(jFlt.walk.groups, wGroups);
@@ -293,29 +360,25 @@
         chips.push({ tab: tab, key: 'date', label: 'Дата: ' + dateLbl });
       }
       if (tab === 'session') {
-        total = allSessions.length;
+        total = sAll.length;
         if (Array.isArray(cf.groups)) {
           hasF = true;
-          chips.push({ tab: 'session', key: 'group', label: 'Группы: ' + formatGroupPickLabel(cf.groups, sGroups, st) });
+          chips.push({ tab: 'session', key: 'group', label: 'Группа: ' + formatGroupPickLabel(cf.groups, sGroups, st, sForageCrop) });
         }
-        if (cf.kind) { hasF = true; chips.push({ tab: 'session', key: 'kind', label: 'Вид: ' + cf.kind }); }
-        if (cf.verdict) {
-          hasF = true;
-          chips.push({ tab: 'session', key: 'verdict', label: cf.verdict === 'bad' ? 'Только с замечаниями' : 'Только без замечаний' });
-        }
-        filt = allSessions.filter(function (r) {
-          if (!matchDateFilter(r.data.date, cf, today)) return false;
-          if (Array.isArray(cf.groups) && cf.groups.indexOf(r.data.group || '') < 0) return false;
-          if (cf.kind && r.data.kind !== cf.kind) return false;
-          if (cf.verdict) {
-            var c = T.sessionCalc(r.data, st);
-            if (cf.verdict === 'bad' ? !(cls(c.struct) === 'bad' || cls(c.unif) === 'bad' || cls(c.sort) === 'bad')
-              : !(c.n && cls(c.struct) === 'good' && cls(c.unif) !== 'bad' && cls(c.sort) !== 'bad')) return false;
-          }
+        if (Array.isArray(cf.kind)) { hasF = true; chips.push({ tab: 'session', key: 'kind', label: 'Вид: ' + statusListLabel(cf.kind, SESS_KIND_OPTS) }); }
+        if (Array.isArray(cf.unif)) { hasF = true; chips.push({ tab: 'session', key: 'unif', label: 'CV: ' + statusListLabel(cf.unif, SESS_UNIF_OPTS) }); }
+        if (Array.isArray(cf.verdict)) { hasF = true; chips.push({ tab: 'session', key: 'verdict', label: 'Оценка: ' + statusListLabel(cf.verdict, SESS_EVAL_OPTS) }); }
+        filt = sAll.filter(function (x) {
+          var d = x.rec.data || {}, c = x.calc;
+          if (!matchDateFilter(d.date, cf, today)) return false;
+          if (Array.isArray(cf.groups) && cf.groups.indexOf(d.group || '') < 0) return false;
+          if (Array.isArray(cf.kind) && cf.kind.indexOf(d.kind || 'TMR') < 0) return false;
+          if (Array.isArray(cf.unif) && cf.unif.indexOf(sessionUnifKeyOf(c)) < 0) return false;
+          if (Array.isArray(cf.verdict) && !sessionEvalMatch(c, cf.verdict)) return false;
           return true;
         });
         var sShown = filt.slice(0, histLimit);
-        countTxt = 'Показано ' + sShown.length + ' из ' + filt.length + ' (всего ' + total + ' просевов)';
+        countTxt = 'Просевов: ' + sShown.length + ' из ' + filt.length + (filt.length !== total ? ' (всего ' + total + ')' : '');
         return { total: total, filt: filt, shown: sShown, countTxt: countTxt, chips: chips, hasF: hasF, groups: sGroups };
       }
       if (tab === 'dm') {
@@ -390,6 +453,15 @@
 
     var buildTheadHtml = function () {
       var cf = jFlt[tab];
+      if (tab === 'session') {
+        return C.sessionTableHeadHtml(st, {
+          date: thFilterBtnHtml('session', 'date', 'Дата', cf.datePreset !== 'all', dateFilterLabel(cf), true),
+          group: thFilterBtnHtml('session', 'group', 'Группа / корм', Array.isArray(cf.groups), Array.isArray(cf.groups) ? (cf.groups.length + '/' + sGroups.length) : '', true),
+          kind: thFilterBtnHtml('session', 'kind', 'Вид', Array.isArray(cf.kind), Array.isArray(cf.kind) ? String(cf.kind.length) : '', true),
+          unif: thFilterBtnHtml('session', 'unif', 'CV, %', Array.isArray(cf.unif), Array.isArray(cf.unif) ? String(cf.unif.length) : '', false),
+          verdict: thFilterBtnHtml('session', 'verdict', 'Оценка', Array.isArray(cf.verdict), Array.isArray(cf.verdict) ? String(cf.verdict.length) : '', true)
+        });
+      }
       if (tab === 'dm') {
         return C.dmTableHeadHtml(st, false, {
           date: thFilterBtnHtml('dm', 'date', 'Дата', cf.datePreset !== 'all', dateFilterLabel(cf), true),
@@ -430,14 +502,9 @@
     };
 
     var rowsHtmlFor = function (d) {
-      if (tab === 'session') {
-        if (d.shown.length) return d.shown.map(function (r) { return sessionItem(r, st); }).join('');
-        return '<div class="empty card"><b>' + (d.total ? 'Ничего не найдено' : 'Замесов пока нет') + '</b>' +
-          (d.total ? 'Измените отбор или сбросьте фильтры.' : 'Первый просев появится здесь.') +
-          (d.hasF ? '<div class="actions" style="justify-content:center;margin-top:10px"><button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button></div>' : '') + '</div>';
-      }
       if (!d.shown.length) {
         var emptyMap = {
+          session: ['Просевов пока нет', 'Первый просев появится здесь.'],
           dm: ['Замеров СВ пока нет', 'Внесите первый замер — он появится в журнале.'],
           intake: ['Записей пока нет', 'Внесите раздачу и остатки за сутки.'],
           walk: ['Обходов пока нет', 'Внесите подсчёт жвачки и балл навоза (1–5) по группе.'],
@@ -450,6 +517,7 @@
           (d.hasF ? '<div class="actions" style="justify-content:center;margin-top:10px"><button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button></div>' : '') +
           '</div></td></tr>';
       }
+      if (tab === 'session') return d.shown.map(function (it) { return C.sessionTableRowHtml(it.rec, st, it.calc); }).join('');
       if (tab === 'dm') return d.shown.map(function (r) { return C.dmTableRowHtml(r, st, 'data-jedit', 'dm:' + r.id, false); }).join('');
       if (tab === 'intake') return d.shown.map(function (it) { return C.intakeTableRowHtml(it, st, 'data-jedit', 'intake:' + it.id); }).join('');
       if (tab === 'walk') return d.shown.map(function (r) { return C.walkTableRowHtml(r, st, 'data-jedit', 'walk:' + r.id); }).join('');
@@ -462,35 +530,18 @@
     };
 
     var d0 = computeTabData();
-    var bodyHtml = '';
-    if (tab === 'session') {
-      var sf = jFlt.session;
-      var sGrpTxt = Array.isArray(sf.groups) ? formatGroupPickLabel(sf.groups, sGroups, st) : 'все группы';
-      var sDateTxt = dateFilterLabel(sf) || 'все даты';
-      bodyHtml = '<div class="card" id="h-body-card"><div class="fields">' +
-        '<div class="field"><span>Дата</span><button type="button" class="h-flt-btn' + (sf.datePreset !== 'all' ? ' is-filtered' : '') +
-        '" data-hflt="session:date" aria-expanded="false" aria-haspopup="dialog"><span id="hs-date-lbl">' + esc(sDateTxt) + '</span><span class="th-flt-caret">▾</span></button></div>' +
-        '<div class="field"><span>Группа</span><button type="button" class="h-flt-btn' + (Array.isArray(sf.groups) ? ' is-filtered' : '') +
-        '" data-hflt="session:group" aria-expanded="false" aria-haspopup="dialog"><span id="hs-grp-lbl">' + esc(sGrpTxt) + '</span><span class="th-flt-caret">▾</span></button></div>' +
-        '<label class="field"><span>Что сеяли</span><select id="h-kind">' + options(T.KINDS, sf.kind, 'всё') + '</select></label>' +
-        '<label class="field"><span>Показать</span><select id="h-verdict"><option value="">все</option><option value="bad"' + (sf.verdict === 'bad' ? ' selected' : '') + '>только с замечаниями</option><option value="good"' + (sf.verdict === 'good' ? ' selected' : '') + '>только без замечаний</option></select></label></div>' +
-        '<div class="col-flt-chips" id="h-flt-chips"' + (d0.chips.length ? '' : ' hidden') + '>' + chipsHtmlFor(d0) + '</div>' +
-        '<div class="actions" id="h-head-acts" style="margin-top:10px"' + (d0.hasF ? '' : ' hidden') + '><button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button></div></div>' +
-        '<div id="h-session-list">' + rowsHtmlFor(d0) + '</div>' +
-        '<div id="h-more-wrap">' + moreBtnHtmlFor(d0) + '</div>';
-    } else {
-      var titleMap = {
-        dm: 'Замеры СВ',
-        intake: 'Потребление за сутки',
-        walk: 'Обходы групп',
-        manure: 'Промывки навоза'
-      };
-      bodyHtml = '<div class="card" id="h-body-card"><div class="card-head"><h2>' + titleMap[tab] + '</h2>' +
-        '<div class="actions" id="h-head-acts">' + (d0.hasF ? '<button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button>' : '') + '</div></div>' +
-        '<div class="col-flt-chips" id="h-flt-chips"' + (d0.chips.length ? '' : ' hidden') + '>' + chipsHtmlFor(d0) + '</div>' +
-        '<div class="tbl-wrap"><table id="h-tbl"><thead id="h-thead">' + buildTheadHtml() + '</thead><tbody id="h-tbody">' + rowsHtmlFor(d0) + '</tbody></table></div>' +
-        '<div id="h-more-wrap">' + moreBtnHtmlFor(d0) + '</div></div>';
-    }
+    var titleMap = {
+      session: 'Просевы кормов',
+      dm: 'Замеры СВ',
+      intake: 'Потребление за сутки',
+      walk: 'Обходы групп',
+      manure: 'Промывки навоза'
+    };
+    var bodyHtml = '<div class="card" id="h-body-card"><div class="card-head"><h2>' + titleMap[tab] + '</h2>' +
+      '<div class="actions" id="h-head-acts">' + (d0.hasF ? '<button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button>' : '') + '</div></div>' +
+      '<div class="col-flt-chips" id="h-flt-chips"' + (d0.chips.length ? '' : ' hidden') + '>' + chipsHtmlFor(d0) + '</div>' +
+      '<div class="tbl-wrap"><table id="h-tbl"><thead id="h-thead">' + buildTheadHtml() + '</thead><tbody id="h-tbody">' + rowsHtmlFor(d0) + '</tbody></table></div>' +
+      '<div id="h-more-wrap">' + moreBtnHtmlFor(d0) + '</div></div>';
 
     vEl.innerHTML = '<div class="fade-in"><div class="page-head"><div><h1>Журнал</h1><p id="h-count">' + esc(d0.countTxt) + '</p></div>' +
       '<div class="actions"><a class="btn only-phone" href="#/summary">Сводка</a><a class="btn only-phone" href="#/diag">Диагностика</a><a class="btn btn-primary" href="' + curTab[2] + '">' + curTab[3] + '</a></div></div>' +
@@ -510,54 +561,47 @@
       }
       var actsBox = $('#h-head-acts');
       if (actsBox) {
-        if (tab === 'session') actsBox.hidden = !d.hasF;
-        else actsBox.innerHTML = d.hasF ? '<button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button>' : '';
+        actsBox.innerHTML = d.hasF ? '<button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button>' : '';
       }
-      if (tab === 'session') {
-        if ($('#h-session-list')) $('#h-session-list').innerHTML = rowsHtmlFor(d);
-        var sf2 = jFlt.session;
-        if ($('#hs-date-lbl')) $('#hs-date-lbl').textContent = dateFilterLabel(sf2) || 'все даты';
-        if ($('#hs-grp-lbl')) $('#hs-grp-lbl').textContent = Array.isArray(sf2.groups) ? formatGroupPickLabel(sf2.groups, sGroups, st) : 'все группы';
-        var bDate = $('[data-hflt="session:date"]', vEl);
-        if (bDate) bDate.classList.toggle('is-filtered', sf2.datePreset !== 'all');
-        var bGrp = $('[data-hflt="session:group"]', vEl);
-        if (bGrp) bGrp.classList.toggle('is-filtered', Array.isArray(sf2.groups));
-      } else {
-        if ($('#h-tbody')) $('#h-tbody').innerHTML = rowsHtmlFor(d);
-        var cf2 = jFlt[tab];
-        var updateBtnState = function (col, active, badgeTxt) {
-          var b = $('[data-hflt="' + tab + ':' + col + '"]', vEl);
-          if (!b) return;
-          b.classList.toggle('is-filtered', Boolean(active));
-          var cntEl = $('.th-flt-cnt', b);
-          if (active && badgeTxt) {
-            if (!cntEl) {
-              cntEl = document.createElement('span');
-              cntEl.className = 'th-flt-cnt';
-              b.insertBefore(cntEl, b.lastElementChild);
-            }
-            cntEl.textContent = badgeTxt;
-          } else if (cntEl) {
-            cntEl.remove();
+      if ($('#h-tbody')) $('#h-tbody').innerHTML = rowsHtmlFor(d);
+      var cf2 = jFlt[tab];
+      var updateBtnState = function (col, active, badgeTxt) {
+        var b = $('[data-hflt="' + tab + ':' + col + '"]', vEl);
+        if (!b) return;
+        b.classList.toggle('is-filtered', Boolean(active));
+        var cntEl = $('.th-flt-cnt', b);
+        if (active && badgeTxt) {
+          if (!cntEl) {
+            cntEl = document.createElement('span');
+            cntEl.className = 'th-flt-cnt';
+            b.insertBefore(cntEl, b.lastElementChild);
           }
-        };
-        updateBtnState('date', cf2.datePreset !== 'all', dateFilterLabel(cf2));
-        if (tab === 'dm') {
-          updateBtnState('feed', Array.isArray(cf2.feeds), Array.isArray(cf2.feeds) ? (cf2.feeds.length + '/' + dmFeeds.length) : '');
-          updateBtnState('kepler', Array.isArray(cf2.kepler), Array.isArray(cf2.kepler) ? String(cf2.kepler.length) : '');
-          updateBtnState('norm', Array.isArray(cf2.norm), Array.isArray(cf2.norm) ? String(cf2.norm.length) : '');
-        } else if (tab === 'intake') {
-          updateBtnState('group', Array.isArray(cf2.groups), Array.isArray(cf2.groups) ? (cf2.groups.length + '/' + iGroups.length) : '');
-          updateBtnState('dmi', Array.isArray(cf2.dmi), Array.isArray(cf2.dmi) ? String(cf2.dmi.length) : '');
-          updateBtnState('mixer', Array.isArray(cf2.mixer), Array.isArray(cf2.mixer) ? String(cf2.mixer.length) : '');
-          updateBtnState('verdict', Array.isArray(cf2.verdict), Array.isArray(cf2.verdict) ? String(cf2.verdict.length) : '');
-        } else if (tab === 'walk') {
-          updateBtnState('group', Array.isArray(cf2.groups), Array.isArray(cf2.groups) ? (cf2.groups.length + '/' + wGroups.length) : '');
-          updateBtnState('eval', Array.isArray(cf2.eval), Array.isArray(cf2.eval) ? String(cf2.eval.length) : '');
-        } else if (tab === 'manure') {
-          updateBtnState('group', Array.isArray(cf2.groups), Array.isArray(cf2.groups) ? (cf2.groups.length + '/' + mGroups.length) : '');
-          updateBtnState('eval', Array.isArray(cf2.eval), Array.isArray(cf2.eval) ? String(cf2.eval.length) : '');
+          cntEl.textContent = badgeTxt;
+        } else if (cntEl) {
+          cntEl.remove();
         }
+      };
+      updateBtnState('date', cf2.datePreset !== 'all', dateFilterLabel(cf2));
+      if (tab === 'session') {
+        updateBtnState('group', Array.isArray(cf2.groups), Array.isArray(cf2.groups) ? (cf2.groups.length + '/' + sGroups.length) : '');
+        updateBtnState('kind', Array.isArray(cf2.kind), Array.isArray(cf2.kind) ? String(cf2.kind.length) : '');
+        updateBtnState('unif', Array.isArray(cf2.unif), Array.isArray(cf2.unif) ? String(cf2.unif.length) : '');
+        updateBtnState('verdict', Array.isArray(cf2.verdict), Array.isArray(cf2.verdict) ? String(cf2.verdict.length) : '');
+      } else if (tab === 'dm') {
+        updateBtnState('feed', Array.isArray(cf2.feeds), Array.isArray(cf2.feeds) ? (cf2.feeds.length + '/' + dmFeeds.length) : '');
+        updateBtnState('kepler', Array.isArray(cf2.kepler), Array.isArray(cf2.kepler) ? String(cf2.kepler.length) : '');
+        updateBtnState('norm', Array.isArray(cf2.norm), Array.isArray(cf2.norm) ? String(cf2.norm.length) : '');
+      } else if (tab === 'intake') {
+        updateBtnState('group', Array.isArray(cf2.groups), Array.isArray(cf2.groups) ? (cf2.groups.length + '/' + iGroups.length) : '');
+        updateBtnState('dmi', Array.isArray(cf2.dmi), Array.isArray(cf2.dmi) ? String(cf2.dmi.length) : '');
+        updateBtnState('mixer', Array.isArray(cf2.mixer), Array.isArray(cf2.mixer) ? String(cf2.mixer.length) : '');
+        updateBtnState('verdict', Array.isArray(cf2.verdict), Array.isArray(cf2.verdict) ? String(cf2.verdict.length) : '');
+      } else if (tab === 'walk') {
+        updateBtnState('group', Array.isArray(cf2.groups), Array.isArray(cf2.groups) ? (cf2.groups.length + '/' + wGroups.length) : '');
+        updateBtnState('eval', Array.isArray(cf2.eval), Array.isArray(cf2.eval) ? String(cf2.eval.length) : '');
+      } else if (tab === 'manure') {
+        updateBtnState('group', Array.isArray(cf2.groups), Array.isArray(cf2.groups) ? (cf2.groups.length + '/' + mGroups.length) : '');
+        updateBtnState('eval', Array.isArray(cf2.eval), Array.isArray(cf2.eval) ? String(cf2.eval.length) : '');
       }
       if ($('#h-more-wrap')) $('#h-more-wrap').innerHTML = moreBtnHtmlFor(d);
       if (popEl && !popEl.hidden && popAnchor && document.body.contains(popAnchor)) positionPopover(popAnchor);
@@ -569,15 +613,13 @@
       if (fCol === 'date') { cf.datePreset = 'all'; cf.dateFrom = ''; cf.dateTo = ''; }
       else if (fCol === 'group') cf.groups = null;
       else if (fCol === 'feed') cf.feeds = null;
-      else if (fCol === 'kind') cf.kind = '';
-      else if (fCol === 'verdict' && fTab === 'session') cf.verdict = '';
       else if (Object.prototype.hasOwnProperty.call(cf, fCol)) cf[fCol] = null;
     };
 
     var resetAllTabFilters = function () {
       var cf = jFlt[tab];
       cf.datePreset = 'all'; cf.dateFrom = ''; cf.dateTo = '';
-      if (tab === 'session') { cf.groups = null; cf.kind = ''; cf.verdict = ''; if ($('#h-kind')) $('#h-kind').value = ''; if ($('#h-verdict')) $('#h-verdict').value = ''; }
+      if (tab === 'session') { cf.groups = null; cf.kind = null; cf.unif = null; cf.verdict = null; }
       else if (tab === 'dm') { cf.feeds = null; cf.kepler = null; cf.norm = null; }
       else if (tab === 'intake') { cf.groups = null; cf.dmi = null; cf.mixer = null; cf.verdict = null; }
       else { cf.groups = null; cf.eval = null; }
@@ -626,30 +668,39 @@
         if ($('#cf-dfrom', popEl)) $('#cf-dfrom', popEl).onchange = onCustomDate;
         if ($('#cf-dto', popEl)) $('#cf-dto', popEl).onchange = onCustomDate;
       } else if (fCol === 'group') {
-        var gAll = fTab === 'session' ? sGroups : (fTab === 'intake' ? iGroups : (fTab === 'walk' ? wGroups : mGroups));
+        var isSessGrp = fTab === 'session';
+        var gAll = isSessGrp ? sGroups : (fTab === 'intake' ? iGroups : (fTab === 'walk' ? wGroups : mGroups));
         var typePills = T.GROUP_TYPES.map(function (gt) {
-          var sub = gAll.filter(function (g) { return T.groupTypeFor(g, st) === gt[0]; });
+          var sub = gAll.filter(function (g) { return (!isSessGrp || !sForageCrop[g]) && T.groupTypeFor(g, st) === gt[0]; });
           if (!sub.length) return '';
           var on = Array.isArray(cf.groups) && sameSet(cf.groups, sub);
           return '<button type="button" class="link-pill' + (on ? ' is-on' : '') + '" data-cfgt="' + gt[0] + '">' + esc(gt[1]) + ' (' + sub.length + ')</button>';
         }).join('');
-        html = '<div class="col-flt-head"><b>Фильтр: Группа</b><span class="small muted">' + (Array.isArray(cf.groups) ? (cf.groups.length + '/' + gAll.length) : 'все') + '</span></div>' +
+        var foragePill = (isSessGrp && sForageList.length)
+          ? '<button type="button" class="link-pill' + (Array.isArray(cf.groups) && sameSet(cf.groups, sForageList) ? ' is-on' : '') + '" data-cfgt="__forage">Корма (' + sForageList.length + ')</button>'
+          : '';
+        html = '<div class="col-flt-head"><b>Фильтр: ' + (isSessGrp ? 'Группа / корм' : 'Группа') + '</b><span class="small muted">' + (Array.isArray(cf.groups) ? (cf.groups.length + '/' + gAll.length) : 'все') + '</span></div>' +
           '<div class="home-grp-tools">' +
           '<button type="button" class="link-pill' + (!Array.isArray(cf.groups) ? ' is-on' : '') + '" data-cfgt="__all">Все (' + gAll.length + ')</button>' +
-          '<button type="button" class="link-pill" data-cfgt="__none">Снять все</button>' + typePills + '</div>' +
-          (gAll.length > 8 ? '<input type="text" class="inline-search" id="cf-q" placeholder="Поиск группы…" autocomplete="off" style="margin:6px 0 4px">' : '') +
+          '<button type="button" class="link-pill" data-cfgt="__none">Снять все</button>' + typePills + foragePill + '</div>' +
+          (gAll.length > 8 ? '<input type="text" class="inline-search" id="cf-q" placeholder="' + (isSessGrp ? 'Поиск группы или корма…' : 'Поиск группы…') + '" autocomplete="off" style="margin:6px 0 4px">' : '') +
           '<div class="home-grp-list col-flt-list">' + (gAll.length ? gAll.map(function (g) {
             var chk = !Array.isArray(cf.groups) || cf.groups.indexOf(g) >= 0;
-            var gLbl = T.GROUP_TYPE_LABEL[T.groupTypeFor(g, st)] || 'Дойные';
-            return '<label class="home-grp-item" data-cflbl="' + esc(g.toLowerCase()) + '"><input type="checkbox" data-cfval="' + esc(g) + '"' + (chk ? ' checked' : '') + '>' +
-              '<span class="home-grp-name">' + esc(g) + '</span><span class="muted small">' + esc(gLbl) + '</span></label>';
+            var isForage = isSessGrp && Boolean(sForageCrop[g]);
+            var disp = isForage ? C.feedLabel(g, st) : g;
+            var gLbl = isForage ? sForageCrop[g] : (T.GROUP_TYPE_LABEL[T.groupTypeFor(g, st)] || 'Дойные');
+            return '<label class="home-grp-item" data-cflbl="' + esc((disp + ' ' + gLbl).toLowerCase()) + '"><input type="checkbox" data-cfval="' + esc(g) + '"' + (chk ? ' checked' : '') + '>' +
+              '<span class="home-grp-name">' + esc(disp) + '</span><span class="muted small">' + esc(gLbl) + '</span></label>';
           }).join('') : '<p class="small muted" style="margin:6px 0">Групп пока нет</p>') + '</div>' +
           '<div class="col-flt-foot"><button type="button" class="link-pill" id="cf-clr-one">Показать все</button><button type="button" class="btn btn-sm btn-primary" id="cf-done">Готово</button></div>';
         popEl.innerHTML = html;
         $$('[data-cfgt]', popEl).forEach(function (b) {
           b.onclick = function () {
             var gt = b.dataset.cfgt;
-            cf.groups = gt === '__all' ? null : (gt === '__none' ? [] : gAll.filter(function (g) { return T.groupTypeFor(g, st) === gt; }));
+            cf.groups = gt === '__all' ? null
+              : (gt === '__none' ? []
+                : (gt === '__forage' ? sForageList.slice()
+                  : gAll.filter(function (g) { return (!isSessGrp || !sForageCrop[g]) && T.groupTypeFor(g, st) === gt; })));
             histLimit = 50;
             refreshJournalRows();
             renderPopoverBody(fTab, fCol);
@@ -706,6 +757,9 @@
         });
       } else {
         var optMeta = {
+          'session:kind': ['Вид корма', 'kind', SESS_KIND_OPTS],
+          'session:unif': ['Однородность (CV)', 'unif', SESS_UNIF_OPTS],
+          'session:verdict': ['Оценка просева', 'verdict', SESS_EVAL_OPTS],
           'intake:dmi': ['СВ/гол, кг', 'dmi', INT_DMI_OPTS],
           'intake:mixer': ['Загрузка миксера', 'mixer', INT_MIX_OPTS],
           'intake:verdict': ['Статус остатков', 'verdict', INT_VERD_OPTS],
@@ -828,8 +882,6 @@
         viewHistory();
       };
     });
-    if ($('#h-kind')) $('#h-kind').onchange = function (e) { jFlt.session.kind = e.target.value; histLimit = 50; refreshJournalRows(); };
-    if ($('#h-verdict')) $('#h-verdict').onchange = function (e) { jFlt.session.verdict = e.target.value; histLimit = 50; refreshJournalRows(); };
 
     vEl.onclick = function (e) {
       var fltBtn = e.target.closest('[data-hflt]');
@@ -843,8 +895,6 @@
         var cp = chipBtn.dataset.clrchip.split(':');
         resetSingleFilter(cp[0], cp[1]);
         histLimit = 50;
-        if (cp[0] === 'session' && cp[1] === 'kind' && $('#h-kind')) $('#h-kind').value = '';
-        if (cp[0] === 'session' && cp[1] === 'verdict' && $('#h-verdict')) $('#h-verdict').value = '';
         refreshJournalRows();
         return;
       }

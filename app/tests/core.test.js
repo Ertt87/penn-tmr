@@ -1542,3 +1542,130 @@ test('v2.3.1 взвешенные DMI/FE, график раздач кормоц
   assert.strictEqual(keptSnap.heads, 200);
   assert.strictEqual(keptSnap.keplerHeadsHint, 217);
 });
+
+test('v2.3.2 sanitizeKeplerDayData / buildKeplerDayData и границы intakeCalc', () => {
+  const st = T.defaults();
+  const hugeGroups = Array.from({ length: 40 }, (_, i) => ({
+    gid: String(i + 1),
+    kn: 'Очень длинное наименование группы кормового стола Kepler №' + (i + 1) + ' высокопродуктивные коровы',
+    g: 'Группа ' + (i + 1),
+    fed: i === 0 ? -50 : 4500,
+    n: 2,
+    est: 0,
+    sCov: 2,
+    sTot: 2,
+    iss: 0,
+    t1: '8:05',
+    t2: '25:99',
+    times: ['8:05', '18:30', 'bad'],
+  }));
+  const hugeBatches = Array.from({ length: 100 }, (_, bi) => ({
+    pid: 'PROC_' + bi,
+    mx: 'Вертикальный миксер ' + (bi % 4 + 1),
+    loadKg: 12000,
+    unlKg: -100,
+    effUnlKg: 11900,
+    loadsCnt: 1500,
+    zeroCnt: 0,
+    iss: 0,
+    fill: bi === 0 ? 420.5 : 75,
+    mixMin: bi === 0 ? 2000 : (bi === 1 ? -5 : 42),
+    t0: '7:10',
+    t1: '8:05',
+    t2: '8:05',
+    grps: Array.from({ length: 8 }, (_, gi) => ({
+      gid: String(gi + 1),
+      kn: 'Очень длинное наименование группы кормового стола Kepler №' + (gi + 1),
+      g: 'Группа ' + (gi + 1),
+      rawKg: -10,
+      effKg: 1500,
+      est: false,
+      t: '8:05',
+    })),
+    comps: Array.from({ length: 25 }, (_, ci) => ({
+      name: 'Компонент рациона кормоцеха №' + (ci + 1) + ' силос кукурузный',
+      plan: 500,
+      fact: 510,
+      tol: 150,
+    })),
+  }));
+  const rawKd = { date: '2026-12-19', tier: 'B', groups: hugeGroups, batches: hugeBatches };
+  assert.ok(Buffer.byteLength(JSON.stringify(rawKd), 'utf8') > 100000);
+  const clean = T.sanitizeKeplerDayData(rawKd);
+  assert.ok(clean);
+  const bytes = Buffer.byteLength(JSON.stringify(clean), 'utf8');
+  assert.ok(bytes <= 63000, 'Ожидался размер <= 63000 байт, получено ' + bytes);
+  assert.strictEqual(clean.groups[0].fed, 0);
+  assert.strictEqual(clean.groups[0].t1, '08:05');
+  assert.strictEqual(clean.groups[0].t2, undefined);
+  assert.deepStrictEqual(clean.groups[0].times, ['08:05', '18:30']);
+  assert.strictEqual(clean.batches[0].fill, 300);
+  assert.strictEqual(clean.batches[0].unlKg, 0);
+  assert.strictEqual(clean.batches[0].loadsCnt, 1000);
+  assert.strictEqual(clean.batches[0].mixMin, undefined);
+  assert.strictEqual(clean.batches[0].t0, '07:10');
+  assert.strictEqual(clean.batches[0].t2, undefined);
+  assert.strictEqual(clean.batches[1].mixMin, undefined);
+  assert.strictEqual(clean.batches[2].mixMin, 42);
+  assert.strictEqual(clean.batches[0].grps[0].rawKg, 0);
+
+  // buildKeplerDayData также прогоняет санитаризацию
+  const built = T.buildKeplerDayData({
+    date: '2026-12-19',
+    tier: 'A',
+    items: [{ groupId: '1', keplerName: 'Д1', fedKg: -5, unloadCount: 1, firstAt: '8:05', lastAt: '8:05' }],
+    batches: [{ processId: 'P1', mixerName: 'М1', loadKg: 5000, unloadedKg: 5000, fillPct: 380, mixMin: 1800, groupDeliveries: [] }],
+  }, st, []);
+  assert.strictEqual(built.groups[0].fed, 0);
+  assert.strictEqual(built.batches[0].fill, 300);
+  assert.strictEqual(built.batches[0].mixMin, undefined);
+
+  // Границы intakeCalc для batchKg и mixerFillPct
+  const rBadFill = T.intakeCalc({ date: '2026-12-19', group: 'Д1', heads: 100, fed: 4600, dm: 50, ref: 100, mixerFillPct: 350 }, st);
+  assert.strictEqual(rBadFill.valid, false);
+  const rBadBatch = T.intakeCalc({ date: '2026-12-19', group: 'Д1', heads: 100, fed: 4600, dm: 50, ref: 100, batchKg: 2000000 }, st);
+  assert.strictEqual(rBadBatch.valid, false);
+  const rOkFill = T.intakeCalc({ date: '2026-12-19', group: 'Д1', heads: 100, fed: 4600, dm: 50, ref: 100, mixerFillPct: 75, batchKg: 4500 }, st);
+  assert.strictEqual(rOkFill.valid, true);
+
+  // sanitizeIntakeMixerFields исправляет только поля миксера и не трогает зоотехнические данные
+  const badIn = { date: '2026-12-19', group: 'Д1', heads: 100, fed: 4600, dm: 50, ref: 100, mixerFillPct: 420, mixerFillMinPct: -5, mixerFillMaxPct: 380, batchKg: 2000000, batchCount: 150 };
+  assert.strictEqual(T.sanitizeIntakeMixerFields(badIn), true);
+  assert.strictEqual(badIn.mixerFillPct, 300);
+  assert.strictEqual(badIn.mixerFillMinPct, undefined);
+  assert.strictEqual(badIn.mixerFillMaxPct, 300);
+  assert.strictEqual(badIn.batchKg, 1000000);
+  assert.strictEqual(badIn.batchCount, 100);
+  assert.strictEqual(badIn.heads, 100);
+  assert.strictEqual(badIn.fed, 4600);
+  assert.strictEqual(badIn.dm, 50);
+  assert.strictEqual(badIn.ref, 100);
+  assert.strictEqual(T.sanitizeIntakeMixerFields(badIn), false);
+
+  // aggregateKeplerItemsByLocal ограничивает fillPct до 300%
+  st.keplerGroups = { '1': { name: 'Д1', localGroup: 'Д1', enabled: true } };
+  const aggFill = T.aggregateKeplerItemsByLocal(
+    [{ groupId: '1', keplerName: 'Д1', fedKg: 4000, bodies: 100, unloadCount: 1, processIds: ['P_OV'], mixerFillPct: 420 }],
+    [{ processId: 'P_OV', mixerName: 'М1', batchKg: 25000, fillPct: 420 }],
+    st,
+    {}
+  );
+  assert.strictEqual(aggFill.byLocal['Д1'].mixerFillPct, 300);
+  assert.strictEqual(aggFill.byLocal['Д1'].mixerFillMaxPct, 300);
+});
+
+test('v2.3.2: parseSumInput для быстрого ввода остатков (числа и суммы ковшей)', () => {
+  assert.strictEqual(T.parseSumInput('120'), 120);
+  assert.strictEqual(T.parseSumInput(' 85,5 '), 85.5);
+  assert.strictEqual(T.parseSumInput('0'), 0);
+  assert.strictEqual(T.parseSumInput('80+45'), 125);
+  assert.strictEqual(T.parseSumInput('50 + 40,5 + 9,5'), 100);
+  assert.strictEqual(T.parseSumInput('1 200 + 300'), 1500);
+  assert.strictEqual(T.parseSumInput(''), null);
+  assert.strictEqual(T.parseSumInput('   '), null);
+  assert.strictEqual(T.parseSumInput('80+'), null);
+  assert.strictEqual(T.parseSumInput('+50'), null);
+  assert.strictEqual(T.parseSumInput('-5+10'), null);
+  assert.strictEqual(T.parseSumInput('abc'), null);
+  assert.strictEqual(T.parseSumInput('-10'), -10);
+});

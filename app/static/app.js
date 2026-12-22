@@ -77,13 +77,17 @@
     var bSet = document.getElementById('nav-badge-settings');
     var qObj = S.quarantine ? S.quarantine() : null;
     var qCnt = qObj ? qObj.records.length : 0;
+    var peCnt = S.pushErrors ? S.pushErrors().length : 0;
     var uh = S.state.info && S.state.info.updateHint;
     var hasUpd = Boolean(uh && uh.updateAvailable && uh.latestVersion && S.compareVer(uh.latestVersion, S.NEED_SERVER) > 0);
     if (bSet) {
-      if (qCnt > 0) {
+      if (qCnt > 0 || peCnt > 0) {
         bSet.textContent = '!';
         bSet.className = 'nav-badge is-bad';
-        bSet.title = 'В карантине ' + qCnt + ' локальных правок после восстановления БД — откройте Настройки';
+        var bParts = [];
+        if (peCnt > 0) bParts.push('отклонено при синхронизации: ' + peCnt);
+        if (qCnt > 0) bParts.push('в карантине: ' + qCnt);
+        bSet.title = 'Проверьте Настройки — ' + bParts.join(', ');
         bSet.hidden = false;
       } else if (hasUpd) {
         bSet.textContent = '↑';
@@ -94,7 +98,7 @@
         bSet.hidden = true;
       }
     }
-    var nextSig = (S.state.user ? '1' : '0') + '|' + (S.dataVer ? S.dataVer() : 0) + '|' + U.todayIso() + '|' + (hasUpd ? uh.latestVersion : '') + '|q' + qCnt;
+    var nextSig = (S.state.user ? '1' : '0') + '|' + (S.dataVer ? S.dataVer() : 0) + '|' + U.todayIso() + '|' + (hasUpd ? uh.latestVersion : '') + '|q' + qCnt + '|pe' + peCnt;
     if (!force && nextSig === badgeSig) return;
     badgeSig = nextSig;
     if (!S.state.user) {
@@ -191,6 +195,9 @@
       if (key === 'walk' && parts[1] && V.setWalkGroup) {
         try { V.setWalkGroup(decodeURIComponent(parts.slice(1).join('/'))); } catch (e) { /* испорченный адрес */ }
       }
+      if (key === 'intake' && parts[1] && V.setIntakeMode) {
+        V.setIntakeMode(decodeId(parts[1]));
+      }
       if (key === 'history' && parts[1] && V.setHistoryTab) {
         V.setHistoryTab(decodeId(parts[1]));
       }
@@ -272,7 +279,7 @@
       e.returnValue = '';
     }
   });
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) S.sync(); });
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) S.sync({ silent: true }); });
 
   var lastWide = root.innerWidth >= 900, lastCols = root.innerWidth >= 1060, resizeTimer = null;
   root.addEventListener('resize', function () {
@@ -309,12 +316,27 @@
       S.toast('На компьютере фермы запущена другая версия. Закройте «Анализ кормления» (правый клик по иконке возле часов → Выход) и запустите новую версию.');
       return;
     }
+    if (S.pushErrors && S.pushErrors().length > 0) {
+      var peList = S.pushErrors();
+      location.hash = '#/settings/data';
+      S.toast('Отклонено сервером записей: ' + peList.length + '. Причина: ' + (peList[0].error || 'см. Настройки'));
+      return;
+    }
     S.sync().then(function () {
-      S.toast(S.state.online ? (S.state.outbox.length ? 'Отправляю записи…' : 'Всё сохранено в общей базе') : 'Нет связи с компьютером фермы. Записи хранятся в устройстве и уйдут позже.');
+      var peAfter = S.pushErrors ? S.pushErrors() : [];
+      if (peAfter.length > 0) {
+        S.toast('Отклонено сервером записей: ' + peAfter.length + '. Подробности в Настройках.');
+      } else if (!S.state.online) {
+        S.toast('Нет связи с компьютером фермы. Записи хранятся в устройстве и уйдут позже.');
+      } else if (S.state.outbox.length) {
+        S.toast(S.state.lastPushError || 'Отправляю записи…');
+      } else {
+        S.toast('Всё сохранено в общей базе');
+      }
     });
   };
 
-  setInterval(S.sync, 20000);
+  setInterval(function () { S.sync({ silent: true }); }, 20000);
   S.api('/api/info').then(function (i) {
     S.state.info = i;
     S.paintSync();

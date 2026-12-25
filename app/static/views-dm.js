@@ -2,10 +2,9 @@
 (function (root) {
   'use strict';
   var T = root.TMR, Ch = root.Charts, S = root.Store, U = root.UI, V = root.Views, C = V._;
-  var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show, pad2 = U.pad2;
-  var todayIso = U.todayIso, shortDate = U.shortDate, uid = U.uid, nbsp = U.nbsp;
-  var cls = U.cls, tag = U.tag, cvClass = U.cvClass, options = U.options, bindSelect = U.bindSelect;
-  var trays = U.trays, manureTrays = U.manureTrays, sessionItem = U.sessionItem;
+  var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show;
+  var todayIso = U.todayIso, shortDate = U.shortDate, uid = U.uid;
+  var tag = U.tag, options = U.options, bindSelect = U.bindSelect;
 
   var dmEdit = null, dmLimit = 10, dmBoardFilter = 'all';
   C.onReset(function () { dmEdit = null; });
@@ -29,9 +28,10 @@
     recs.forEach(function (r) { if (r.data.feed && allFilterFeeds.indexOf(r.data.feed) < 0) allFilterFeeds.push(r.data.feed); });
     if (C.filters.dm && allFilterFeeds.indexOf(C.filters.dm) < 0) C.filters.dm = '';
 
-    var cur;
+    var cur, openedRev;
     if (dmEdit) {
       cur = JSON.parse(JSON.stringify(S.state.recs[dmEdit].data));
+      openedRev = S.revOf(dmEdit);
       cur.method = cur.method === 'direct' ? 'direct' : 'dry';
       cur.crop = cur.crop || 'Кукурузный силос';
       cur.group = cur.group || '';
@@ -341,8 +341,8 @@
               }
               siftLine += '</div>';
             }
-            return '<div role="button" tabindex="0" class="dm-card ' + level + on + '" data-dmcard="' + esc(it.name) + '">' +
-              '<div class="dm-card-head"><b>' + esc(it.name) + '</b><span class="dm-card-val">' + (it.last ? T.fix(it.last.calc.dm, 1) + '\u00A0%' : '—') + '</span></div>' +
+            return '<div class="dm-card ' + level + on + '" data-dmcard="' + esc(it.name) + '">' +
+              '<div class="dm-card-head"><button type="button" class="card-btn" aria-pressed="' + Boolean(on) + '">' + esc(it.name) + '</button><span class="dm-card-val">' + (it.last ? T.fix(it.last.calc.dm, 1) + '\u00A0%' : '—') + '</span></div>' +
               '<div class="dm-card-meta">' + esc(stTxt) + '</div>' +
               '<div class="dm-card-meta">' + esc(ago) + (it.stale && it.last ? ' — пора замерить' : '') + (T.isNum(it.rationDm) ? ' · в рационе ' + T.fix(it.rationDm, 1) + '\u00A0%' : '') + '</div>' +
               '<div class="item-tags" style="margin-top:4px">' + rightTag + (it.last && it.last.calc.normStatus !== '—' ? tag(it.last.calc.normStatus) : '') + '</div>' +
@@ -361,8 +361,7 @@
             renderBoardAndChart();
             renderList();
           };
-          card.onclick = function (e) { if (e.target && e.target.closest && e.target.closest('a,button')) return; toggle(); };
-          card.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
+          card.onclick = function (e) { if (e.target && e.target.closest && e.target.closest('a,button:not(.card-btn)')) return; toggle(); };
         });
       } else {
         bEl.innerHTML = '';
@@ -451,7 +450,7 @@
       }
       var id = dmEdit || uid();
       if (!dmEdit && cur.date) C.setWorkDate('dm', cur.date);
-      S.save({ id: id, kind: 'dm', data: recData });
+      S.save({ id: id, kind: 'dm', data: recData, rev: openedRev });
       if (cur.crop !== 'Готовый TMR') {
         S.state.lastFeed = cur.feed;
         S.LS.set('tmr.lastFeed', cur.feed);

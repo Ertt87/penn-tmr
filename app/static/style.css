@@ -20,6 +20,14 @@ a { color: var(--green-2); }
 button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 3px solid var(--corn); outline-offset: 2px; border-radius: 6px; }
 
+/* Название карточки — настоящая кнопка: карточка целиком нажимается мышью, а с клавиатуры — через название. */
+.card-btn { padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; text-align: left; cursor: pointer; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* Видна, только если память браузера читается дольше полусекунды. */
+.boot { margin: 40px 0; text-align: center; opacity: 0; animation: boot 0s .5s forwards; }
+@keyframes boot { to { opacity: 1; } }
+
 /* ---------- шапка: зелёная полоса с перфорацией сита ---------- */
 .top { position: fixed; inset: 0 0 auto 0; height: var(--top-h); z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 0 12px; color: #FFFDF7; background-color: var(--green);
@@ -355,7 +363,7 @@ td.l, th.l { text-align: left; }
 .tile-t { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 600; }
 .tile b { font: 700 19px/1.2 var(--display); overflow-wrap: break-word; hyphens: auto; }
 .tile-s { font-size: 13px; color: var(--muted); } .tile-d { font-size: 12px; color: var(--muted); margin-top: 4px; }
-.tile.is-stale { opacity: .78; border-style: dashed; }
+.tile.is-stale { background: transparent; box-shadow: none; border-style: dashed; }
 .tile-stale { color: var(--warn); font-weight: 600; }
 .tile.good { border-left-color: var(--good); } .tile.good b { color: var(--good); }
 .tile.warn { border-left-color: var(--corn); } .tile.warn b { color: var(--warn); }
@@ -434,7 +442,7 @@ td.l, th.l { text-align: left; }
 .dm-card.warn { border-left-color: var(--corn); }
 .dm-card.bad { border-left-color: var(--bad); }
 .dm-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.dm-card-head b { font: 700 16px var(--display); }
+.dm-card-head .card-btn { font: 700 16px var(--display); }
 .dm-card-val { font: 700 22px/1.1 var(--display); color: var(--ink); }
 .dm-card-meta { font-size: 12.5px; color: var(--muted); }
 .dm-card-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
@@ -674,6 +682,109 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
   .brand-name { font-size: 14.5px; letter-spacing: 0; }
   .sync { padding: 4px 7px; font-size: 11.5px; gap: 4px; }
   .top-help { padding: 0 7px; min-width: 30px; }
+}
+/* ---------- выпадающий календарь ---------- */
+.cal-presets { display: flex; flex-wrap: wrap; gap: 5px; }
+.cal-presets .link-pill { min-height: 30px; }
+.cal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cal-head b { font: 700 16px var(--display); }
+.cal-nav { min-width: 40px; min-height: 38px; border: 1px solid var(--line); border-radius: 10px; background: #fff; font-size: 20px; line-height: 1; color: var(--green); cursor: pointer; }
+.cal-nav:hover { border-color: var(--green-2); }
+.cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 2px 0; }
+.cal-grid i { font-style: normal; font-size: 11.5px; color: var(--muted); text-align: center; padding: 2px 0; }
+.cal-day { position: relative; min-height: 38px; border: 0; background: transparent; cursor: pointer; font-size: 14px; color: var(--muted); border-radius: 9px; }
+.cal-day.has-data { color: var(--ink); font-weight: 600; }
+.cal-day.has-data::after { content: ''; position: absolute; left: 50%; bottom: 4px; width: 4px; height: 4px; margin-left: -2px; border-radius: 50%; background: var(--corn); }
+.cal-day.is-today { box-shadow: inset 0 0 0 1.5px var(--line); }
+.cal-day:hover { background: var(--soft); }
+.cal-day.is-in { background: var(--good-bg); border-radius: 0; }
+.cal-day.is-edge { background: var(--green); color: #FFFDF7; border-radius: 9px; }
+
+/* ---------- сравнение групп ---------- */
+.cmp-top { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-bottom: 12px; }
+.cmp-metric { flex: 1 1 250px; } .cmp-period { flex: 1 1 215px; }
+.cmp-period .h-flt-btn { min-height: 46px; border-width: 1.5px; border-radius: 11px; }
+.cmp-top .seg { flex-wrap: nowrap; }
+.cmp-top .seg button { min-height: 40px; white-space: nowrap; }
+.cmp-cat { border-top: 1px solid var(--soft); padding: 8px 0; }
+.cmp-cat > summary { cursor: pointer; min-height: 30px; }
+.cmp-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 6px; }
+.cmp-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 11px; border: 1px solid var(--line); border-radius: 99px; background: #fff; font-size: 14px; cursor: pointer; color: var(--muted); }
+.cmp-chip:hover { border-color: var(--green-2); }
+.cmp-chip.is-on { color: var(--ink); font-weight: 600; background: var(--soft); border-color: var(--muted); }
+.cmp-chip.is-avg:not(.is-on) svg { opacity: .35; }
+.cmp-chip.is-none { color: var(--muted); border-style: dashed; background: transparent; }
+.cmp-chip.is-none svg { opacity: .4; }
+.cmp-chips .link-pill { min-height: 30px; }
+.cmp-plot { position: relative; }
+.cmp-svg { display: block; touch-action: pan-y; cursor: crosshair; max-width: 100%; }
+.cmp-line { transition: opacity .12s; }
+.cmp-lbl { cursor: pointer; }
+.cmp-svg.is-many .cmp-line:not(.is-hot) .cmp-mark { display: none; }
+.cmp-svg.has-hot .cmp-line { opacity: .16; }
+.cmp-svg.has-hot .cmp-line.is-hot { opacity: 1; }
+.cmp-svg.has-hot .cmp-line.is-hot path[fill="none"] { stroke-width: 3.5; }
+.cmp-tip { position: absolute; top: 6px; z-index: 3; pointer-events: none; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; font-size: 12.5px; box-shadow: 0 8px 22px rgba(30, 42, 34, .18); max-width: 100%; }
+.cmp-tip-d { display: block; margin-bottom: 3px; }
+.cmp-tip-rows.is-two { columns: 2; column-gap: 18px; } .cmp-tip-rows.is-three { columns: 3; column-gap: 18px; }
+.cmp-tip-rows > div { display: flex; align-items: center; gap: 6px; break-inside: avoid; line-height: 1.5; white-space: nowrap; }
+.cmp-tip-rows > div > b { margin-left: auto; padding-left: 12px; }
+.cmp-tip-rows small { color: var(--muted); }
+.cmp-tip-rows .is-hot span { font-weight: 700; }
+.cmp-minis { display: grid; gap: 10px; }
+.cmp-mini { margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+.cmp-mini figcaption { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 4px; font-size: 14px; }
+.cmp-mini svg { display: block; touch-action: pan-y; }
+.cmp-minis-note { grid-column: 1 / -1; margin: 0; }
+.cmp-tbl td, .cmp-tbl th { padding-left: 8px; padding-right: 8px; }
+.cmp-tbl .cmp-first { border-left: 1px solid var(--line); }
+.cmp-tbl tr.is-avg td { background: #FAF7EE; }
+.cmp-tbl tr.is-hot td { background: var(--soft) !important; }
+
+/* ---------- график смен ---------- */
+.sh-nav { display: flex; align-items: center; gap: 10px; }
+.sh-nav h2 { display: block; min-width: 150px; text-align: center; }
+.sh-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.sh-day { border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; background: #fff; display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 6px 8px; }
+.sh-day.is-empty { display: none; }
+.sh-day.is-off { background: #FAF7EE; }
+.sh-day.is-today { border-color: var(--green); box-shadow: 0 0 0 1.5px var(--green); }
+.sh-date { display: flex; flex-direction: column; line-height: 1.15; }
+.sh-date b { font: 700 19px var(--display); }
+.sh-date span { font-size: 12px; color: var(--muted); }
+.sh-slots { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px, 1fr)); gap: 6px 8px; min-width: 0; }
+.sh-slot { display: grid; gap: 2px; min-width: 0; align-content: start; }
+.sh-slot > span { font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-slot select { min-height: 44px; height: 44px; padding: 4px 8px; border-radius: 9px; font-size: 14px; }
+.sh-slot.is-set select { font-weight: 600; background: var(--good-bg); border-color: #B9D8C0; }
+.sh-slot.is-gap select { background: var(--warn-bg); border-color: var(--corn); }
+.sh-slot small { font-size: 11px; color: var(--muted); line-height: 1.2; }
+.sh-slot.is-gap small { color: var(--warn); }
+
+/* ---------- работа по сменам и отметка «не взвешивали» ---------- */
+.kb-row { cursor: pointer; }
+.kb-row.is-sel td, .tbl-wrap .kb-row.is-sel td:first-child { background: var(--soft); }
+.kb-sep td, .tbl-wrap .kb-sep td:first-child { background: #FAF7EE; font: 700 15px var(--display); color: var(--green); padding-top: 10px; }
+.ir-none-btn { font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.ir-none-btn.is-on { background: var(--ink); border-color: var(--ink); color: #FFFDF7; }
+.is-none-link { font-size: 11px; color: var(--muted); }
+.is-none-link.is-on { color: var(--ink); font-weight: 700; text-decoration: none; }
+
+@media (max-width: 640px) {
+  .cmp-top .seg button { padding: 4px 8px; font-size: 14px; }
+  .intake-sheet-tbl.intake-refs-tbl .ir-ref-inp { width: 76px !important; min-width: 70px; }
+  .intake-refs-tbl .ir-ref-wrap { gap: 4px; }
+  .intake-refs-tbl .ir-zero-btn { min-width: 36px; padding: 0 5px; }
+  .intake-refs-tbl .ir-none-btn { font-size: 12px; }
+}
+@media (min-width: 760px) {
+  .sh-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+  .sh-day { grid-template-columns: minmax(0, 1fr); padding: 7px 7px 8px; align-content: start; border-radius: 10px; }
+  .sh-day.is-empty { display: block; border-style: dashed; background: transparent; opacity: .5; }
+  .sh-date { flex-direction: row; align-items: baseline; gap: 6px; }
+  .sh-date b { font-size: 16px; }
+  .sh-slots { grid-template-columns: minmax(0, 1fr); }
+  .sh-slot select { min-height: 34px; height: 34px; padding: 2px 4px; font-size: 13px; }
 }
 @media print {
   .top, .nav, .livebar, .actions, .toast, .no-print, .chart-tip, .brief-backdrop, .col-flt-pop, .col-flt-chips { display: none !important; }

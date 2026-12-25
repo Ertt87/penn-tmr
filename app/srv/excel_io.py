@@ -161,6 +161,9 @@ def export_source(filters=None):
                 notes.append('перевод за сутки: %d–%d гол.' % (int(round(hr[0])), int(round(hr[1]))))
             if d.get('fedEstimated'):
                 notes.append('раздача оценена по загрузке миксера')
+            ref_none = bool(d.get('refNone')) and d.get('ref') in (None, '')
+            if ref_none:
+                notes.append('остатки не взвешивали')
             tag_note = ''
             if notes:
                 base_comment = str(out.get('comment') or '').strip()
@@ -185,6 +188,8 @@ def export_source(filters=None):
                 meta['fe'] = 1
                 if d.get('fedEstimatedNote'):
                     meta['fen'] = str(d['fedEstimatedNote'])[:500]
+            if ref_none:
+                meta['rn'] = 1
             if _is_num(d.get('heads')):
                 meta['eh'] = int(round(d['heads']))
             if _is_num(d.get('fed')):
@@ -347,6 +352,12 @@ def export_source(filters=None):
 
     kepler_out = []
     if 'kepler' in sections:
+        # Механизатор из графика смен важнее того, что записано в замесе.
+        crew_by_key = {}
+        for r_sh in db.all_records('shift'):
+            sh = r_sh.get('data') or {}
+            for mx_name, op_name in (sh.get('crew') or {}).items():
+                crew_by_key[(sh.get('date'), ' '.join(str(mx_name).lower().split()))] = str(op_name)
         for d in sorted((r['data'] for r in db.all_records('kepler_day')), key=lambda d: (d.get('date') or '')):
             if not d.get('date') or not in_date(d.get('date')):
                 continue
@@ -363,7 +374,7 @@ def export_source(filters=None):
                     'pid': str(b.get('pid') or ''),
                     'tier': tier,
                     'mixer': str(b.get('mx') or ''),
-                    'oper': str(b.get('op') or ''),
+                    'oper': crew_by_key.get((d['date'], ' '.join(str(b.get('mx') or '').lower().split()))) or str(b.get('op') or ''),
                     'groups': g_names,
                     'load_kg': load_kg,
                     'unl_kg': unl_kg,
@@ -379,6 +390,7 @@ def export_source(filters=None):
                 })
 
     src = {
+        'app_version': state.VERSION,
         'journal': journal, 'intake': intake, 'manure': manure, 'dm': dm_rows, 'walk': walk_rows,
         'events': events_out, 'kepler': kepler_out,
     }
@@ -616,6 +628,8 @@ def import_book(path, force=False):
         mlk = meta.get('mlk') if 'mlk' in meta else (prev_d.get('milk') if not meta else None)
         if _is_num(mlk) and 0 < float(mlk) <= 120:
             d['milk'] = round(float(mlk), 2)
+        if d.get('ref') in (None, '') and (meta.get('rn') or (not meta and prev_d.get('refNone'))):
+            d['refNone'] = True
         rid = prev_rec['id'] if prev_rec else _import_id('intake', *ik)
         recs.append({'id': rid, 'kind': 'intake', 'data': d, 'updatedAt': now, 'author': 'импорт из Excel'})
     n_manure = 0

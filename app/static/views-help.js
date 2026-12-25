@@ -1,11 +1,8 @@
 /* Экран методики и справочных материалов. */
 (function (root) {
   'use strict';
-  var T = root.TMR, Ch = root.Charts, S = root.Store, U = root.UI, V = root.Views, C = V._;
-  var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show, pad2 = U.pad2;
-  var todayIso = U.todayIso, shortDate = U.shortDate, uid = U.uid, nbsp = U.nbsp;
-  var cls = U.cls, tag = U.tag, cvClass = U.cvClass, options = U.options, bindSelect = U.bindSelect;
-  var trays = U.trays, manureTrays = U.manureTrays, sessionItem = U.sessionItem;
+  var T = root.TMR, U = root.UI, V = root.Views, C = V._;
+  var $$ = U.$$, esc = U.esc;
 
   var helpTab = 'sift';
   function setHelpTab(t) { if (/^(sift|dm|intake|walk|manure)$/.test(t)) helpTab = t; }
@@ -78,7 +75,7 @@
       body = '<div class="grid cols-2">' +
         '<div class="card"><h2>Сбор суточных данных</h2><ol class="steps">' +
         '<li>Суммируйте всю массу корма, розданного группе за 24 часа (по данным весовой системы миксера), без учёта «воздуха».</li>' +
-        '<li>Утром перед первой раздачей сгребите и взвесьте <b>остатки</b> с кормового стола группы (если остатков нет — поставьте <code>0</code>).</li>' +
+        '<li>Утром перед первой раздачей сгребите и взвесьте <b>остатки</b> с кормового стола группы (съели всё — поставьте <code>0</code>; не взвешивали — отметьте <b>«не взвешивали»</b>: такой день не войдёт в средние).</li>' +
         '<li>Проверьте <b>фактическое поголовье</b> в секции на день учёта (после перегруппировок и отёлов): ошибка даже в 5 коров искажает расчёт потребления на голову.</li>' +
         '</ol></div>' +
         '<div class="card"><h2>Расчёт сухого вещества (DMI)</h2>' +

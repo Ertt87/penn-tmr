@@ -17,7 +17,7 @@ def _rotate_backups(bdir):
             os.remove(os.path.join(bdir, old))
         except OSError:
             pass
-    for pref, keep in (('tmr-manual-', 20), ('tmr-prerestore-', 10), ('tmr-premigrate-', 10)):
+    for pref, keep in (('tmr-manual-', 20), ('tmr-prerestore-', 10), ('tmr-premigrate-', 10), ('tmr-preimport-', 10)):
         extras = sorted(f for f in os.listdir(bdir) if f.startswith(pref) and state.SAFE_BACKUP_FILE_RE.match(f))
         for old in extras[:-keep]:
             try:

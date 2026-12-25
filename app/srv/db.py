@@ -5,9 +5,10 @@ import datetime
 import json
 import os
 import sqlite3
+import sys
 import uuid
 
-from srv import state
+from srv import merge, state
 from srv.validator import validate_record
 
 
@@ -81,6 +82,14 @@ def init_db():
                 deleted integer, replaced_at text not null)
         ''')
         con.execute('create index if not exists history_id_rev on history(id, rev)')
+        try:
+            # Повтор ведомости «дата + группа» ищется при каждом сохранении — без индекса это полный перебор.
+            con.execute('''
+                create index if not exists rec_intake_day on rec(json_extract(data, '$.date'), json_extract(data, '$.group'))
+                where kind = 'intake' and deleted = 0
+            ''')
+        except sqlite3.DatabaseError as e:
+            print('Индекс ведомости не создан: %s' % e, file=sys.stderr, flush=True)
         con.execute('create table if not exists meta (k text primary key, v text)')
         if con.execute("select v from meta where k = 'db_id'").fetchone() is None:
             con.execute("insert into meta (k, v) values ('db_id', ?)", (uuid.uuid4().hex,))
@@ -138,7 +147,7 @@ def sync_since(since):
         ep = db_epoch(con)
         head = get_server_seq(con)
         rows = con.execute('select * from rec where rev > ? and rev <= ? order by rev', (since, head)).fetchall()
-        return {'dbId': did, 'epoch': ep, 'rev': head, 'records': [rec_json(r) for r in rows]}
+        return {'version': state.VERSION, 'dbId': did, 'epoch': ep, 'rev': head, 'records': [rec_json(r) for r in rows]}
 
 
 def record_history(rid):
@@ -168,6 +177,45 @@ def trash_records():
         return {'records': [rec_json(r) for r in rows]}
 
 
+def _to_history(con, row, now):
+    con.execute('insert into history values (?,?,?,?,?,?,?)',
+                (row['id'], row['rev'], row['data'], row['updated_at'], row['author'], row['deleted'], now))
+
+
+def _same_day_intakes(con, rid, data):
+    d_date, d_grp = str(data.get('date') or ''), str(data.get('group') or '')
+    if not d_date or not d_grp:
+        return []
+    return con.execute(
+        "select * from rec where kind = 'intake' and deleted = 0 and id != ? "
+        "and json_extract(data, '$.date') = ? and json_extract(data, '$.group') = ?",
+        (rid, d_date, d_grp),
+    ).fetchall()
+
+
+def _merge_with_server(con, old, r):
+    """Если запись успели изменить после того, как её открыл клиент, объединить правки по полям."""
+    base_rev = r['baseRev']
+    if base_rev == old['rev'] or r['deleted'] or old['deleted'] or r['kind'] not in merge.MERGE_KINDS:
+        return r['data']
+    if not base_rev:
+        # Без ревизии клиент не видел запись сервера. Для графика смен это обычное дело: id — сама дата.
+        return merge.merge_record('shift', {}, json.loads(old['data']), r['data']) if r['kind'] == 'shift' else r['data']
+    base = con.execute('select data from history where id = ? and rev = ? limit 1', (r['id'], base_rev)).fetchone()
+    if base is None:
+        return r['data']
+    # Страница могла закрыться, не дождавшись ответа, и прислать принятую правку ещё раз — уже после чужих изменений.
+    sent = json.dumps(r['data'], ensure_ascii=False, allow_nan=False)
+    if con.execute('select 1 from history where id = ? and rev > ? and data = ? and deleted = 0 limit 1',
+                   (r['id'], base_rev, sent)).fetchone():
+        return json.loads(old['data'])
+    merged = merge.merge_record(r['kind'], json.loads(base['data']), json.loads(old['data']), r['data'])
+    try:
+        return validate_record(dict(r, data=merged))['data']
+    except state.HttpError:
+        return r['data']
+
+
 def restore_record(rid, target_rev=None, author=''):
     if not isinstance(rid, str) or not state.ID_RE.match(rid):
         raise state.HttpError('Некорректный id записи', 400)
@@ -189,12 +237,16 @@ def restore_record(rid, target_rev=None, author=''):
             kind = old['kind']
             data_str = old['data']
             next_author = author or (old['author'] or '')
+        rev = get_server_seq(con)
+        if kind == 'intake':
+            # За сутки по группе бывает только одна запись: действующая уступает место восстановленной и уходит в корзину.
+            for dup in _same_day_intakes(con, rid, json.loads(data_str)):
+                _to_history(con, dup, now)
+                rev += 1
+                con.execute('update rec set deleted = 1, rev = ?, updated_at = ? where id = ?', (rev, now, dup['id']))
         if old is not None:
-            con.execute(
-                'insert into history values (?,?,?,?,?,?,?)',
-                (old['id'], old['rev'], old['data'], old['updated_at'], old['author'], old['deleted'], now),
-            )
-        rev = get_server_seq(con) + 1
+            _to_history(con, old, now)
+        rev += 1
         con.execute(
             'insert or replace into rec (id, kind, data, rev, updated_at, author, deleted) values (?,?,?,?,?,?,0)',
             (rid, kind, data_str, rev, now, next_author),
@@ -204,8 +256,18 @@ def restore_record(rid, target_rev=None, author=''):
         return {'ok': True, 'rev': rev, 'record': rec_json(new_row)}
 
 
+def _saved_item(rid, rev, sent, stored_data):
+    item = {'id': rid, 'rev': rev}
+    if not sent['deleted'] and stored_data != sent['data']:
+        item['data'] = stored_data
+    return item
+
+
 def push(records, expected_db_id=None, expected_epoch=None, max_records=None):
-    """Сохранить записи. Побеждает последняя запись; прежняя версия уходит в history."""
+    """Сохранить записи. Правки одной записи с двух устройств объединяются по полям, прежняя версия уходит в history.
+
+    Если сохранённое отличается от присланного, в ответе у записи есть data — клиент берёт её себе.
+    """
     if not isinstance(records, list):
         raise state.HttpError('Поле records должно быть списком', 400)
     limit = state.MAX_RECORDS_PER_PUSH if max_records is None else max_records
@@ -227,7 +289,7 @@ def push(records, expected_db_id=None, expected_epoch=None, max_records=None):
             old = con.execute('select * from rec where id = ?', (rid,)).fetchone()
             if old is not None and old['kind'] != kind:
                 raise state.HttpError('Нельзя менять тип существующей записи (%s)' % rid, 400)
-            data_obj = r['data']
+            data_obj = r['data'] if old is None else _merge_with_server(con, old, r)
             # Tombstone не должен затирать прежние данные пустым {}, иначе корзина восстановит пустышку
             if r['deleted'] and not data_obj and old is not None:
                 data_str = old['data']
@@ -235,30 +297,24 @@ def push(records, expected_db_id=None, expected_epoch=None, max_records=None):
                 data_str = json.dumps(data_obj, ensure_ascii=False, allow_nan=False)
             if old is not None:
                 if old['data'] == data_str and bool(old['deleted']) == r['deleted']:
-                    saved.append({'id': rid, 'rev': old['rev']})
+                    saved.append(_saved_item(rid, old['rev'], r, data_obj))
                     continue
-                con.execute('insert into history values (?,?,?,?,?,?,?)',
-                            (old['id'], old['rev'], old['data'], old['updated_at'], old['author'], old['deleted'], now))
+                _to_history(con, old, now)
             if kind == 'intake' and not r['deleted']:
-                d_date = str(data_obj.get('date') or '')
-                d_grp = str(data_obj.get('group') or '')
-                if d_date and d_grp:
-                    dup_rows = con.execute(
-                        "select * from rec where kind = 'intake' and deleted = 0 and id != ? "
-                        "and json_extract(data, '$.date') = ? and json_extract(data, '$.group') = ?",
-                        (rid, d_date, d_grp),
-                    ).fetchall()
-                    for dup in dup_rows:
-                        con.execute('insert into history values (?,?,?,?,?,?,?)',
-                                    (dup['id'], dup['rev'], dup['data'], dup['updated_at'], dup['author'], dup['deleted'], now))
-                        rev += 1
-                        con.execute('update rec set deleted = 1, rev = ?, updated_at = ?, author = ? where id = ?',
-                                    (rev, now, r['author'] or dup['author'] or '', dup['id']))
-                        saved.append({'id': dup['id'], 'rev': rev})
+                for dup in _same_day_intakes(con, rid, data_obj):
+                    if old is None:
+                        # Обе записи созданы независимо (телефон без связи и компьютер): не теряем то, что внёс другой.
+                        data_obj = merge.fill_missing_intake(data_obj, json.loads(dup['data']))
+                        data_str = json.dumps(data_obj, ensure_ascii=False, allow_nan=False)
+                    _to_history(con, dup, now)
+                    rev += 1
+                    con.execute('update rec set deleted = 1, rev = ?, updated_at = ?, author = ? where id = ?',
+                                (rev, now, r['author'] or dup['author'] or '', dup['id']))
+                    saved.append({'id': dup['id'], 'rev': rev})
             rev += 1
             con.execute('insert or replace into rec (id, kind, data, rev, updated_at, author, deleted) values (?,?,?,?,?,?,?)',
                         (rid, kind, data_str, rev, r['updatedAt'] or now, r['author'], 1 if r['deleted'] else 0))
-            saved.append({'id': rid, 'rev': rev})
+            saved.append(_saved_item(rid, rev, r, data_obj))
         set_server_seq(con, rev)
         return {'rev': rev, 'dbId': did, 'epoch': ep, 'saved': saved}
 

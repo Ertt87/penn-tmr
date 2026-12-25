@@ -84,11 +84,12 @@
     el.style.top = Math.round(top) + 'px';
   };
 
-  C.openGroupFilterPop = function (btn, allGroups, curSelOrNull, st, onChange) {
-    if (!btn) return;
+  // Открыть общее всплывающее окно у кнопки. Повторное нажатие на ту же кнопку закрывает его.
+  function openPopAt(btn) {
+    if (!btn) return false;
     if (gPopEl && !gPopEl.hidden && gPopAnchor === btn) {
       C.closeGroupFilterPop();
-      return;
+      return false;
     }
     C.closeGroupFilterPop();
     gPopEl = document.getElementById('col-flt-pop');
@@ -100,10 +101,125 @@
       gPopEl.setAttribute('role', 'dialog');
       document.body.appendChild(gPopEl);
     }
-    var curSel = Array.isArray(curSelOrNull) ? curSelOrNull.slice() : null;
     gPopAnchor = btn;
     btn.setAttribute('aria-expanded', 'true');
     gPopEl.hidden = false;
+    return true;
+  }
+
+  function listenPop() {
+    gPopDocClick = function (e) {
+      if (!gPopEl || gPopEl.hidden) return;
+      if (gPopEl.contains(e.target) || (gPopAnchor && gPopAnchor.contains(e.target))) return;
+      C.closeGroupFilterPop();
+    };
+    gPopDocKey = function (e) {
+      if (e.key !== 'Escape') return;
+      var back = gPopAnchor;
+      C.closeGroupFilterPop();
+      if (back && back.focus) back.focus();
+    };
+    gPopWinResize = function () {
+      if (gPopAnchor && document.body.contains(gPopAnchor)) C.positionFloatPop(gPopEl, gPopAnchor);
+      else C.closeGroupFilterPop();
+    };
+    setTimeout(function () {
+      if (!gPopDocClick) return;
+      document.addEventListener('click', gPopDocClick, true);
+      document.addEventListener('keydown', gPopDocKey, true);
+      root.addEventListener('resize', gPopWinResize);
+    }, 0);
+  }
+
+  var MONTHS = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+  var WEEKDAYS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+  C.WEEKDAYS = WEEKDAYS;
+  C.weekdayIdx = function (iso) { return (new Date(iso + 'T12:00:00').getDay() + 6) % 7; };
+  C.monthTitle = function (ym) { return MONTHS[+ym.slice(5, 7) - 1] + ' ' + ym.slice(0, 4); };
+  C.shiftMonth = function (ym, delta) {
+    var m = +ym.slice(0, 4) * 12 + (+ym.slice(5, 7) - 1) + delta;
+    return Math.floor(m / 12) + '-' + pad2(m % 12 + 1);
+  };
+  C.monthDays = function (ym) {
+    var n = new Date(+ym.slice(0, 4), +ym.slice(5, 7), 0).getDate(), out = [];
+    for (var d = 1; d <= n; d++) out.push(ym + '-' + pad2(d));
+    return out;
+  };
+
+  /* Выпадающий календарь для периода.
+     o: {from, to, marks: {iso: true}, presets: [{label, from, to, id}], active: id, onPick(from, to, presetId)} */
+  C.openRangePop = function (btn, o) {
+    if (!openPopAt(btn)) return;
+    var ym = (o.to || o.from || todayIso()).slice(0, 7), start = null, focusIso = '';
+    var marks = o.marks || {};
+    var paintCal = function () {
+      var days = C.monthDays(ym), lead = C.weekdayIdx(days[0]), cells = '';
+      var a = start || o.from, b = start ? start : o.to, tabIso = focusIso || (days.indexOf(b) >= 0 ? b : days[0]);
+      for (var i = 0; i < lead; i++) cells += '<span></span>';
+      days.forEach(function (iso) {
+        var on = a && b && iso >= a && iso <= b;
+        cells += '<button type="button" class="cal-day' + (on ? ' is-in' : '') + (iso === a || iso === b ? ' is-edge' : '') + (marks[iso] ? ' has-data' : '') + (iso === todayIso() ? ' is-today' : '') +
+          '" data-cal="' + iso + '" tabindex="' + (iso === tabIso ? '0' : '-1') + '" aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + T.ruDate(iso) + (marks[iso] ? ', есть данные' : ', данных нет') + '">' + (+iso.slice(8)) + '</button>';
+      });
+      gPopEl.innerHTML = '<div class="cal-presets">' + (o.presets || []).map(function (p, i) {
+          return '<button type="button" class="link-pill' + (!start && o.active === p.id ? ' is-on' : '') + '" data-calp="' + i + '">' + esc(p.label) + '</button>';
+        }).join('') + '</div>' +
+        '<div class="cal-head"><button type="button" class="cal-nav" data-calm="-1" aria-label="Предыдущий месяц">‹</button><b>' + esc(C.monthTitle(ym)) + '</b>' +
+        '<button type="button" class="cal-nav" data-calm="1" aria-label="Следующий месяц">›</button></div>' +
+        '<div class="cal-grid" role="group" aria-label="Дни месяца">' + WEEKDAYS.map(function (w) { return '<i>' + w + '</i>'; }).join('') + cells + '</div>' +
+        '<div class="cal-foot small muted">' + (start ? 'Начало ' + esc(T.ruDate(start)) + '. Теперь выберите последний день.' : 'Нажмите первый и последний день. Точка — есть данные.') + '</div>';
+      $$('[data-calp]', gPopEl).forEach(function (b) {
+        b.onclick = function () {
+          var p = o.presets[+b.dataset.calp];
+          C.closeGroupFilterPop();
+          o.onPick(p.from, p.to, p.id);
+        };
+      });
+      $$('[data-calm]', gPopEl).forEach(function (b) {
+        b.onclick = function () {
+          var dir = b.dataset.calm;
+          ym = C.shiftMonth(ym, +dir);
+          focusIso = '';
+          paintCal();
+          var again = $('[data-calm="' + dir + '"]', gPopEl);
+          if (again) again.focus();
+        };
+      });
+      $$('[data-cal]', gPopEl).forEach(function (b) {
+        b.onclick = function () {
+          var iso = b.dataset.cal;
+          if (!start) {
+            start = iso;
+            focusIso = iso;
+            paintCal();
+            var f = $('[data-cal="' + iso + '"]', gPopEl);
+            if (f) f.focus();
+            return;
+          }
+          var lo = start < iso ? start : iso, hi = start < iso ? iso : start;
+          C.closeGroupFilterPop();
+          o.onPick(lo, hi, '');
+        };
+        b.onkeydown = function (e) {
+          var step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+          if (!step) return;
+          e.preventDefault();
+          focusIso = C.shiftIsoDays(b.dataset.cal, step);
+          ym = focusIso.slice(0, 7);
+          paintCal();
+          var f = $('[data-cal="' + focusIso + '"]', gPopEl);
+          if (f) f.focus();
+        };
+      });
+      C.positionFloatPop(gPopEl, btn);
+    };
+    paintCal();
+    listenPop();
+  };
+
+  C.openGroupFilterPop = function (btn, allGroups, curSelOrNull, st, onChange) {
+    if (!openPopAt(btn)) return;
+    var curSel = Array.isArray(curSelOrNull) ? curSelOrNull.slice() : null;
 
     var paintPop = function () {
       var typePills = T.GROUP_TYPES.map(function (gt) {
@@ -162,21 +278,7 @@
     };
 
     paintPop();
-    gPopDocClick = function (e) {
-      if (!gPopEl || gPopEl.hidden) return;
-      if (gPopEl.contains(e.target) || (gPopAnchor && gPopAnchor.contains(e.target))) return;
-      C.closeGroupFilterPop();
-    };
-    gPopDocKey = function (e) { if (e.key === 'Escape') C.closeGroupFilterPop(); };
-    gPopWinResize = function () {
-      if (gPopAnchor && document.body.contains(gPopAnchor)) C.positionFloatPop(gPopEl, gPopAnchor);
-      else C.closeGroupFilterPop();
-    };
-    setTimeout(function () {
-      document.addEventListener('click', gPopDocClick, true);
-      document.addEventListener('keydown', gPopDocKey, true);
-      root.addEventListener('resize', gPopWinResize);
-    }, 0);
+    listenPop();
   };
 
   C.getWorkDate = function (scope) {
@@ -422,7 +524,7 @@
       '<th title="Отклонение текущего СВ/гол от 7-дневного среднего">Откл., %</th>' +
       '<th title="Загрузка вертикальных миксеров (норма 40–85 %)">' + (f && f.mixer ? f.mixer : 'Миксер, %') + '</th>' +
       '<th class="l" title="Оценка остатков по норме для типа группы">' + (f && f.verdict ? f.verdict : 'Остатки') + '</th>' +
-      '<th></th></tr>';
+      '<th><span class="sr-only">Действия</span></th></tr>';
   };
 
   C.intakeTableRowHtml = function (it, st, editAttrName, editAttrVal) {
@@ -471,7 +573,7 @@
       ? ('Остатки: ' + T.fmt(row.ref, 0) + ' кг (' + T.fmt(c.refpct, 1) + ' % от ' + T.fmt(row.fed, 0) + ' кг)' +
           (normTxt ? ' · цель для «' + stageLbl + '»: ' + normTxt + ' %' : '') +
           ' · СВ остатков ' + (T.isNum(row.refdm) ? (T.fmt(row.refdm, 1) + ' %') : (T.isNum(row.dm) ? 'как у корма (' + T.fmt(row.dm, 1) + ' %)' : '—')))
-      : 'Остатки не внесены — потребление СВ не рассчитано';
+      : (row.refNone ? 'Остатки не взвешивали — потребление СВ не рассчитано' : 'Остатки не внесены — потребление СВ не рассчитано');
 
     var dmiCell, dmiTitle;
     if (T.isNum(c.dmi)) {
@@ -559,21 +661,6 @@
       '</tr>';
   };
 
-  C.fmtRange = function (vals, d, unit) {
-    var nums = vals.filter(T.isNum);
-    if (!nums.length) return '';
-    var lo = Math.min.apply(null, nums), hi = Math.max.apply(null, nums);
-    if (Math.abs(hi - lo) < (d >= 2 ? 0.005 : 0.05)) return '';
-    return T.fmt(lo, d) + '–' + T.fmt(hi, d) + (unit ? ' ' + unit : '');
-  };
-
-  C.dateSpan = function (dates) {
-    var ds = dates.filter(Boolean).sort();
-    if (!ds.length) return '';
-    var d0 = ds[0], d1 = ds[ds.length - 1];
-    return d0 === d1 ? T.ruDate(d0) : ('с ' + T.ruDate(d0) + ' по ' + T.ruDate(d1));
-  };
-
   C.normBandTxt = function (lo, hi, d) {
     if (T.isNum(lo) && T.isNum(hi)) return T.fmt(lo, d) + '–' + T.fmt(hi, d);
     if (T.isNum(lo)) return '≥ ' + T.fmt(lo, d);
@@ -593,7 +680,7 @@
       '<th class="l" title="Статус корректировки влажности в рационе Kepler">' + (f && f.kepler ? f.kepler : 'В Kepler') + '</th>' +
       '<th class="l" title="Оценка СВ по нормам Penn State Extension / NASEM">' + (f && f.norm ? f.norm : 'Норма Penn State') + '</th>' +
       (showTagsCol ? '<th class="l" title="Условия отбора пробы">Пометки</th>' : '') +
-      '<th></th></tr>';
+      '<th><span class="sr-only">Действия</span></th></tr>';
   };
 
   C.dmTableRowHtml = function (r, st, editAttrName, editAttrVal, showTagsCol) {
@@ -653,7 +740,7 @@
       '<th title="Доля жидких куч с баллом 1–2">1–2 б., %</th>' +
       '<th title="Доля плотных куч с баллом 4–5 (порог разброса ≥ ' + T.fmt(wSpreadThr, 0) + ' % при одновременных 1–2 б.)">4–5 б., %</th>' +
       '<th class="l" title="Итоговая оценка жвачки и навоза по нормам группы">' + (f && f.eval ? f.eval : 'Оценка') + '</th>' +
-      '<th></th></tr>';
+      '<th><span class="sr-only">Действия</span></th></tr>';
   };
 
   C.walkTableRowHtml = function (r, st, editAttrName, editAttrVal) {
@@ -710,7 +797,7 @@
       '<th title="Крахмал в навозе (ориентир ≤ ' + T.fmt(st.m.starchMax, 1) + ' %)">Крахмал, %</th>' +
       '<th class="l" title="Оценка переваривания по профильным нормам группы">' + (f && f.eval ? f.eval : 'Оценка') + '</th>' +
       '<th class="l" title="Наблюдения на ситах при промывке">На ситах</th>' +
-      '<th></th></tr>';
+      '<th><span class="sr-only">Действия</span></th></tr>';
   };
 
   C.manureTableRowHtml = function (r, st, editAttrName, editAttrVal) {
@@ -755,7 +842,7 @@
       '<th title="Средняя доля мелкой фракции в поддоне">Поддон, %</th>' +
       '<th title="Худший коэффициент вариации смешивания TMR (цель ≤ ' + T.fmt(P.cvTarget, 1) + ' %, допустимо ≤ ' + T.fmt(P.cvLimit, 1) + ' %)">' + (f && f.unif ? f.unif : 'CV, %') + '</th>' +
       '<th class="l" title="Итоговая оценка структуры по ситам и сортировки остатков">' + (f && f.verdict ? f.verdict : 'Оценка') + '</th>' +
-      '<th></th></tr>';
+      '<th><span class="sr-only">Действия</span></th></tr>';
   };
 
   C.sessionTableRowHtml = function (r, st, calcOpt) {

@@ -40,7 +40,11 @@ def ensure_venv():
     if not os.path.exists(py):
         print('Создаю сборочное окружение:', VENV_DIR, flush=True)
         subprocess.check_call([sys.executable, '-m', 'venv', VENV_DIR])
-    check = subprocess.run([py, '-c', 'import PyInstaller, openpyxl'], capture_output=True)
+    # Чистка Temp удаляет часть файлов окружения, а «import PyInstaller» при этом проходит — проверяем глубже.
+    if subprocess.run([py, '-c', 'import pip.__main__'], capture_output=True).returncode != 0:
+        print('Сборочное окружение повреждено, создаю заново:', VENV_DIR, flush=True)
+        subprocess.check_call([sys.executable, '-m', 'venv', '--clear', VENV_DIR])
+    check = subprocess.run([py, '-c', 'import PyInstaller.__main__, PyInstaller.building.build_main, openpyxl'], capture_output=True)
     if check.returncode != 0:
         print('Устанавливаю %s и %s в сборочное окружение…' % (PYINSTALLER_SPEC, OPENPYXL_SPEC), flush=True)
         subprocess.check_call([py, '-m', 'pip', 'install', '--upgrade', 'pip'])

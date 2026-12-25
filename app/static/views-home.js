@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
   var T = root.TMR, S = root.Store, U = root.UI, V = root.Views, C = V._;
-  var $ = U.$, $$ = U.$$, esc = U.esc, show = U.show, todayIso = U.todayIso, shortDate = U.shortDate;
+  var $ = U.$, $$ = U.$$, esc = U.esc, show = U.show, todayIso = U.todayIso;
   var nbsp = U.nbsp, cls = U.cls, tag = U.tag, cvClass = U.cvClass;
 
   var alertsExpanded = false;
@@ -64,9 +64,17 @@
     if (!hasUsers) setTimeout(function () { var inp = $('#who-new'); if (inp) inp.focus(); }, 0);
   }
 
+  // Сводка по хозяйству нужна и экрану, и счётчику в меню — считается один раз на каждую версию данных.
+  var snapKey = '', snapCache = null;
+  function homeSnapshot(st, today) {
+    var key = S.dataVer() + '|' + today;
+    if (key !== snapKey) { snapCache = computeHomeSnapshot(st, today); snapKey = key; }
+    return snapCache;
+  }
+
   function computeHomeSnapshot(st, today) {
     var allSessions = S.sessions(), dmRecs = S.dms(), intakeRecs = S.intakes(), walkRecs = S.walks(), manureRecs = S.manures();
-    var intakeAll = T.intakeAll(S.list('intake').map(function (r) { return r.data; }), st);
+    var intakeAll = S.intakeAllCalc();
     var intakeMap = {};
     intakeAll.forEach(function (c) {
       var g = c.row.group;
@@ -287,16 +295,16 @@
 
   function countHomeAlerts() {
     var st = S.settings(), today = todayIso();
-    var snap = computeHomeSnapshot(st, today);
+    var snap = homeSnapshot(st, today);
     var bad = snap.alerts.filter(function (a) { return a.cls === 'bad'; }).length;
     return { total: snap.alerts.length, bad: bad, warn: snap.alerts.length - bad };
   }
 
   function viewHome() {
     var st = S.settings(), today = todayIso(), vEl = C.getView();
-    var snap = computeHomeSnapshot(st, today);
+    var snap = homeSnapshot(st, today);
     var allSessions = snap.allSessions, dmRecs = snap.dmRecs, intakeRecs = snap.intakeRecs;
-    var walkRecs = snap.walkRecs, manureRecs = snap.manureRecs, intakeAll = snap.intakeAll;
+    var walkRecs = snap.walkRecs, manureRecs = snap.manureRecs;
     var intakeMap = snap.intakeMap, tmrByGroup = snap.tmrByGroup, walkByGroup = snap.walkByGroup, manureByGroup = snap.manureByGroup;
     var allGroups = snap.allGroups, forageItems = snap.forageItems, adjItems = snap.adjItems, staleItems = snap.staleItems;
     var agoLabel = snap.agoLabel, alerts = snap.alerts, hasAny = snap.hasAny;
@@ -320,7 +328,7 @@
         '<li>Вносите замеры СВ силоса, сенажа и готового TMR — приложение подскажет, когда пора обновить СВ в Kepler.</li>' +
         '<li>Просевайте корм и остатки, фиксируйте потребление, обход группы (жвачка + балл навоза) и промывку — картина по каждой группе соберётся сама.</li>' +
         '</ol><a class="btn" href="#/help">Открыть методику</a></div>' +
-        '<div class="actions" style="margin-top:16px"><a class="btn btn-ghost" href="#/settings">Настройки</a><a class="btn btn-ghost" href="#/summary">Сводка за период</a></div>';
+        '<div class="actions" style="margin-top:16px"><a class="btn btn-ghost" href="#/settings">Настройки</a><a class="btn btn-ghost" href="#/summary">Сравнение групп</a></div>';
       vEl.innerHTML = html + '</div>';
       return;
     }
@@ -478,7 +486,7 @@
         '<div class="home-grp-foot"><span class="small muted" id="home-grp-stat"></span>' +
         '<button type="button" class="btn btn-sm btn-primary" id="home-grp-done">Готово</button></div>' +
         '</div></div>' +
-        '<a class="link-pill" style="text-decoration:none" href="#/summary">Сводка за период →</a>' +
+        '<a class="link-pill" style="text-decoration:none" href="#/summary">Сравнение групп →</a>' +
         '</div></div>' +
         '<div id="home-groups-wrap"></div>';
     }
@@ -500,75 +508,84 @@
       html += '</div>';
     }
 
-    var feedEvents = [];
-    allSessions.forEach(function (r) {
+    // Показать нужно пять последних записей — остальные годы журнала не перебираем.
+    var FEED_N = 5, feedEvents = [];
+    var addRecent = function (recs, build) {                     // recs — от новых к старым
+      var cnt = 0, edge = '';
+      for (var i = 0; i < recs.length; i++) {
+        var r = recs[i], day = r.data.date || '';
+        if (cnt >= FEED_N && day < edge) break;
+        var ev = build(r);
+        if (!ev) continue;
+        ev.date = day;
+        ev.updatedAt = String(r.updatedAt || r.data.createdAt || '');
+        feedEvents.push(ev);
+        cnt++;
+        if (cnt === FEED_N) edge = day;
+      }
+    };
+    addRecent(allSessions, function (r) {
       var c = T.sessionCalc(r.data, st);
-      if (!c.n) return;
-      feedEvents.push({
-        date: r.data.date || '', updatedAt: String(r.updatedAt || r.data.createdAt || ''),
+      if (!c.n) return null;
+      return {
         href: '#/s/' + encodeURIComponent(r.id),
         title: (r.data.kind || 'TMR') + ' · ' + (r.data.group || 'без группы'),
         meta: T.ruDate(r.data.date) + ' · Просев (' + c.n + '\u00A0проб)' + (r.author ? ' · ' + r.author : ''),
         right: c.kind === 'TMR' && T.isNum(c.worst) ? '<span class="tag ' + cvClass(c.worst, st) + '">CV ' + T.fix(c.worst, 1) + '\u00A0%</span>' : '',
         tags: tag(c.struct) + (c.kind === 'TMR' ? tag(c.unif) : '')
-      });
+      };
     });
-    dmRecs.forEach(function (r) {
+    addRecent(dmRecs, function (r) {
       var c = T.dmCalc(r.data, st, S.findFeed(r.data.feed));
-      if (!c.valid) return;
-      feedEvents.push({
-        date: r.data.date || '', updatedAt: String(r.updatedAt || ''),
+      if (!c.valid) return null;
+      return {
         href: '#/dm/' + encodeURIComponent(r.data.feed || ''),
         title: r.data.feed || c.crop,
         meta: T.ruDate(r.data.date) + ' · СВ кормов · ' + c.crop + (r.author ? ' · ' + r.author : ''),
         right: '<span class="tag ' + (c.needsAdj ? 'bad' : 'good') + '">' + T.fix(c.dm, 1) + '\u00A0% СВ</span>',
         tags: C.dmOpTag(c, r.data) + (c.normStatus !== '—' ? tag(c.normStatus) : '')
-      });
+      };
     });
-    intakeAll.forEach(function (c, idx) {
-      var r = S.list('intake')[idx];
-      if (!r) return;
-      feedEvents.push({
-        date: c.row.date || '', updatedAt: String(r.updatedAt || ''),
+    addRecent(intakeRecs, function (r) {
+      var c = S.intakeCalcOf(r);
+      return {
         href: '#/intake',
         title: c.row.group || 'Потребление',
         meta: T.ruDate(c.row.date) + ' · Потребление · ' + show(c.row.heads) + '\u00A0гол.' + (r.author ? ' · ' + r.author : ''),
         right: T.isNum(c.dmi) ? '<b>' + T.fix(c.dmi, 1) + '\u00A0кг СВ</b>' : '',
         tags: (c.verdict ? tag(c.verdict) : '') + (T.isNum(c.refpct) ? '<span class="tag">остаток ' + T.fix(c.refpct, 1) + '\u00A0%</span>' : '')
-      });
+      };
     });
-    walkRecs.forEach(function (r) {
+    addRecent(walkRecs, function (r) {
       var c = T.walkCalc(r.data, st);
-      if (!c.valid) return;
+      if (!c.valid) return null;
       var wRight = c.hasRum ? '<b>' + T.fix(c.rumPct, 0) + '\u00A0% жвачка</b>' : (c.hasScore ? '<b>' + T.fix(c.scoreAvg, 2) + '\u00A0б. навоз</b>' : '');
       var wTags = (c.hasRum ? tag(c.rumVerdict) : '') + (c.hasScore ? tag(c.scoreVerdict) : '');
-      feedEvents.push({
-        date: r.data.date || '', updatedAt: String(r.updatedAt || ''),
+      return {
         href: '#/walk',
         title: r.data.group || 'Обход группы',
         meta: T.ruDate(r.data.date) + ' · Обход группы' + (c.hasRum ? ' · ' + c.rumTotal + '\u00A0гол.' : '') + (c.hasScore ? ' · ' + c.scoreTotal + '\u00A0леп.' : '') + (r.author ? ' · ' + r.author : ''),
         right: wRight,
         tags: wTags
-      });
+      };
     });
-    manureRecs.forEach(function (r) {
+    addRecent(manureRecs, function (r) {
       var c = T.manureCalc(r.data, st);
-      if (!c.valid) return;
-      feedEvents.push({
-        date: r.data.date || '', updatedAt: String(r.updatedAt || ''),
+      if (!c.valid) return null;
+      return {
         href: '#/manure',
         title: r.data.group || 'Навоз',
         meta: T.ruDate(r.data.date) + ' · Промывка навоза' + (r.author ? ' · ' + r.author : ''),
         right: T.isNum(r.data.starch) ? '<span class="tag ' + (c.starchHigh ? 'bad' : '') + '">крахмал ' + T.fmt(r.data.starch, 1) + '\u00A0%</span>' : '',
         tags: tag(c.verdict)
-      });
+      };
     });
     feedEvents.sort(function (a, b) {
       return b.date.localeCompare(a.date) || b.updatedAt.localeCompare(a.updatedAt);
     });
     if (feedEvents.length) {
       html += '<div class="sec-head"><h2>Последние записи</h2><a class="link-pill" style="text-decoration:none" href="#/history">Весь журнал →</a></div>' +
-        feedEvents.slice(0, 5).map(function (ev) {
+        feedEvents.slice(0, FEED_N).map(function (ev) {
           return '<a class="item" href="' + ev.href + '"><div><div class="item-title">' + esc(ev.title) + '</div>' +
             '<div class="item-meta">' + esc(ev.meta) + '</div></div><div>' + ev.right + '</div>' +
             (ev.tags ? '<div class="item-tags">' + ev.tags + '</div>' : '') + '</a>';
@@ -747,16 +764,17 @@
     var card = function (href, title, text, mark) {
       return '<a class="pick" href="' + href + '"><span class="pick-mark">' + mark + '</span><span><b>' + title + '</b><span>' + text + '</span></span></a>';
     };
-    C.getView().innerHTML = '<div class="fade-in"><div class="page-head"><div><h1>Что внести</h1><p>Пять видов замеров — в общую базу фермы.</p></div></div><div class="grid cols-2">' +
+    C.getView().innerHTML = '<div class="fade-in"><div class="page-head"><div><h1>Что внести</h1><p>Замеры и график смен — в общую базу фермы.</p></div></div><div class="grid cols-2">' +
       card('#/new', 'Просев корма', 'Массы на четырёх ситах: структура, однородность смешивания, сортировка.', '19·8·4') +
       card('#/dm', 'СВ кормов', 'Кукурузный силос, сенаж, TMR: расчёт по сушке или готовый %, контроль СВ для Kepler.', 'СВ %') +
       card('#/intake', 'Потребление за сутки', 'Роздано, остатки и поголовье: сухое вещество на голову.', 'кг') +
       card('#/walk', 'Обход группы', 'Подсчёт жвачки в стойлах и оценка консистенции навоза (1–5 баллов).', '1–5') +
-      card('#/manure', 'Промывка навоза', 'Остаток на трёх ситах, зерно, слизь, крахмал: как корм переварился.', '3 сита') + '</div>' +
+      card('#/manure', 'Промывка навоза', 'Остаток на трёх ситах, зерно, слизь, крахмал: как корм переварился.', '3 сита') +
+      card('#/shifts', 'График смен', 'Кто из механизаторов работал на каждом миксере: для разбора работы по сменам.', 'смена') + '</div>' +
       '<div class="sec-head" style="margin-top:20px"><h2>Аналитика и справка</h2></div>' +
       '<div class="grid cols-2">' +
       card('#/diag', 'Диагностика МТФ', 'Светофорная матрица Группы × Дни, коренные причины и кормоцех Kepler.', 'МТФ') +
-      card('#/summary', 'Сводка за период', 'Средние показатели по группам, миксерам, кормам и выгрузка в Excel.', 'Σ') +
+      card('#/summary', 'Сравнение групп', 'Один показатель по любым группам в динамике: график, цифры и выгрузка в Excel.', '≷') +
       card('#/help', 'Методика и нормы', 'Как отбирать пробы, нормы Penn State и подсказки по всем разделам.', '?') +
       '</div></div>';
   }

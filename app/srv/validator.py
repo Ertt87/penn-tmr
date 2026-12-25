@@ -147,6 +147,21 @@ def _validate_kepler_day_data(rid, data):
                     _check_num(cp.get('tol'), 'tol', lo=0, hi=100)
 
 
+def _validate_shift_data(rid, data):
+    """График смен: одна запись на сутки, crew = {миксер: механизатор}."""
+    _check_iso_date(data.get('date'), 'дата смены')
+    if rid != 'shift_' + data['date']:
+        raise state.HttpError('Идентификатор смены не совпадает с датой', 422)
+    crew = data.get('crew')
+    if not isinstance(crew, dict) or len(crew) > 50:
+        raise state.HttpError('Некорректный список механизаторов смены', 422)
+    for mixer, oper in crew.items():
+        if not isinstance(mixer, str) or not mixer.strip() or len(mixer) > 200:
+            raise state.HttpError('Некорректное название миксера в графике смен', 422)
+        if not isinstance(oper, str) or not oper.strip() or len(oper) > 200:
+            raise state.HttpError('Некорректная фамилия механизатора в графике смен', 422)
+
+
 def validate_record(r):
     if not isinstance(r, dict):
         raise state.HttpError('Каждая запись должна быть JSON-объектом', 400)
@@ -166,6 +181,9 @@ def validate_record(r):
     if not isinstance(data, dict):
         raise state.HttpError('Поле data должно быть объектом', 400)
     deleted = bool(r.get('deleted'))
+    base_rev = r.get('baseRev', r.get('rev'))
+    if isinstance(base_rev, bool) or not isinstance(base_rev, int) or base_rev < 0:
+        base_rev = 0
     author = r.get('author')
     if author is not None and (not isinstance(author, str) or len(author) > 200):
         raise state.HttpError('Некорректное поле author', 400)
@@ -208,6 +226,11 @@ def validate_record(r):
             _check_num(data.get('dm'), 'dm', gt=0, hi=100)
             _check_num(data.get('ref'), 'ref', lo=0, hi=100000000)
             _check_num(data.get('refdm'), 'refdm', gt=0, hi=100)
+            rn = data.get('refNone')
+            if rn is not None and not isinstance(rn, bool):
+                raise state.HttpError('Поле refNone должно быть логическим', 422)
+            if rn and data.get('ref') is not None:
+                raise state.HttpError('Остатки отмечены как «не взвешивали», но масса указана', 422)
             _check_num(data.get('milk'), 'milk', gt=0, hi=120)
             if data.get('mixer') not in (None, '') and (not isinstance(data.get('mixer'), str) or len(data['mixer']) > 200):
                 raise state.HttpError('Некорректное название миксера', 422)
@@ -300,6 +323,8 @@ def validate_record(r):
             _validate_event_data(data)
         elif kind == 'kepler_day':
             _validate_kepler_day_data(rid, data)
+        elif kind == 'shift':
+            _validate_shift_data(rid, data)
         elif kind == 'settings':
             for lk in ('groups', 'mixers', 'opers', 'users'):
                 lv = data.get(lk)
@@ -386,4 +411,5 @@ def validate_record(r):
         'deleted': deleted,
         'author': author or '',
         'updatedAt': updated_at or '',
+        'baseRev': base_rev,
     }

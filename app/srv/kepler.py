@@ -128,11 +128,25 @@ def configure_kepler(url_val, token_val=None, clear=False):
     raw_tok = str(token_val or '').strip()
     if raw_tok.lower().startswith('bearer '):
         raw_tok = raw_tok[7:].strip()
+    old_host = urllib.parse.urlparse(_normalize_kepler_url(cur_url)).netloc.lower()
+    if not raw_tok and str(cur.get('token') or '').strip() and urllib.parse.urlparse(norm_url).netloc.lower() != old_host:
+        # Иначе сохранённый ключ ушёл бы на чужой сервер при первом же запросе.
+        raise state.HttpError('Адрес сервера Kepler изменился — введите API-ключ заново', 422)
     final_tok = raw_tok or str(cur.get('token') or '').strip()
     if not final_tok:
         raise state.HttpError('Введите API-ключ Kepler', 422)
     state.save_config_updates({'kepler': {'url': norm_url, 'token': final_tok}})
     return kepler_config_public()
+
+
+class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+    """Не отдаёт API-ключ чужому серверу, если Kepler перенаправил запрос."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        next_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if next_req is not None and urllib.parse.urlparse(newurl).netloc.lower() != urllib.parse.urlparse(req.full_url).netloc.lower():
+            next_req.remove_header('Authorization')
+        return next_req
 
 
 def _kepler_request_json(full_url, token):
@@ -145,7 +159,10 @@ def _kepler_request_json(full_url, token):
         },
     )
     host = (urllib.parse.urlparse(full_url).hostname or '').lower()
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({})) if host in ('127.0.0.1', 'localhost', '::1') else urllib.request.build_opener()
+    handlers = [_SameHostRedirect()]
+    if host in ('127.0.0.1', 'localhost', '::1'):
+        handlers.append(urllib.request.ProxyHandler({}))
+    opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(req, timeout=15) as resp:
             raw = resp.read().decode('utf-8', 'replace')
@@ -1007,7 +1024,7 @@ def kepler_fetch_daily_unloads(date_iso, _prefetched=None):
             'lastAt': st_agg['lastAt'],
             'issuesCount': st_agg['issuesCount'],
             'unrecoveredZeroCount': unrec_zero_cnt,
-            'unloadTimes': sorted({str(u_t) for u_t in []}) if False else sorted({o[0][11:16] for o in (st_agg.get('unloadObs') or []) if len(o[0] or '') >= 16 and state.TIME_HM_RE.match(o[0][11:16])})[:8],
+            'unloadTimes': sorted({o[0][11:16] for o in (st_agg.get('unloadObs') or []) if len(o[0] or '') >= 16 and state.TIME_HM_RE.match(o[0][11:16])})[:8],
         })
     tier = 'B' if any(b.get('components') for b in batches_list) else 'A'
     res = {

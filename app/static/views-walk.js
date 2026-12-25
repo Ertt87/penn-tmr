@@ -1,11 +1,11 @@
 /* Экраны полевого обхода групп и промывки навоза. */
 (function (root) {
   'use strict';
-  var T = root.TMR, Ch = root.Charts, S = root.Store, U = root.UI, V = root.Views, C = V._;
-  var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show, pad2 = U.pad2;
-  var todayIso = U.todayIso, shortDate = U.shortDate, uid = U.uid, nbsp = U.nbsp;
-  var cls = U.cls, tag = U.tag, cvClass = U.cvClass, options = U.options, bindSelect = U.bindSelect;
-  var trays = U.trays, manureTrays = U.manureTrays, sessionItem = U.sessionItem;
+  var T = root.TMR, S = root.Store, U = root.UI, V = root.Views, C = V._;
+  var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show;
+  var uid = U.uid;
+  var tag = U.tag, options = U.options, bindSelect = U.bindSelect;
+  var manureTrays = U.manureTrays;
 
   var walkEdit = null, walkLimit = 10, walkLastSavedGroup = '', walkPresetGroup = '';
   var manureEdit = null, manureLimit = 10, manureLastSavedGroup = '';
@@ -30,7 +30,7 @@
     };
     var savedDraft = !walkEdit ? S.LS.get('tmr.walkDraft', null) : null;
     var restoredDraft = false;
-    var cur, rumHist = [], scoreHist = [];
+    var cur, openedRev = walkEdit ? S.revOf(walkEdit) : undefined, rumHist = [], scoreHist = [];
     if (!walkEdit && draftHasData(savedDraft) &&
         (!initGroup || !savedDraft.group || savedDraft.group === initGroup ||
          confirm('Есть незавершённый обход группы «' + savedDraft.group + '». Продолжить его?'))) {
@@ -114,7 +114,7 @@
       '<div class="grid cols"><div><div class="card"><h2>' + (walkEdit ? 'Правка обхода' : 'Новый обход') + '</h2>' +
       '<div class="fields fields-3">' +
       '<label class="field"><span>Дата</span><input type="date" id="w-date" value="' + esc(cur.date) + '"></label>' +
-      '<div class="field"><div class="field-top"><span>Группа</span><span class="muted small" id="w-gtype-info">' + esc(C.groupTypeBadge(cur.group, st, 'walk')) + '</span></div><select id="w-group">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></div>' +
+      '<div class="field"><div class="field-top"><span>Группа</span><span class="muted small" id="w-gtype-info">' + esc(C.groupTypeBadge(cur.group, st, 'walk')) + '</span></div><select id="w-group" aria-label="Группа">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></div>' +
       '<label class="field"><span>Часов после раздачи</span><input type="text" inputmode="decimal" id="w-hours" value="' + show(cur.afterFeedHours) + '" placeholder="1,5–2"></label>' +
       '</div>' +
 
@@ -329,7 +329,7 @@
       if (!walkEdit && cur.date) C.setWorkDate('walk', cur.date);
       var id = walkEdit || (same ? same.id : uid());
       if (same && walkEdit) { same.deleted = true; S.save(same); }
-      S.save({ id: id, kind: 'walk', data: recData });
+      S.save({ id: id, kind: 'walk', data: recData, rev: openedRev });
       if (!walkEdit) S.LS.set('tmr.walkDraft', null);
       walkEdit = null;
       C.dirtyForm = false;
@@ -462,6 +462,7 @@
     if (C.filters.manure && groupsSeen.indexOf(C.filters.manure) < 0) C.filters.manure = '';
 
     var cur = manureEdit ? JSON.parse(JSON.stringify(S.state.recs[manureEdit].data)) : { date: C.getWorkDate('manure'), group: S.state.lastGroup || '', w: [null, null, null], marks: {} };
+    var openedRev = manureEdit ? S.revOf(manureEdit) : undefined;
     cur.w = cur.w || [null, null, null]; cur.marks = cur.marks || {};
     C.dirtyForm = false;
 
@@ -479,7 +480,7 @@
       savedBanner +
       '<div class="grid cols"><div><div class="card"><h2>' + (manureEdit ? 'Правка записи' : 'Новая промывка') + '</h2><div class="fields">' +
       '<label class="field"><span>Дата</span><input type="date" id="m-date" value="' + esc(cur.date) + '"></label>' +
-      '<div class="field"><div class="field-top"><span>Группа</span><span class="muted small" id="m-gtype-info">' + esc(C.groupTypeBadge(cur.group, st, 'manure')) + '</span></div><select id="m-group">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></div>' +
+      '<div class="field"><div class="field-top"><span>Группа</span><span class="muted small" id="m-gtype-info">' + esc(C.groupTypeBadge(cur.group, st, 'manure')) + '</span></div><select id="m-group" aria-label="Группа">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></div>' +
       '<label class="field"><span>Коров в пробе</span><input type="text" inputmode="numeric" id="m-cows" value="' + show(cur.cows) + '" placeholder="10–12"></label>' +
       '<label class="field"><span>Крахмал в навозе, %</span><input type="text" inputmode="decimal" id="m-starch" value="' + show(cur.starch) + '" placeholder="лаборатория"></label></div>' +
       '<div class="sample" style="margin-top:14px"><div class="sample-head"><span class="pt">Остаток на ситах, г</span><span class="spacer"></span><span class="total" id="m-total"></span></div>' +
@@ -548,7 +549,7 @@
       var id = manureEdit || (same ? same.id : uid());
       if (!manureEdit && cur.date) C.setWorkDate('manure', cur.date);
       if (same && manureEdit) { same.deleted = true; S.save(same); }
-      S.save({ id: id, kind: 'manure', data: cur });
+      S.save({ id: id, kind: 'manure', data: cur, rev: openedRev });
       manureEdit = null;
       C.dirtyForm = false;
       S.toast('Сохранено');

@@ -3,10 +3,12 @@
 import base64
 import datetime
 import gzip
+import hashlib
 import ipaddress
 import json
 import mimetypes
 import os
+import re
 import socket
 import sys
 import traceback
@@ -61,6 +63,32 @@ def _is_allowed_host(host_header):
         pass
     extra = state.CONFIG.get('allowed_hosts') or []
     return host in {str(h).strip().lower() for h in extra if h}
+
+
+_assets = {}                                       # путь файла → (признак версии, содержимое, хэш)
+_ASSET_REF_RE = re.compile(rb'((?:src|href)=")([\w.-]+\.(?:js|css))(?:\?[^"]*)?"')
+
+
+def read_asset(full):
+    st = os.stat(full)
+    key = (st.st_mtime_ns, st.st_size)
+    hit = _assets.get(full)
+    if hit is None or hit[0] != key:
+        with open(full, 'rb') as f:
+            body = f.read()
+        hit = _assets[full] = (key, body, hashlib.sha256(body).hexdigest()[:16])
+    return hit[1], hit[2]
+
+
+def stamp_assets(html):
+    """Вписать в страницу хэши скриптов и стилей: браузер хранит их у себя и скачивает заново, только когда они изменились."""
+    def ref(m):
+        try:
+            digest = read_asset(os.path.join(state.STATIC, m.group(2).decode('ascii')))[1]
+        except OSError:
+            return m.group(0)
+        return m.group(1) + m.group(2) + b'?v=' + digest.encode('ascii') + b'"'
+    return _ASSET_REF_RE.sub(ref, html)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -261,7 +289,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_security_headers(False)
                 self.end_headers()
                 return self.wfile.write(body)
-            return self.static(url.path)
+            return self.static(url.path, url.query)
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, socket.timeout):
             return
         except state.HttpError as e:
@@ -357,7 +385,7 @@ class Handler(BaseHTTPRequestHandler):
         '.ico': 'image/x-icon',
     }
 
-    def static(self, path):
+    def static(self, path, query=''):
         rel = 'index.html' if path in ('', '/') else path.lstrip('/')
         full = os.path.normpath(os.path.join(state.STATIC, rel))
         if not full.startswith(state.STATIC + os.sep) or not os.path.isfile(full):
@@ -368,8 +396,11 @@ class Handler(BaseHTTPRequestHandler):
             ctype = mimetypes.guess_type(full)[0] or 'application/octet-stream'
             if ctype.startswith('text/') or ctype in ('application/javascript', 'application/json'):
                 ctype += '; charset=utf-8'
-        with open(full, 'rb') as f:
-            body = f.read()
+        body, digest = read_asset(full)
         cache_hdr = 'no-store' if ext in ('.html', '.js', '.css') else 'no-cache'
+        if ext == '.html':
+            body = stamp_assets(body)
+        elif urllib.parse.parse_qs(query).get('v') == [digest]:
+            cache_hdr = 'public, max-age=31536000, immutable'       # адрес меняется вместе с содержимым
         can_zip = ext in ('.html', '.js', '.css', '.json', '.svg')
         self._write_body(200, ctype, body, is_html=(ext == '.html'), cache_control=cache_hdr, compressible=can_zip)

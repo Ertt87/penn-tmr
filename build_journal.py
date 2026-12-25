@@ -21,10 +21,12 @@ import datetime
 import json
 import os
 import random
+import re
 import sys
 import warnings
 
 import xlsxwriter
+from xlsxwriter.worksheet import Worksheet
 from xlsxwriter.utility import xl_col_to_name as L
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -454,14 +456,33 @@ def _is_num_xl(v):
 
 
 # ============================================================================
+# Функции Excel 365, которым xlsxwriter добавляет префикс _xlfn. (список из Worksheet._prepare_formula).
+_DYNAMIC_FUNC_RE = re.compile(
+    r'(?:ANCHORARRAY|BYCOL|BYROW|CHOOSECOLS|CHOOSEROWS|DROP|EXPAND|FILTER|HSTACK|LAMBDA|MAKEARRAY|MAP|RANDARRAY|REDUCE|'
+    r'SCAN|INGLE|SEQUENCE|SORT|SORTBY|SWITCH|TAKE|TEXTSPLIT|TOCOL|TOROW|UNIQUE|VSTACK|WRAPCOLS|WRAPROWS|XLOOKUP)\(')
+
+
+class FastWorksheet(Worksheet):
+    """В книге 260 тысяч формул, и штатный xlsxwriter прогоняет каждую через 29 замен: 15 секунд из 20.
+
+    Если в формуле нет ни одной новой функции, замены ничего не меняют — пропускаем их.
+    """
+
+    def _prepare_formula(self, formula, expand_future_functions=False):
+        if self.use_future_functions or expand_future_functions or _DYNAMIC_FUNC_RE.search(formula):
+            return super()._prepare_formula(formula, expand_future_functions)
+        return formula.removeprefix('{').removeprefix('=').removesuffix('}')
+
+
 def build(path, demo=False, src=None):
     wb = xlsxwriter.Workbook(path, {'strings_to_formulas': False, 'strings_to_urls': False})
+    wb.worksheet_class = FastWorksheet
     wb.formats[0].set_font_name('Arial')
     wb.formats[0].set_font_size(10)
     wb.set_properties({
         'title': 'Анализ кормления' + (' (демо)' if demo else ''),
         'subject': 'Пенсильванское сито 19 / 8 / 4 мм: структура, однородность, сортировка, СВ кормов',
-        'comments': 'Версия 2.3.1 от 15.12.2026. Сгенерировано build_journal.py',
+        'comments': 'Версия %s. Сгенерировано build_journal.py' % ((src or {}).get('app_version') or 'для самостоятельной сборки'),
     })
     wb.set_calc_mode('auto')
 
@@ -763,7 +784,7 @@ def build(path, demo=False, src=None):
         A, B, C, Dt = jx('date', r), jx('group', r), jx('load', r), jx('type', r)
         V, TC, K = jx('valid', r), jx('tcode', r), jx('key', r)
         P19, P8, P4, PP = jx('p19', r), jx('p8', r), jx('p4', r), jx('ppan', r)
-        SI, MN, RF = jx('sidx', r), jx('main', r), jx('ref', r)
+        SI, MN = jx('sidx', r), jx('main', r)
         sic = L(JI['sidx'])
         f = {}
         f['total'] = (f'=IF(COUNT({g})=0,"",SUM({g}))', cg)

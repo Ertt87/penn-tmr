@@ -3,29 +3,13 @@
   'use strict';
   var T = root.TMR;
 
-  var storageWarned = false;
-  var LS = {
-    get: function (k, d) { try { var v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } },
-    set: function (k, v) {
-      try {
-        localStorage.setItem(k, JSON.stringify(v));
-        storageWarned = false;
-        return true;
-      } catch (e) {
-        if (!storageWarned) {
-          storageWarned = true;
-          toast('Память браузера переполнена — убедитесь, что есть связь с компьютером фермы, и очистите кэш.');
-        }
-        return false;
-      }
-    }
-  };
+  var Mem = root.TMRStorage, LS = Mem.LS;
 
-  var NEED_SERVER = '2.3.2';
+  var NEED_SERVER = '2.3.4';
   var state = {
-    recs: LS.get('tmr.recs', {}),
-    outbox: LS.get('tmr.outbox', []),
-    rev: LS.get('tmr.rev', 0),
+    recs: {},
+    outbox: [],
+    rev: 0,
     dbId: LS.get('tmr.dbId', ''),
     epoch: LS.get('tmr.epoch', ''),
     user: LS.get('tmr.user', ''),
@@ -42,41 +26,54 @@
   };
 
   var dataVer = 0, memo = {};
-  function bumpDataVer() { dataVer++; memo = {}; }
-
-  function _pruneRecsForStorage() {
-    var outboxMap = {};
-    state.outbox.forEach(function (id) { outboxMap[id] = true; });
-    var todayIsoNow = new Date().toISOString().slice(0, 10);
-    var cutDay = T.dayNum(todayIsoNow) - 60;
-    var out = {};
-    Object.keys(state.recs).forEach(function (id) {
-      var r = state.recs[id];
-      if (!r) return;
-      if (!outboxMap[id]) {
-        if (r.deleted) return;
-        if (r.kind === 'kepler_day' && r.data && r.data.date && T.isNum(cutDay)) {
-          var dn = T.dayNum(r.data.date);
-          if (T.isNum(dn) && dn < cutDay) return;
-        }
-      }
-      out[id] = r;
+  // Данные изменились. Если известно, записи какого вида, расчёты по остальным видам остаются в силе.
+  function bumpDataVer(kind) {
+    dataVer++;
+    if (!kind || kind === 'settings') { memo = {}; return; }
+    var prev = memo;
+    memo = { settingsJson: prev.settingsJson, lists: {} };
+    Object.keys(prev.lists || {}).forEach(function (key) {
+      if (prev.lists[key].kind !== kind) memo.lists[key] = prev.lists[key];
     });
-    return out;
+    if (kind !== 'shift') memo.shiftCrew = prev.shiftCrew;
+    if (kind !== 'intake') {
+      memo.intakeAll = prev.intakeAll;
+      memo.intakeById = prev.intakeById;
+      memo.intakeByDG = prev.intakeByDG;
+    }
   }
 
-  function persist() {
-    var okRecs = LS.set('tmr.recs', _pruneRecsForStorage());
-    if (!okRecs) {
-      state.storageError = true;
-      return false;
+  function persist() { return Mem.persist(state); }
+
+  Mem.init(function () { return state; }, function (ok) {
+    if (!ok && !state.storageError) {
+      toast('Память браузера переполнена или закрыта — держите связь с компьютером фермы, пока записи не отправятся.');
     }
-    state.storageError = false;
-    var okMeta = LS.set('tmr.outbox', state.outbox);
-    okMeta = LS.set('tmr.rev', state.rev) && okMeta;
-    okMeta = LS.set('tmr.dbId', state.dbId) && okMeta;
-    okMeta = LS.set('tmr.epoch', state.epoch) && okMeta;
-    return okMeta;
+    state.storageError = !ok;
+  });
+
+  // Память браузера читается один раз при запуске; до этого показывать экраны и синхронизироваться рано.
+  var ready = Mem.open().then(function (saved) {
+    state.recs = saved.recs;
+    state.outbox = saved.outbox;
+    state.rev = saved.rev;
+    state.dbId = saved.dbId;
+    state.epoch = saved.epoch;
+    bumpDataVer();
+    persist();
+  });
+
+  // Правки, которые осталась должна серверу закрытая вкладка, отправляет любая открытая.
+  function adoptPending() {
+    var now = Date.now(), added = false;
+    Mem.listPending().forEach(function (r) {
+      if (state.outbox.indexOf(r.id) >= 0 || !(now - Date.parse(r.updatedAt) > 60000)) return;
+      Mem.adopt(r);
+      state.recs[r.id] = r;
+      state.outbox.push(r.id);
+      added = true;
+    });
+    if (added) { bumpDataVer(); persist(); }
   }
 
   function _quarantineKey() { return 'tmr.outboxQuarantine'; }
@@ -85,7 +82,7 @@
     return (q && Array.isArray(q.records) && q.records.length) ? q : null;
   }
   function discardQuarantine() {
-    try { localStorage.removeItem(_quarantineKey()); } catch (e) {}
+    LS.remove(_quarantineKey());
   }
   function applyQuarantine() {
     var q = quarantine();
@@ -103,10 +100,7 @@
     return list.filter(function (x) { return x && x.id && x.record && x.record.kind; });
   }
   function _savePushErrors(list) {
-    if (!list || !list.length) {
-      try { localStorage.removeItem(_pushErrorsKey()); } catch (e) {}
-      return true;
-    }
+    if (!list || !list.length) { LS.remove(_pushErrorsKey()); return true; }
     return LS.set(_pushErrorsKey(), list);
   }
   function _removePushErrorByIds(ids) {
@@ -132,6 +126,7 @@
       walk: 'Обход группы',
       event: 'Событие',
       kepler_day: 'Сводка Kepler',
+      shift: 'График смен',
       settings: 'Настройки'
     };
     var parts = [kindMap[rec.kind] || rec.kind];
@@ -216,7 +211,7 @@
     persist();
     paintSync();
     if (needPull) {
-      api('/api/sync?since=0').then(function (full) {
+      pullSince(0).then(function (full) {
         applySyncResponse(full, false);
       }).catch(function () {});
     }
@@ -230,20 +225,28 @@
     return _discardPushErrorIds(ids);
   }
 
+  // rev записи — ревизия, с которой началась правка: по ней сервер объединит её с чужими правками.
+  function _keepRev(rec) {
+    var prev = state.recs[rec.id];
+    if (!(typeof rec.rev === 'number' && rec.rev > 0) && prev && typeof prev.rev === 'number' && prev.rev > 0) rec.rev = prev.rev;
+    return rec;
+  }
+
   function save(rec) {
+    _keepRev(rec);
     rec.updatedAt = new Date().toISOString();
     rec.author = state.user || '';
     state.recs[rec.id] = rec;
     if (state.outbox.indexOf(rec.id) < 0) state.outbox.push(rec.id);
     _removePushErrorByIds([rec.id]);
-    bumpDataVer();
+    bumpDataVer(rec.kind);
     persist();
     syncSoon();
     paintSync();
   }
 
   function saveBatch(records) {
-    var touchedIds = [];
+    var touchedIds = [], kinds = [];
     records.forEach(function (r) {
       if (!r || !r.id || !r.kind) return;
       var rec = {
@@ -255,23 +258,51 @@
         author: r.author || state.user || ''
       };
       if (typeof r.rev === 'number' && r.rev > 0) rec.rev = r.rev;
-      state.recs[rec.id] = rec;
+      state.recs[rec.id] = _keepRev(rec);
       if (state.outbox.indexOf(rec.id) < 0) state.outbox.push(rec.id);
       touchedIds.push(rec.id);
+      if (kinds.indexOf(rec.kind) < 0) kinds.push(rec.kind);
     });
     _removePushErrorByIds(touchedIds);
-    bumpDataVer();
+    kinds.forEach(bumpDataVer);
     persist();
     syncSoon();
     paintSync();
   }
 
-  function api(path, body) {
-    return fetch(path, body ? {
+  // Запись, полученную от сервера в ответ на восстановление, показать сразу.
+  function putServerRec(rec) {
+    if (!rec || !rec.id) return;
+    state.outbox = state.outbox.filter(function (id) { return id !== rec.id; });
+    state.recs[rec.id] = rec;
+    bumpDataVer();
+    persist();
+  }
+
+  // Без предела ожидания одно зависшее соединение останавливает всю синхронизацию.
+  var API_TIMEOUT = 30000;
+  var SLOW_API = [
+    [/^\/api\/kepler\/sync-range/, 900000],               // месяц раздач из облака
+    [/^\/api\/(update|backup|kepler|telegram)/, 300000]
+  ];
+  function timeoutFor(path) {
+    for (var i = 0; i < SLOW_API.length; i++) if (SLOW_API[i][0].test(path)) return SLOW_API[i][1];
+    return API_TIMEOUT;
+  }
+  function api(path, body, timeoutMs) {
+    var opts = body ? {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
-    } : {}).then(function (r) {
+    } : {};
+    var timer = null, timedOut = false;
+    if (root.AbortController) {
+      var ac = new root.AbortController();
+      opts.signal = ac.signal;
+      timer = setTimeout(function () { timedOut = true; ac.abort(); }, timeoutMs || timeoutFor(path));
+    }
+    var stop = function () { clearTimeout(timer); };
+    return fetch(path, opts).then(function (r) {
       return r.text().then(function (txt) {
         var j = {};
         try { j = txt ? JSON.parse(txt) : {}; } catch (e) { j = {}; }
@@ -282,8 +313,14 @@
         }
         return j;
       });
+    }).then(function (j) { stop(); return j; }, function (err) {
+      stop();
+      if (timedOut) throw new Error('Компьютер фермы не ответил вовремя — попробуйте ещё раз');
+      if (err && !err.status) throw new Error('Нет связи с компьютером фермы');
+      throw err;
     });
   }
+  function pullSince(rev) { return api('/api/sync?since=' + rev, null, rev > 0 ? 60000 : 180000); }
 
   var toastTimer = null;
   function toast(msg) {
@@ -354,16 +391,17 @@
   function syncSoon() { clearTimeout(syncTimer); syncTimer = setTimeout(sync, 700); }
 
   function applySyncResponse(res, fullReset) {
-    var changed = !!fullReset;
+    var changed = !!fullReset, kinds = [];
+    var touch = function (kind) { changed = true; if (kinds.indexOf(kind) < 0) kinds.push(kind); };
     var prevRev = state.rev, prevDbId = state.dbId, prevEpoch = state.epoch;
     (res.records || []).forEach(function (r) {
       if (state.outbox.indexOf(r.id) >= 0) return;          // своя неотправленная правка важнее
       var mine = state.recs[r.id];
       if (r.deleted) {
-        if (mine) { delete state.recs[r.id]; changed = true; }
+        if (mine) { delete state.recs[r.id]; touch(mine.kind); }
       } else if (!mine || mine.rev !== r.rev) {
         state.recs[r.id] = r;
-        changed = true;
+        touch(r.kind);
       }
     });
     var metaChanged = (res.rev !== prevRev) ||
@@ -377,10 +415,8 @@
     if (res.dbId) state.dbId = res.dbId;
     if (res.epoch !== undefined && res.epoch !== null) state.epoch = String(res.epoch);
     state.online = true;
-    if (changed) bumpDataVer();
-    if (!persist()) {
-      state.rev = prevRev;
-    }
+    if (fullReset) bumpDataVer(); else kinds.forEach(bumpDataVer);
+    persist();
     if (changed && onRemoteCallback) onRemoteCallback();
   }
 
@@ -407,12 +443,13 @@
     state.outbox = [];
     state.recs = {};
     state.rev = 0;
+    Mem.reset();
     state.lastPushError = '';
     state.dbId = newDbId || '';
     state.epoch = newEpoch !== undefined && newEpoch !== null ? String(newEpoch) : '';
     bumpDataVer();
     persist();
-    return api('/api/sync?since=0').then(function (full) {
+    return pullSince(0).then(function (full) {
       applySyncResponse(full, true);
     });
   }
@@ -424,6 +461,7 @@
       return Promise.resolve();
     }
     state.busy = true;
+    adoptPending();
     paintSync();
 
     // Сначала проверяем версию, dbId и epoch сервера — не отправляем outbox в чужую/устаревшую БД
@@ -454,7 +492,7 @@
       var sending = state.outbox.slice();
       var sentStamp = {};
       sending.forEach(function (id) { if (state.recs[id]) sentStamp[id] = state.recs[id].updatedAt; });
-      var sanitizedTried = {};
+      var sanitizedTried = {}, mergedCnt = 0;
 
       var isRecordRejectErr = function (err) {
         return Boolean(err && (err.status === 400 || err.status === 413 || err.status === 422));
@@ -467,14 +505,26 @@
         var pushBody = { records: recsToSend };
         if (state.dbId) pushBody.expectedDbId = state.dbId;
         if (state.epoch) pushBody.expectedEpoch = state.epoch;
-        return api('/api/push', pushBody).then(function (res) {
+        return api('/api/push', pushBody, 60000).then(function (res) {
           var savedList = Array.isArray(res.saved) ? res.saved : [];
-          savedList.forEach(function (s) { if (state.recs[s.id]) state.recs[s.id].rev = s.rev; });
+          savedList.forEach(function (s) {
+            var mine = state.recs[s.id];
+            if (!mine) return;
+            var editedSince = ids.indexOf(s.id) >= 0 && sentStamp[s.id] !== mine.updatedAt;
+            if (!s.data) mine.rev = s.rev;
+            else if (!editedSince) {
+              // Сервер объединил правку с чужой. Новый объект, а не правка старого: на старый может смотреть открытая форма.
+              state.recs[s.id] = { id: mine.id, kind: mine.kind, data: s.data, rev: s.rev, updatedAt: mine.updatedAt, author: mine.author, deleted: false };
+              mergedCnt++;
+            }
+            // Иначе запись успели изменить ещё раз — ревизия остаётся прежней, и сервер объединит её снова.
+          });
           var confirmed = savedList.map(function (s) { return s.id; });
           state.outbox = state.outbox.filter(function (id) {
             return confirmed.indexOf(id) < 0 || (state.recs[id] && sentStamp[id] !== state.recs[id].updatedAt);
           });
           _removePushErrorByIds(confirmed);
+          if (mergedCnt) bumpDataVer();
           if (res.dbId) state.dbId = res.dbId;
           if (res.epoch !== undefined && res.epoch !== null) state.epoch = String(res.epoch);
           persist();
@@ -538,6 +588,7 @@
       };
 
       var step = sending.length ? pushAllChunks().then(function (stats) {
+        if (mergedCnt && onRemoteCallback) onRemoteCallback();
         if (stats.rejected > 0) {
           state.online = true;
           lastToastedErr = '';
@@ -563,7 +614,9 @@
 
       return step.then(function (flag) {
         if (flag && flag.aborted) return;
-        return api('/api/sync?since=' + state.rev).then(function (res) {
+        return pullSince(state.rev).then(function (res) {
+          // Программу на компьютере обновили, а вкладка осталась прежней: до обновления страницы она больше ничего не отправит.
+          if (res.version) state.info.version = res.version;
           var dbChanged = Boolean(res.dbId && state.dbId && res.dbId !== state.dbId);
           var epochChanged = Boolean(res.epoch && state.epoch && String(res.epoch) !== String(state.epoch));
           var revDropped = typeof res.rev === 'number' && res.rev < state.rev;
@@ -693,75 +746,116 @@
   }
 
   function settings() {
-    if (!memo.settingsJson || memo.settingsVer !== dataVer) {
-      memo.settingsJson = JSON.stringify(_buildSettings());
-      memo.settingsVer = dataVer;
-    }
+    if (!memo.settingsJson) memo.settingsJson = JSON.stringify(_buildSettings());
     return JSON.parse(memo.settingsJson);
   }
 
-  function _memoList(key, fn) {
-    if (memo.ver !== dataVer) { memo.ver = dataVer; memo.lists = {}; }
-    if (!memo.lists[key]) memo.lists[key] = fn();
-    return memo.lists[key].slice();
+  function _memoList(key, kind, fn) {
+    if (!memo.lists) memo.lists = {};
+    if (!memo.lists[key]) memo.lists[key] = { kind: kind, items: fn() };
+    return memo.lists[key].items.slice();
   }
 
   function saveSettings(st) { save({ id: 'settings', kind: 'settings', data: st }); }
+  // Порядок «от новых к старым» для дат и отметок времени: сравнение строк втрое быстрее localeCompare.
+  function newer(a, b) { a = String(a || ''); b = String(b || ''); return a < b ? 1 : (a > b ? -1 : 0); }
   function list(kind) {
-    return _memoList('raw:' + kind, function () {
-      return Object.keys(state.recs).map(function (k) { return state.recs[k]; }).filter(function (r) { return r.kind === kind && !r.deleted; });
+    return _memoList('raw:' + kind, kind, function () {
+      if (!memo.byKind) {
+        memo.byKind = {};
+        Object.keys(state.recs).forEach(function (k) {
+          var r = state.recs[k];
+          if (!r.deleted) (memo.byKind[r.kind] = memo.byKind[r.kind] || []).push(r);
+        });
+      }
+      return memo.byKind[kind] || [];
     });
   }
   function sessions() {
-    return _memoList('sessions', function () {
+    return _memoList('sessions', 'session', function () {
       return list('session').sort(function (a, b) {
-        return (b.data.date || '').localeCompare(a.data.date || '') || (b.data.createdAt || '').localeCompare(a.data.createdAt || '');
+        return newer(a.data.date, b.data.date) || newer(a.data.createdAt, b.data.createdAt);
       });
     });
   }
   function intakes() {
-    return _memoList('intakes', function () {
+    return _memoList('intakes', 'intake', function () {
       return list('intake').sort(function (a, b) {
-        return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.group || '').localeCompare(b.data.group || '');
+        return newer(a.data.date, b.data.date) || (a.data.group || '').localeCompare(b.data.group || '');
       });
     });
   }
   function manures() {
-    return _memoList('manures', function () {
+    return _memoList('manures', 'manure', function () {
       return list('manure').sort(function (a, b) {
-        return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.group || '').localeCompare(b.data.group || '');
+        return newer(a.data.date, b.data.date) || (a.data.group || '').localeCompare(b.data.group || '');
       });
     });
   }
   function walks() {
-    return _memoList('walks', function () {
+    return _memoList('walks', 'walk', function () {
       return list('walk').sort(function (a, b) {
-        return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.group || '').localeCompare(b.data.group || '') ||
-          String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+        return newer(a.data.date, b.data.date) || (a.data.group || '').localeCompare(b.data.group || '') ||
+          newer(a.updatedAt, b.updatedAt);
       });
     });
   }
   function dms() {
-    return _memoList('dms', function () {
+    return _memoList('dms', 'dm', function () {
       return list('dm').sort(function (a, b) {
-        return (b.data.date || '').localeCompare(a.data.date || '') || (a.data.feed || '').localeCompare(b.data.feed || '') ||
-          String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+        return newer(a.data.date, b.data.date) || (a.data.feed || '').localeCompare(b.data.feed || '') ||
+          newer(a.updatedAt, b.updatedAt);
       });
     });
   }
   function events() {
-    return _memoList('events', function () {
+    return _memoList('events', 'event', function () {
       return list('event').sort(function (a, b) {
-        return (b.data.date || '').localeCompare(a.data.date || '') || String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+        return newer(a.data.date, b.data.date) || newer(a.updatedAt, b.updatedAt);
       });
     });
   }
   function keplerDays() {
-    return _memoList('keplerDays', function () {
+    return _memoList('keplerDays', 'kepler_day', function () {
       return list('kepler_day').sort(function (a, b) {
-        return (b.data.date || '').localeCompare(a.data.date || '');
+        return newer(a.data.date, b.data.date);
       });
     });
+  }
+  // График смен: одна запись на сутки, crew = {миксер: механизатор}.
+  function shifts() {
+    return _memoList('shifts', 'shift', function () {
+      return list('shift').sort(function (a, b) { return newer(a.data.date, b.data.date); });
+    });
+  }
+  function shiftCrew() {
+    if (!memo.shiftCrew) memo.shiftCrew = T.shiftCrewMap(shifts());
+    return memo.shiftCrew;
+  }
+  function shiftOper(date, mixer) { return T.shiftOperFor(shiftCrew(), date, mixer); }
+  // items: [{date, mixer, oper}]; пустой oper снимает назначение. Возвращает число изменённых смен.
+  function setShifts(items) {
+    var byDate = {}, dirty = {}, changed = 0;
+    (items || []).forEach(function (it) {
+      if (!it || !it.date || !it.mixer) return;
+      if (!byDate[it.date]) {
+        var ex = state.recs['shift_' + it.date];
+        byDate[it.date] = Object.assign({}, (ex && !ex.deleted && ex.data && ex.data.crew) || {});
+      }
+      var crew = byDate[it.date], mk = T.mixerKey(it.mixer), op = String(it.oper || '').trim(), prev = '';
+      Object.keys(crew).forEach(function (k) {
+        if (T.mixerKey(k) === mk) { prev = crew[k]; delete crew[k]; }
+      });
+      if (op) crew[String(it.mixer).trim()] = op;
+      if (prev !== op) { changed++; dirty[it.date] = true; }
+    });
+    var batch = [];
+    Object.keys(byDate).forEach(function (d) {
+      if (!dirty[d]) return;
+      batch.push({ id: 'shift_' + d, kind: 'shift', data: { date: d, crew: byDate[d] } });
+    });
+    if (batch.length) saveBatch(batch);
+    return changed;
   }
   function findFeed(name) {
     if (!name) return null;
@@ -951,8 +1045,7 @@
     return best;
   }
   function allData() {
-    if (!memo.allData || memo.allDataVer !== dataVer) {
-      memo.allDataVer = dataVer;
+    if (!memo.allData) {
       memo.allData = {
         sessions: list('session').map(function (r) { return r.data; }),
         intakes: list('intake').map(function (r) { return r.data; }),
@@ -960,7 +1053,9 @@
         manures: list('manure').map(function (r) { return r.data; }),
         dms: list('dm').map(function (r) { return r.data; }),
         events: list('event').map(function (r) { return Object.assign({ id: r.id }, r.data || {}); }),
-        keplerDays: list('kepler_day').map(function (r) { return r.data; })
+        keplerDays: list('kepler_day').map(function (r) { return r.data; }),
+        shifts: list('shift').map(function (r) { return r.data; }),
+        intakeCalcs: intakeAllCalc()
       };
     }
     return memo.allData;
@@ -983,7 +1078,7 @@
     return state.recs[id] && !state.recs[id].deleted ? state.recs[id] : (state.draft && state.draft.id === id ? state.draft : null);
   }
   function intakeAllCalc() {
-    if (!memo.intakeAll || memo.intakeAllVer !== dataVer) {
+    if (!memo.intakeAll) {
       var st = settings();
       var all = T.intakeAll(list('intake').map(function (r) { return r.data; }), st);
       var byDG = {};
@@ -991,10 +1086,22 @@
         if (c && c.row && c.row.date && c.row.group) byDG[c.row.date + '|' + c.row.group] = c;
       });
       memo.intakeAll = all;
+      memo.intakeById = {};
+      list('intake').forEach(function (r, i) { memo.intakeById[r.id] = all[i]; });
       memo.intakeByDG = byDG;
-      memo.intakeAllVer = dataVer;
     }
     return memo.intakeAll;
+  }
+  // Расчёт записи потребления вместе со средними по соседним дням.
+  function intakeCalcOf(rec) {
+    intakeAllCalc();
+    return memo.intakeById[rec.id];
+  }
+  // Диагностика нужна и экрану, и счётчику в меню — считается один раз на каждую версию данных.
+  function diagnose(days, today) {
+    var key = 'diag|' + days + '|' + today;
+    if (!memo[key]) memo[key] = T.diagnoseFarm(allData(), settings(), { days: days, today: today });
+    return memo[key];
   }
   function intakeFor(date, group) {
     if (!date || !group) return null;
@@ -1208,16 +1315,24 @@
     if (T.isNum(nextMax) && nextMax > 0) nextSpec.maxKg = Math.round(nextMax);
     if (nextSpec.volumeM3 || nextSpec.maxKg) st.mixerSpecs[newN] = nextSpec;
     else delete st.mixerSpecs[newN];
-    var changed = [];
+    var changed = [], oldKey = T.mixerKey(oldN);
     if (newN !== oldN) {
       ['session', 'intake'].forEach(function (k) {
         list(k).forEach(function (r) {
-          if ((r.data || {}).mixer === oldN) {
+          if ((r.data || {}).mixer && T.mixerKey(r.data.mixer) === oldKey) {
             var c = _cloneRec(r);
             c.data.mixer = newN;
             changed.push(c);
           }
         });
+      });
+      list('shift').forEach(function (r) {
+        var was = Object.keys((r.data || {}).crew || {}).filter(function (k) { return T.mixerKey(k) === oldKey; })[0];
+        if (was === undefined) return;
+        var c = _cloneRec(r), oper = c.data.crew[was];
+        delete c.data.crew[was];
+        c.data.crew[newN] = oper;
+        changed.push(c);
       });
     }
     changed.unshift({ id: 'settings', kind: 'settings', data: st, updatedAt: new Date().toISOString(), author: state.user || '' });
@@ -1340,6 +1455,11 @@
   }
 
   root.Store = {
+    ready: ready,
+    putServerRec: putServerRec,
+    resetTo: resetAndFullPull,
+    revOf: function (id) { var r = state.recs[id]; return (r && typeof r.rev === 'number' && r.rev > 0) ? r.rev : undefined; },
+    flushStorage: Mem.flush,
     NEED_SERVER: NEED_SERVER,
     compareVer: compareVer,
     dataVer: function () { return dataVer; },
@@ -1374,6 +1494,10 @@
     dms: dms,
     events: events,
     keplerDays: keplerDays,
+    shifts: shifts,
+    shiftCrew: shiftCrew,
+    shiftOper: shiftOper,
+    setShifts: setShifts,
     findFeed: findFeed,
     upsertFeed: upsertFeed,
     updateFeedRationDm: updateFeedRationDm,
@@ -1386,6 +1510,8 @@
     walkAfter: walkAfter,
     getRec: getRec,
     intakeAllCalc: intakeAllCalc,
+    intakeCalcOf: intakeCalcOf,
+    diagnose: diagnose,
     intakeFor: intakeFor,
     ensureInList: ensureInList,
     setGroupType: setGroupType,

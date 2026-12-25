@@ -50,3 +50,5 @@ def telegram_send(text, png):
         except Exception:
             pass
         raise RuntimeError('Telegram: %s' % (desc or ('HTTP %s' % e.code)))
+    except (OSError, ValueError):
+        raise RuntimeError('Нет связи с Telegram — проверьте интернет на компьютере фермы.')

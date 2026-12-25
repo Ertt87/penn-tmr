@@ -14,7 +14,9 @@
     'manure': ['manure', V.viewManure],
     'dm': ['dm', V.viewDm],
     'add': ['add', V.viewAdd],
-    'summary': ['summary', V.viewSummary],
+    'summary': ['summary', V.viewCompare],
+    'compare': ['summary', V.viewCompare],
+    'shifts': ['shifts', V.viewShifts],
     'diag': ['diag', V.viewDiag],
     'settings': ['settings', V.viewSettings],
     'help': ['help', V.viewHelp]
@@ -36,7 +38,8 @@
     dm: 'СВ кормов — Анализ кормления',
     group: 'Группы — Анализ кормления',
     history: 'Журнал — Анализ кормления',
-    summary: 'Сводка — Анализ кормления',
+    summary: 'Сравнение групп — Анализ кормления',
+    shifts: 'График смен — Анализ кормления',
     diag: 'Диагностика МТФ — Анализ кормления',
     settings: 'Настройки — Анализ кормления',
     help: 'Методика — Анализ кормления'
@@ -50,7 +53,7 @@
     var phone = root.innerWidth < 900;
     U.$$('#nav a').forEach(function (a) {
       var k = a.dataset.nav;
-      var on = k === navKey || (phone && k === 'add' && /^(edit|intake|manure|dm|walk)$/.test(navKey)) ||
+      var on = k === navKey || (phone && k === 'add' && /^(edit|intake|manure|dm|walk|shifts)$/.test(navKey)) ||
         (phone && k === 'history' && (navKey === 'summary' || navKey === 'diag'));
       a.classList.toggle('is-on', on);
       if (on) a.setAttribute('aria-current', 'page');
@@ -136,9 +139,8 @@
         bDm.hidden = true;
       }
     }
-    if (bDiag && root.TMR && typeof root.TMR.diagnoseFarm === 'function') {
-      var stD = S.settings();
-      var diagRes = root.TMR.diagnoseFarm(S.allData(), stD, { days: 14, today: U.todayIso() });
+    if (bDiag) {
+      var diagRes = S.diagnose(14, U.todayIso());
       var badRoots = (diagRes.roots || []).filter(function (r) { return r.level === 'bad'; }).length;
       var warnRoots = (diagRes.roots || []).filter(function (r) { return r.level === 'warn'; }).length;
       if (badRoots > 0) {
@@ -207,6 +209,9 @@
       if (key === 'help' && parts[1] && V.setHelpTab) {
         V.setHelpTab(decodeId(parts[1]));
       }
+      if (key === 'shifts' && parts[1] && V.setShiftMonth) {
+        V.setShiftMonth(decodeId(parts[1]));
+      }
       if (key === 'diag' && V.setDiagTab) {
         V.setDiagTab(parts[1] ? decodeId(parts[1]) : 'diag');
       }
@@ -260,6 +265,7 @@
   };
 
   root.addEventListener('hashchange', function () {
+    if (!renderSeq) return;                                  // память браузера ещё читается
     if (revertingHash) { revertingHash = false; return; }
     if (V.isDirty() && !confirm('Есть несохранённые данные. Уйти без сохранения?')) {
       revertingHash = true;
@@ -269,7 +275,7 @@
     render(false);
   });
 
-  root.addEventListener('online', S.sync);
+  root.addEventListener('online', function () { if (renderSeq) S.sync(); });
   root.addEventListener('pagehide', function () { V.flushEdit(); S.sendBeaconNow(); });
   root.addEventListener('beforeunload', function (e) {
     V.flushEdit();
@@ -279,7 +285,7 @@
       e.returnValue = '';
     }
   });
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) S.sync({ silent: true }); });
+  document.addEventListener('visibilitychange', function () { if (renderSeq && !document.hidden) S.sync({ silent: true }); });
 
   var lastWide = root.innerWidth >= 900, lastCols = root.innerWidth >= 1060, resizeTimer = null;
   root.addEventListener('resize', function () {
@@ -322,6 +328,7 @@
       S.toast('Отклонено сервером записей: ' + peList.length + '. Причина: ' + (peList[0].error || 'см. Настройки'));
       return;
     }
+    if (!renderSeq) return;
     S.sync().then(function () {
       var peAfter = S.pushErrors ? S.pushErrors() : [];
       if (peAfter.length > 0) {
@@ -336,12 +343,18 @@
     });
   };
 
-  setInterval(function () { S.sync({ silent: true }); }, 20000);
+  function start() {
+    S.paintSync();
+    render(false);
+    setInterval(function () { S.sync({ silent: true }); }, 20000);
+    Promise.resolve(S.sync()).then(function () { updateNavBadges(); });
+  }
+
   S.api('/api/info').then(function (i) {
     S.state.info = i;
     S.paintSync();
     updateNavBadges();
-    if (/^#\/(s|settings|intake|diag)(\/|$)/.test(location.hash) && !isEditingInView() && !V.isDirty()) render(true);
+    if (renderSeq && /^#\/(s|settings|intake|diag)(\/|$)/.test(location.hash) && !isEditingInView() && !V.isDirty()) render(true);
   }).catch(function () { /* нет связи — обойдёмся */ });
 
   if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
@@ -357,7 +370,5 @@
     }).catch(function () { /* не критично */ });
   }
 
-  S.paintSync();
-  render(false);
-  Promise.resolve(S.sync()).then(updateNavBadges);
+  S.ready.then(start);
 })(window);

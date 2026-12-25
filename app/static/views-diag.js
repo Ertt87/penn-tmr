@@ -19,7 +19,10 @@
 
   var kOper = 'all';
   var kMixer = 'all';
-  var kBoardMode = 'oper';    // 'oper' | 'mixer'
+  var kBoardMode = 'shift';   // 'shift' | 'oper' | 'mixer'
+  var kDays = 14;             // 7 | 14 | 30 — окно вкладки кормоцеха
+  var kDate = '';             // выбранная смена
+  var kAllShifts = false;
   var kOnlyBadBatches = true;
   var kExpandedBatchId = null;
   var kForceTierA = false;
@@ -46,7 +49,7 @@
       if (c.sift) incDots.push('<i class="dc-dot ' + (c.sift.c.unif === 'Неоднородно' ? 'is-bad' : 'is-sift') + '" title="Просев: CV ' + T.fix(c.sift.c.worst, 1) + '%"></i>');
       if (c.walk) incDots.push('<i class="dc-dot ' + (c.walk.c.level !== 'good' ? 'is-warn' : 'is-good') + '" title="Обход группы"></i>');
       if (c.manure) incDots.push('<i class="dc-dot ' + (c.manure.c.verdict !== 'В норме' || c.manure.c.starchHigh ? 'is-bad' : 'is-good') + '" title="Промывка навоза"></i>');
-      if (metric === 'status') return { cls: 'is-empty', txt: 'ост.?', dots: incDots.join('') };
+      if (metric === 'status') return { cls: 'is-empty', txt: c.refNone ? 'не взв.' : 'ост.?', dots: incDots.join('') };
       if (metric === 'mixer') {
         var mTxt = T.isNum(c.fillPct) ? T.fmt(c.fillPct, 0) + '%' : '—';
         var mCls = !T.isNum(c.fillPct) ? 'is-empty' : ((c.fillPct > 95 || c.fillPct < 30) ? 'is-bad' : ((c.fillPct > 85 || c.fillPct < 40) ? 'is-warn' : 'is-good'));
@@ -89,7 +92,7 @@
   function renderInspector(c, diag, st) {
     if (!c) return '<div class="card empty"><b>Выберите ячейку матрицы</b>Нажмите на любой день группы в таблице, чтобы увидеть причины, замеры и ссылки.</div>';
     var badgeCls = c.status === 'confounder' ? '' : (c.status === 'bad' ? 'bad' : ((c.status === 'warn' || c.status === 'incomplete') ? 'warn' : (c.status === 'good' ? 'good' : '')));
-    var badgeTxt = c.status === 'confounder' ? 'конфаундер' : (c.status === 'bad' ? 'критично' : (c.status === 'warn' ? 'проверить' : (c.status === 'incomplete' ? 'ожидаются остатки' : (c.status === 'good' ? 'в норме' : 'нет замеров'))));
+    var badgeTxt = c.status === 'confounder' ? 'конфаундер' : (c.status === 'bad' ? 'критично' : (c.status === 'warn' ? 'проверить' : (c.status === 'incomplete' ? (c.refNone ? 'не взвешивали' : 'ожидаются остатки') : (c.status === 'good' ? 'в норме' : 'нет замеров'))));
     var nearEvs = (diag.events || []).filter(function (ev) {
       var df = T.dayNum(c.date) - T.dayNum(ev.date);
       return df >= 0 && df <= 3 && (!ev.groups || !ev.groups.length || ev.groups.indexOf(c.group) >= 0);
@@ -101,8 +104,9 @@
       why = c.qualityNote + ' Исключено фильтром конфаундеров — не является сбоем корма или миксера.';
       whyCls = '';
     } else if (c.status === 'incomplete') {
-      why = 'Раздача внесена, но остатки не указаны — потребление СВ не рассчитано. Внесите утренние остатки.';
-      whyCls = 'warn';
+      why = c.refNone ? 'В этот день остатки не взвешивали — потребление СВ не рассчитано, день не входит в средние.'
+        : 'Раздача внесена, но остатки не указаны — потребление СВ не рассчитано. Внесите утренние остатки.';
+      whyCls = c.refNone ? '' : 'warn';
     } else if (c.confidence > 0 && c.confidence < 55 && T.isNum(c.dmiDev) && c.dmiDev <= -5) {
       why = (c.qualityNote || 'Данные основаны на неполных снимках или оценочной выгрузке Kepler.') + ' Проверьте исходные цифры в Kepler.';
       whyCls = 'warn';
@@ -144,7 +148,7 @@
         return '<div class="alert-row warn"><span class="alert-txt"><b>' + esc(shortDate(ev.date)) + ' · ' + esc(T.EVENT_TYPE_LABEL[ev.eventType] || ev.eventType) + ':</b> ' + esc(ev.title) + '</span></div>';
       }).join('') + '</div>' : '') +
       '<div class="actions" style="margin-top:12px">' +
-        (c.hasIntakeNoRef ? '<a class="btn btn-sm btn-primary" href="#/intake/refs" data-insp-refs="' + esc(c.date) + '">Внести остатки →</a>' : '') +
+        (c.hasIntakeNoRef && !c.refNone ? '<a class="btn btn-sm btn-primary" href="#/intake/refs" data-insp-refs="' + esc(c.date) + '">Внести остатки →</a>' : '') +
         '<a class="btn btn-sm" href="#/group/' + encodeURIComponent(c.group) + '">Карточка группы →</a>' +
         '<button type="button" class="btn btn-sm" data-insp-fix="' + esc(c.group) + '|' + esc(c.date) + '">＋ Записать меру</button>' +
       '</div></div>';
@@ -183,7 +187,7 @@
     }
 
     var rootsSection = '<section class="diag-sec"><div class="sec-head"><div><h2>Коренные причины (по потерям кг СВ/сут)</h2>' +
-      '<p class="muted small" style="margin:2px 0 0">Суммарный риск на ' + esc(T.ruDate(diag.anchorDate || todayIso())) + ': <b>−' + diag.totalLostDmKg + '\u00A0кг СВ/сут</b>' +
+      '<p class="muted small" style="margin:2px 0 0">Суммарный риск на ' + esc(T.ruDate(diag.anchorDate || todayIso())) + ': <b>' + (diag.totalLostDmKg > 0 ? '−' : '') + diag.totalLostDmKg + '\u00A0кг СВ/сут</b>' +
       (diag.totalMilkRiskKg > 0 ? ' (~' + diag.totalMilkRiskKg + '\u00A0кг молока/сут)' : '') +
       (diag.peakLostDmKg > diag.totalLostDmKg ? ' · пик периода: −' + diag.peakLostDmKg + '\u00A0кг (' + esc(shortDate(diag.peakLostDate)) + ')' : '') +
       (diag.confounders.length ? ' · исключено перегруппировок: ' + diag.confounders.length : '') + '</p></div>' +
@@ -191,9 +195,9 @@
       (roots.length ? '<div class="rc-grid">' + roots.map(function (rc) {
         var on = activeRootId === rc.id;
         var tCls = rc.level === 'bad' ? 'bad' : (rc.level === 'warn' ? 'warn' : '');
-        return '<div class="card rc-card ' + tCls + (on ? ' is-on' : '') + '" data-rc="' + esc(rc.id) + '" tabindex="0" role="button">' +
+        return '<div class="card rc-card ' + tCls + (on ? ' is-on' : '') + '" data-rc="' + esc(rc.id) + '">' +
           '<div class="rc-top"><span class="tag ' + tCls + '">' + esc(rc.kind) + '</span><span class="small muted">дост. ' + rc.confidence + '%</span></div>' +
-          '<h3>' + esc(rc.title) + '</h3>' +
+          '<h3><button type="button" class="card-btn" aria-pressed="' + on + '">' + esc(rc.title) + '</button></h3>' +
           (rc.lostDmKg > 0 ? '<div class="rc-loss">Потери: −' + rc.lostDmKg + '\u00A0кг СВ/сут' + (rc.milkRiskKg ? ' · риск ~' + rc.milkRiskKg + '\u00A0кг молока' : '') + '</div>' : '') +
           '<p class="small">' + esc(rc.chain) + '</p>' +
           '<div class="rc-proof"><b>Проверка:</b> ' + esc(rc.diffProof) + '</div>' +
@@ -327,6 +331,7 @@
     var svgW = 540, svgH = 210, padL = 42, padR = 14, padT = 18, padB = 26;
     var plotW = svgW - padL - padR, plotH = svgH - padT - padB;
     var yOf = function (m) { return padT + (90 - Math.max(-90, Math.min(90, m))) / 180 * plotH; };
+    var many = series.length > 16, bw = many ? 5 : 8, lblEach = Math.ceil(series.length / 12);
     var bars = series.map(function (pt, idx) {
       var x = padL + (series.length > 1 ? idx / (series.length - 1) * (plotW - 28) + 14 : plotW / 2);
       var y0 = yOf(0), y1 = yOf(pt.delayT1 || 0), h1 = Math.max(3, Math.abs(y1 - y0));
@@ -335,11 +340,11 @@
       var c2 = pt.missedT2 ? 'var(--bad)' : (Math.abs(pt.delayT2) > 30 ? 'var(--corn)' : 'var(--green-2)');
       var tip = shortDate(pt.date) + ' · ' + pt.groupLabel + ': 1-я ' + (pt.delayT1 >= 0 ? '+' : '') + pt.delayT1 + 'м' +
         (pt.missedT2 ? ', ПРОПУСК 2-й!' : (pt.t2 ? ', 2-я ' + (pt.delayT2 >= 0 ? '+' : '') + pt.delayT2 + 'м' : ''));
-      return '<g class="ch-pt" data-tip="' + esc(tip) + '">' +
-        '<rect x="' + (x - 9).toFixed(1) + '" y="' + Math.min(y0, y1).toFixed(1) + '" width="8" height="' + h1.toFixed(1) + '" rx="2" fill="' + c1 + '"/>' +
-        (pt.t2 || pt.missedT2 ? '<rect x="' + (x + 1).toFixed(1) + '" y="' + Math.min(y0, y2).toFixed(1) + '" width="8" height="' + h2.toFixed(1) + '" rx="2" fill="' + c2 + '" opacity="0.85"/>' : '') +
+      return '<g class="ch-pt" tabindex="0" data-tip="' + esc(tip) + '">' +
+        '<rect x="' + (x - bw - 1).toFixed(1) + '" y="' + Math.min(y0, y1).toFixed(1) + '" width="' + bw + '" height="' + h1.toFixed(1) + '" rx="2" fill="' + c1 + '"/>' +
+        (pt.t2 || pt.missedT2 ? '<rect x="' + (x + 1).toFixed(1) + '" y="' + Math.min(y0, y2).toFixed(1) + '" width="' + bw + '" height="' + h2.toFixed(1) + '" rx="2" fill="' + c2 + '" opacity="0.85"/>' : '') +
         (pt.missedT2 ? '<text x="' + x.toFixed(1) + '" y="14" text-anchor="middle" font-size="12" font-weight="bold" fill="var(--bad)">✕2</text>' : '') +
-        '<text x="' + x.toFixed(1) + '" y="' + (svgH - 6) + '" text-anchor="middle" font-size="12" fill="var(--muted)">' + esc(shortDate(pt.date)) + '</text></g>';
+        ((series.length - 1 - idx) % lblEach === 0 ? '<text x="' + x.toFixed(1) + '" y="' + (svgH - 6) + '" text-anchor="middle" font-size="12" fill="var(--muted)">' + esc(shortDate(pt.date)) + '</text>' : '') + '</g>';
     }).join('');
     return '<svg viewBox="0 0 ' + svgW + ' ' + svgH + '" style="width:100%;height:auto">' +
       '<rect x="' + padL + '" y="' + yOf(30).toFixed(1) + '" width="' + plotW + '" height="' + (yOf(-30) - yOf(30)).toFixed(1) + '" fill="rgba(34,107,65,0.1)"/>' +
@@ -349,6 +354,80 @@
       '<text x="14" y="' + (yOf(0) + 4).toFixed(1) + '" font-size="12" fill="var(--muted)">0</text>' +
       '<text x="4" y="' + (yOf(-30) + 4).toFixed(1) + '" font-size="12" fill="var(--muted)">-30</text>' +
       bars + '</svg>';
+  }
+
+  // Группы, которым возили оба миксера, в сравнение людей не входят: непонятно, чья это работа.
+  function boardRows(ks) {
+    if (kBoardMode === 'shift') return ks.boardShift;
+    if (kBoardMode === 'mixer') return ks.boardMixer;
+    return ks.boardCrew.filter(function (r) { return r.mixer.indexOf(',') < 0; });
+  }
+
+  // Доска смен: каждая смена / механизаторы внутри одного миксера / миксеры целиком.
+  function renderShiftBoard(ks, st, isTierB) {
+    var modes = [['shift', 'Каждая смена'], ['oper', 'Механизаторы'], ['mixer', 'Миксеры']];
+    var rows = boardRows(ks);
+    var fb = ks.fallbackFromIntake;
+    var pctCell = function (v, lim) { return '<td class="' + (T.isNum(v) && T.isNum(lim) && v < lim ? 'bad' : '') + '">' + (T.isNum(v) ? v + '\u00A0%' : '—') + '</td>'; };
+    var cols = [
+      { h: fb ? 'Групп' : 'Замесов', t: fb ? 'Строк ведомости: группа за сутки' : 'Число замесов', f: function (r) { return '<td>' + r.n + '</td>'; }, has: true },
+      { h: 'Роздано, т', f: function (r) { return '<td>' + T.fix(r.kg / 1000, 1) + '</td>'; }, has: true },
+      { h: 'Ср. загрузка', t: 'Средний % загрузки миксера', k: 'avgFill', f: function (r) {
+        var lv = T.isNum(r.avgFill) ? T.mixerFillStatus(r.avgFill, st).level : '';
+        return '<td class="' + (lv === 'good' ? '' : lv) + '">' + (T.isNum(r.avgFill) ? r.avgFill + '\u00A0%' : '—') + '</td>';
+      } },
+      { h: 'В норме 40–85\u00A0%', t: 'Доля замесов с загрузкой миксера 40–85 %', k: 'fillPct', f: function (r) { return pctCell(r.fillPct); } },
+      { h: isTierB ? 'Дозировка' : 'Точность раздачи', t: isTierB ? 'Доля компонентов в допуске' : 'Доля раздач с отклонением от плана до 3 %', k: 'accPct', f: function (r) { return pctCell(r.accPct, 70); } },
+      { h: 'График ±30\u00A0м', t: 'Доля раздач вовремя', k: 'schedPct', f: function (r) { return pctCell(r.schedPct); } },
+      { h: 'Баланс ±2\u00A0%', t: 'Загружено и выгружено сошлось в пределах 2 %', k: 'residPct', f: function (r) { return pctCell(r.residPct); } },
+      { h: 'CV просева', t: 'Средний CV по просевам этих смен', k: 'avgCv', f: function (r) {
+        return '<td class="' + (T.isNum(r.avgCv) && r.avgCv > st.p.cvLimit ? 'bad' : '') + '">' + (T.isNum(r.avgCv) ? T.fix(r.avgCv, 1) + '\u00A0%' : '—') + '</td>';
+      } }
+    ].filter(function (c) { return c.has || rows.some(function (r) { return T.isNum(r[c.k]); }); });
+
+    var pickAttrs = function (r) {
+      var sel = kBoardMode === 'shift' ? (kDate === r.date && kMixer === r.mixer)
+        : (kBoardMode === 'mixer' ? (kMixer === r.key && kOper === 'all') : (kOper === r.oper && kMixer === r.mixer));
+      return ' data-kbpick="' + rows.indexOf(r) + '" tabindex="0" class="kb-row' + (sel ? ' is-sel' : '') + '"';
+    };
+    var operTxt = function (r) {
+      if (r.oper === '—' && r.mixer.indexOf(',') >= 0) return '<span class="muted">два миксера</span>';
+      return r.oper === '—' ? '<a class="t-warn" href="#/shifts/' + esc(r.date.slice(0, 7)) + '">не указан</a>' : esc(r.oper);
+    };
+    var cells = function (r) { return cols.map(function (c) { return c.f(r); }).join(''); };
+    var headCells = cols.map(function (c) { return '<th' + (c.t ? ' title="' + esc(c.t) + '"' : '') + '>' + esc(c.h) + '</th>'; }).join('');
+    var head = '', body = '';
+    if (kBoardMode === 'shift') {
+      var LIM = 20, vis = kAllShifts ? rows : rows.slice(0, LIM);
+      head = '<th class="l">Дата</th><th class="l">Миксер</th><th class="l">Механизатор</th>' + headCells;
+      body = vis.map(function (r) {
+        return '<tr' + pickAttrs(r) + '><td class="l"><b>' + esc(shortDate(r.date)) + '</b></td><td class="l">' + esc(r.mixer) + '</td><td class="l">' + operTxt(r) + '</td>' + cells(r) + '</tr>';
+      }).join('') + (rows.length > vis.length ? '<tr><td colspan="' + (cols.length + 3) + '" class="l"><button type="button" class="link-pill" id="k-all-shifts">Показать все смены (' + rows.length + ')</button></td></tr>' : '');
+    } else if (kBoardMode === 'mixer') {
+      head = '<th class="l">Миксер</th><th>Смен</th>' + headCells;
+      body = rows.map(function (r) { return '<tr' + pickAttrs(r) + '><td class="l"><b>' + esc(r.key) + '</b></td><td>' + r.shifts + '</td>' + cells(r) + '</tr>'; }).join('');
+    } else {
+      head = '<th class="l">Механизатор</th><th>Смен</th>' + headCells;
+      var lastMx = null;
+      body = rows.map(function (r) {
+        var sep = r.mixer !== lastMx ? '<tr class="kb-sep"><td class="l" colspan="' + (cols.length + 2) + '">' + esc(r.mixer) + '</td></tr>' : '';
+        lastMx = r.mixer;
+        return sep + '<tr' + pickAttrs(r) + '><td class="l"><b>' + operTxt(r) + '</b>' +
+          (r.shifts < 3 && r.oper !== '—' ? ' <span class="tag" title="Меньше трёх смен — выводы делать рано">мало смен</span>' : '') + '</td><td>' + r.shifts + '</td>' + cells(r) + '</tr>';
+      }).join('');
+    }
+    var noName = ks.boardShift.filter(function (r) { return r.oper === '—' && r.mixer.indexOf(',') < 0; });
+    var firstNoName = noName.length ? noName[noName.length - 1].date : '';
+    return '<div class="card" id="k-board"><div class="card-head"><div><h2>Работа по сменам</h2>' +
+      '<small class="muted">' + (kBoardMode === 'oper' ? 'Люди сравниваются внутри одного миксера: у миксеров разные рационы и объём.' : 'Нажмите строку, чтобы увидеть её замесы ниже.') + '</small></div>' +
+      '<div class="seg" style="flex:0 0 auto">' + modes.map(function (m) {
+        return '<button type="button" data-kbmode="' + m[0] + '"' + (kBoardMode === m[0] ? ' class="is-on"' : '') + ' aria-pressed="' + (kBoardMode === m[0] ? 'true' : 'false') + '">' + m[1] + '</button>';
+      }).join('') + '</div></div>' +
+      (noName.length ? '<div class="warn-inline" style="margin:0 0 10px"><span>Механизатор не указан в сменах: <b>' + noName.length + '</b>. Эти смены не попадут в сравнение людей.</span>' +
+        '<a class="btn btn-sm" href="#/shifts/' + esc(firstNoName.slice(0, 7)) + '">Заполнить график</a></div>' : '') +
+      (rows.length ? '<div class="tbl-wrap"><table class="kb-tbl"><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table></div>' +
+        (fb ? '<p class="small muted" style="margin:8px 0 0">Сейчас данные только из ведомостей потребления. Точность дозировки, время раздач и баланс замесов появятся после загрузки дней из Kepler.</p>' : '')
+        : '<div class="empty">Нет замесов за период</div>') + '</div>';
   }
 
   function renderKeplerMain(ks, st) {
@@ -373,15 +452,16 @@
       (kCaps ? '<div class="small muted" style="margin-bottom:8px">Возможности API на ' + esc(kCaps.date) + ': режим <b>Tier ' + esc(kCaps.tier) + '</b> · компоненты в /loads: ' + (kCaps.hasPlannedComponents ? 'да' : 'нет (используются снимки и баланс замеса)') + ' · оператор в API: ' + (kCaps.hasOperator ? 'да' : 'привязка через просевы') + '.</div>' : '') +
       '<div class="actions" style="justify-content:space-between;flex-wrap:wrap">' +
         '<div class="actions">' +
-          '<select id="k-oper" style="width:auto;min-height:38px;height:38px"><option value="all">Все смены (' + opers.length + ')</option>' + opers.map(function (op) {
+          '<select id="k-oper" aria-label="Механизатор" style="width:auto;min-height:38px;height:38px"><option value="all">Все механизаторы (' + opers.length + ')</option>' + opers.map(function (op) {
             return '<option value="' + esc(op) + '"' + (kOper === op ? ' selected' : '') + '>' + esc(op) + '</option>';
           }).join('') + '</select>' +
-          '<select id="k-mixer" style="width:auto;min-height:38px;height:38px"><option value="all">Все миксеры (' + mixers.length + ')</option>' + mixers.map(function (mx) {
+          '<select id="k-mixer" aria-label="Миксер" style="width:auto;min-height:38px;height:38px"><option value="all">Все миксеры (' + mixers.length + ')</option>' + mixers.map(function (mx) {
             return '<option value="' + esc(mx) + '"' + (kMixer === mx ? ' selected' : '') + '>' + esc(mx) + '</option>';
           }).join('') + '</select>' +
+          (kDate || kOper !== 'all' || kMixer !== 'all' ? '<button type="button" class="link-pill" id="k-flt-reset">' + (kDate ? 'Смена ' + esc(shortDate(kDate)) + ' · ' : '') + 'сбросить фильтр ✕</button>' : '') +
         '</div>' +
         (ks.detectedTier === 'B' ? '<label class="mark' + (kForceTierA ? ' is-on' : '') + '"><input type="checkbox" id="k-force-a"' + (kForceTierA ? ' checked' : '') + '> Показать базовый режим Tier A</label>'
-          : '<span class="tag">Режим Tier A (снимки + баланс process_id + мультираздача)</span>') +
+          : '<span class="tag" style="white-space:normal">Режим Tier A (снимки + баланс process_id + мультираздача)</span>') +
       '</div></div>';
 
     var kpis = '<div class="kpis" style="margin-bottom:14px">' +
@@ -414,19 +494,7 @@
     var rightCard = '<div class="card"><h2>График 1-й (утро) и 2-й (вечер) раздачи</h2><p class="small muted" style="margin:-4px 0 8px">Зелёный коридор ±30 мин от графика или 14-дн. медианы. Метка ✕2 — пропуск 2-й раздачи.</p>' +
       renderKeplerSchedSvg(ks.schedSeries) + '</div>';
 
-    var bRows = kBoardMode === 'oper' ? ks.boardOper : ks.boardMixer;
-    var boardCard = '<div class="card"><div class="card-head"><h2>Сравнение смен и миксеров</h2>' +
-      '<div class="seg" style="flex:0 0 auto"><button type="button" data-kbmode="oper"' + (kBoardMode === 'oper' ? ' class="is-on"' : '') + '>По операторам</button>' +
-      '<button type="button" data-kbmode="mixer"' + (kBoardMode === 'mixer' ? ' class="is-on"' : '') + '>По миксерам</button></div></div>' +
-      (bRows.length ? '<div class="tbl-wrap"><table><thead><tr><th class="l">' + (kBoardMode === 'oper' ? 'Оператор / смена' : 'Миксер') + '</th><th>Замесов</th><th>' + (isTierB ? 'Дозировка' : 'Раздача') + '</th><th>Бункер 40–85%</th><th>График ±30м</th><th>Баланс ±2%</th><th>Ср. CV</th></tr></thead><tbody>' +
-        bRows.map(function (r) {
-          var sel = (kBoardMode === 'oper' && kOper === r.key) || (kBoardMode === 'mixer' && kMixer === r.key);
-          return '<tr data-kbpick="' + esc(r.key) + '" style="cursor:pointer;' + (sel ? 'background:var(--soft);font-weight:700' : '') + '">' +
-            '<td class="l"><b>' + esc(r.key) + '</b></td><td>' + r.n + '</td>' +
-            '<td class="' + (T.isNum(r.accPct) && r.accPct < 70 ? 'bad' : '') + '">' + pct(r.accPct) + '</td>' +
-            '<td>' + pct(r.fillPct) + '</td><td>' + pct(r.schedPct) + '</td><td>' + pct(r.residPct) + '</td>' +
-            '<td class="' + (T.isNum(r.avgCv) && r.avgCv > st.p.cvLimit ? 'bad' : '') + '">' + (T.isNum(r.avgCv) ? T.fix(r.avgCv, 1) + '\u00A0%' : '—') + '</td></tr>';
-        }).join('') + '</tbody></table></div>' : '<div class="empty">Нет замесов за период</div>') + '</div>';
+    var boardCard = renderShiftBoard(ks, st, isTierB);
 
     var visBatches = ks.batches.filter(function (b) {
       if (!kOnlyBadBatches) return true;
@@ -450,7 +518,7 @@
             (b.sharedCount > 1 ? '<span class="tag">Общий на ' + b.sharedCount + ' гр.</span>' : '') +
             (b.hasSensorIssue ? '<span class="tag bad">Сбой весов / 0 кг</span>' : '') +
             (b.missedT2 ? '<span class="tag bad">Пропуск 2-й разд.</span>' : '') +
-            (T.isNum(b.fillPct) ? '<span class="tag ' + (b.fillPct > 95 ? 'bad' : (b.fillPct > 85 ? 'warn' : 'good')) + '">Бункер ' + T.fmt(b.fillPct, 0) + '%</span>' : '') +
+            (T.isNum(b.fillPct) ? '<span class="tag ' + ((T.mixerFillStatus(b.fillPct, st) || {}).level || '') + '">Бункер ' + T.fmt(b.fillPct, 0) + '%</span>' : '') +
             '<span class="link-pill">' + (exp ? 'Скрыть ▲' : 'Детали ▼') + '</span>' +
           '</div></button>' +
           (exp ? '<div class="kp-batch-body">' +
@@ -520,19 +588,21 @@
 
   function viewDiag() {
     var st = S.settings(), vEl = C.getView();
-    var diag = T.diagnoseFarm(S.allData(), st, { days: diagDays, today: todayIso() });
+    var diag = S.diagnose(diagDays, todayIso());
     var ks = T.analyzeKeplerPeriod(S.keplerDays(), S.sessions(), S.intakes(), st, {
-      days: diagDays, endDate: diag.anchorDate, oper: kOper, mixer: kMixer, forceTierA: kForceTierA
+      days: kDays, endDate: diag.anchorDate, oper: kOper, mixer: kMixer, date: kDate, forceTierA: kForceTierA, shifts: S.shifts()
     });
 
+    var curDays = diagTab === 'kepler' ? kDays : diagDays;
     var headHtml = '<div class="page-head"><div>' +
-      '<a class="back-link only-phone" href="#/summary">← К сводке</a>' +
+      '<a class="back-link only-phone" href="#/summary">← К сравнению групп</a>' +
       '<h1>Диагностика МТФ</h1>' +
-      '<p>' + (diag.anchorDate ? ('Окно ' + diagDays + '\u00A0дн. по ' + esc(T.ruDate(diag.anchorDate)) + (diag.anchoredToHistory ? ' (исторические данные)' : '')) : 'Сводный анализ корма, секций и кормоцеха') + '</p>' +
+      '<p>' + (diag.anchorDate ? ('Окно ' + curDays + '\u00A0дн. по ' + esc(T.ruDate(diag.anchorDate)) + (diag.anchoredToHistory ? ' (исторические данные)' : '')) : 'Сводный анализ корма, секций и кормоцеха') + '</p>' +
       '</div><div class="actions">' +
         '<div class="seg" style="flex:0 0 auto">' +
-          '<button type="button" data-ddays="7"' + (diagDays === 7 ? ' class="is-on"' : '') + '>7 дн.</button>' +
-          '<button type="button" data-ddays="14"' + (diagDays === 14 ? ' class="is-on"' : '') + '>14 дн.</button>' +
+          (diagTab === 'kepler' ? [7, 14, 30] : [7, 14]).map(function (n) {
+            return '<button type="button" data-ddays="' + n + '"' + (curDays === n ? ' class="is-on"' : '') + '>' + n + ' дн.</button>';
+          }).join('') +
         '</div>' +
         '<button type="button" class="btn btn-sm" id="diag-brief-btn">Сводка на планёрку</button>' +
       '</div></div>' +
@@ -546,7 +616,11 @@
       renderBriefingModal(diag) + '</div>';
 
     $$('[data-ddays]', vEl).forEach(function (b) {
-      b.onclick = function () { diagDays = +b.dataset.ddays; activeRootId = null; selectedKey = ''; viewDiag(); };
+      b.onclick = function () {
+        if (diagTab === 'kepler') { kDays = +b.dataset.ddays; kDate = ''; kAllShifts = false; }
+        else { diagDays = +b.dataset.ddays; activeRootId = null; selectedKey = ''; }
+        viewDiag();
+      };
     });
     $$('[data-dtab]', vEl).forEach(function (b) {
       b.onclick = function () {
@@ -604,9 +678,6 @@
           viewDiag();
         };
         card.onclick = toggleRc;
-        card.onkeydown = function (e) {
-          if (e && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); toggleRc(e); }
-        };
       });
       $$('[data-rc-fix]', vEl).forEach(function (b) {
         b.onclick = function (e) {
@@ -712,33 +783,33 @@
           });
         };
       }
-      if ($('#k-oper', vEl)) $('#k-oper', vEl).onchange = function (e) { kOper = e.target.value; viewDiag(); };
-      if ($('#k-mixer', vEl)) $('#k-mixer', vEl).onchange = function (e) { kMixer = e.target.value; viewDiag(); };
+      if ($('#k-oper', vEl)) $('#k-oper', vEl).onchange = function (e) { kOper = e.target.value; kDate = ''; viewDiag(); };
+      if ($('#k-mixer', vEl)) $('#k-mixer', vEl).onchange = function (e) { kMixer = e.target.value; kDate = ''; viewDiag(); };
       if ($('#k-force-a', vEl)) $('#k-force-a', vEl).onchange = function (e) { kForceTierA = !!e.target.checked; viewDiag(); };
       $$('[data-kbmode]', vEl).forEach(function (b) { b.onclick = function () { kBoardMode = b.dataset.kbmode; viewDiag(); }; });
+      if ($('#k-all-shifts', vEl)) $('#k-all-shifts', vEl).onclick = function () { kAllShifts = true; viewDiag(); };
+      if ($('#k-flt-reset', vEl)) $('#k-flt-reset', vEl).onclick = function () { kOper = 'all'; kMixer = 'all'; kDate = ''; viewDiag(); };
       $$('[data-kbpick]', vEl).forEach(function (tr) {
-        tr.onclick = function () {
-          var val = tr.dataset.kbpick;
-          if (kBoardMode === 'oper') kOper = (kOper === val ? 'all' : val);
-          else kMixer = (kMixer === val ? 'all' : val);
+        var rowsB = boardRows(ks);
+        var pick = function () {
+          var r = rowsB[+tr.dataset.kbpick], wasSel = tr.classList.contains('is-sel');
+          if (!r) return;
+          kOper = 'all'; kMixer = 'all'; kDate = '';
+          if (!wasSel) {
+            kMixer = kBoardMode === 'mixer' ? r.key : r.mixer;
+            if (kBoardMode === 'oper') kOper = r.oper;
+            if (kBoardMode === 'shift') { kDate = r.date; kOnlyBadBatches = false; }
+          }
           viewDiag();
         };
+        tr.onclick = function (e) { if (!(e.target.closest && e.target.closest('a'))) pick(); };
+        tr.onkeydown = function (e) { if (e.key === 'Enter' || e.key === ' ') { if (e.target !== tr) return; e.preventDefault(); pick(); } };
       });
       if ($('#k-only-bad', vEl)) $('#k-only-bad', vEl).onclick = function () { kOnlyBadBatches = !kOnlyBadBatches; viewDiag(); };
       $$('[data-kbatch]', vEl).forEach(function (b) {
         b.onclick = function () { kExpandedBatchId = kExpandedBatchId === b.dataset.kbatch ? null : b.dataset.kbatch; viewDiag(); };
       });
-      $$('.ch-pt', vEl).forEach(function (el) {
-        var showT = function (e) {
-          var txt = el.dataset.tip;
-          if (!txt) return;
-          var x = e && e.clientX ? e.clientX : 200, y = e && e.clientY ? e.clientY : 200;
-          U.showChartTip(txt, x, y);
-        };
-        el.onmouseenter = showT;
-        el.onmousemove = showT;
-        el.onmouseleave = U.hideChartTip;
-      });
+      U.bindChartTips(vEl);
     }
   }
 

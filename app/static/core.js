@@ -1039,7 +1039,7 @@
     r.feddm = row.fed * row.dm / 100 / row.heads;
     r.mixerFill = intakeMixerFill(row, st);
     if (has(row.milk) && row.milk > 0) r.milk = row.milk;
-    if (!has(row.ref)) { r.valid = true; r.check = 'Нет остатков — потребление не считается'; return r; }
+    if (!has(row.ref)) { r.valid = true; r.check = row.refNone ? 'Остатки не взвешивали — потребление не считается' : 'Нет остатков — потребление не считается'; return r; }
     var dmi = (row.fed * row.dm - row.ref * (has(row.refdm) ? row.refdm : row.dm)) / 100 / row.heads;
     if (dmi < 0) { r.check = 'Потребление СВ меньше нуля — проверьте массу и СВ остатков'; return r; }
     r.valid = true;
@@ -1076,7 +1076,7 @@
       reasons.push('невосстановленная нулевая выгрузка Kepler');
     }
     var isEstimated = reasons.length > 0;
-    if (!hasRef) reasons.unshift('не внесены остатки');
+    if (!hasRef) reasons.unshift(row.refNone ? 'остатки не взвешивали' : 'не внесены остатки');
     return {
       level: !hasRef ? 'incomplete' : (isEstimated ? 'approx' : 'ok'),
       reasons: reasons,
@@ -2542,10 +2542,50 @@
     });
   }
 
+  // ---------- график смен ----------
+  // Одна смена в сутки на миксере: запись shift = {date, crew: {миксер: механизатор}}.
+  function mixerKey(name) { return String(name || '').trim().toLowerCase().replace(/\s+/g, ' '); }
+  function shiftCrewMap(shiftsRaw) {
+    var map = {};
+    (shiftsRaw || []).forEach(function (r) {
+      var d = (r && r.data) ? r.data : r;
+      if (!d || !d.date || !d.crew || typeof d.crew !== 'object') return;
+      Object.keys(d.crew).forEach(function (mx) {
+        var op = String(d.crew[mx] || '').trim(), mk = mixerKey(mx);
+        if (!op || !mk) return;
+        if (!map[d.date]) map[d.date] = {};
+        map[d.date][mk] = op;
+      });
+    });
+    return map;
+  }
+  // Механизатор по дате и миксеру. «Хозяин 18, Koblik 18» относим к человеку, только если на обоих миксерах работал он.
+  function shiftOperFor(crewMap, dIso, mixer) {
+    var day = crewMap && crewMap[dIso];
+    if (!day) return '';
+    var names = String(mixer || '').split(',').map(mixerKey).filter(Boolean);
+    if (!names.length) return '';
+    var op = day[names[0]] || '';
+    return op && names.every(function (n) { return day[n] === op; }) ? op : '';
+  }
+  // Заполнение графика по схеме: run смен подряд работает первый, затем столько же — сменщик (или никто).
+  function shiftPattern(fromIso, toIso, first, second, run) {
+    var a = dayNum(fromIso), b = dayNum(toIso), out = [];
+    if (!isNum(a) || !isNum(b) || b < a || !first) return out;
+    var n = isNum(run) && run > 0 ? Math.round(run) : 0;
+    for (var d = a; d <= b; d++) {
+      var isFirst = !n || Math.floor((d - a) / n) % 2 === 0;
+      var who = isFirst ? first : (second || '');
+      if (who) out.push({ date: isoFromDayNum(d), oper: who });
+    }
+    return out;
+  }
+
   function analyzeKeplerPeriod(keplerDaysRaw, sessionsRaw, intakesRaw, st, opts) {
     var cfg = st || defaults();
     var o = opts || {};
-    var daysN = o.days === 7 ? 7 : 14;
+    var daysN = (o.days === 7 || o.days === 30) ? o.days : 14;
+    var crewMap = shiftCrewMap(o.shifts);
     var kgMap = cfg.keplerGroups || {};
     var fSched = cfg.feedingSchedule || {};
     var keplerList = (keplerDaysRaw || []).map(function (r) { return (r && r.data) ? r.data : r; }).filter(function (d) { return d && d.date; });
@@ -2661,6 +2701,8 @@
         var op = String(b.op || '').trim();
         var opSrc = b.opSrc || (op ? 'kepler' : '');
         var dmHits = siftByDM[dIso + '|' + mx] || [];
+        var planOp = shiftOperFor(crewMap, dIso, mx);
+        if (planOp) { op = planOp; opSrc = 'plan'; }
         if (!op && dmHits.length && dmHits[0].s.oper) { op = dmHits[0].s.oper; opSrc = 'sift'; }
         if (!op && cfg.shiftMap && cfg.shiftMap[dIso]) { op = String(cfg.shiftMap[dIso]); opSrc = 'shift'; }
         if (!op) { op = 'Смена ' + dIso.slice(8); opSrc = 'date'; }
@@ -2785,10 +2827,16 @@
         if (seenFB[keyFB]) return;
         seenFB[keyFB] = true;
         var dmH = siftByDG[rw.date + '|' + rw.group] || siftByDM[rw.date + '|' + rw.mixer] || [];
-        var op = (dmH[0] && dmH[0].s.oper) || '—';
+        var planOpFb = shiftOperFor(crewMap, rw.date, rw.mixer);
+        var siftOpFb = '';
+        (siftByDM[rw.date + '|' + rw.mixer] || []).forEach(function (x) { if (!siftOpFb && x.s.oper) siftOpFb = x.s.oper; });
+        // «Koblik 18, Хозяин 18» и «Хозяин 18, Koblik 18» — одна и та же пара миксеров.
+        var mxFb = String(rw.mixer).split(',').map(function (x) { return x.trim(); }).filter(Boolean).sort().join(', ');
+        var grpSift = dmH[0] && (!dmH[0].s.mixer || mixerKey(dmH[0].s.mixer) === mixerKey(rw.mixer)) ? dmH[0].s.oper : '';
+        var op = planOpFb || siftOpFb || grpSift || '—';
         batches.push({
-          id: 'IN-' + rw.date.slice(5) + '-' + rw.group, date: rw.date, mixer: rw.mixer,
-          oper: op, opSrc: op !== '—' ? 'sift' : '',
+          id: 'IN-' + rw.date.slice(5) + '-' + rw.group, date: rw.date, mixer: mxFb,
+          oper: op, opSrc: planOpFb ? 'plan' : (op !== '—' ? 'sift' : ''),
           groupLabel: rw.group, sharedCount: 1,
           loadKg: rw.batchKg || rw.fed || 0, unlKg: rw.fed || 0, effUnlKg: rw.fed || 0, planKg: null,
           residualKg: null, residualPct: null, fillPct: isNum(rw.mixerFillPct) ? rw.mixerFillPct : null,
@@ -2804,7 +2852,8 @@
     var detectedTier = hasCompsAny ? 'B' : 'A';
     var activeTier = o.forceTierA ? 'A' : detectedTier;
     var filtered = batches.filter(function (b) {
-      if (o.oper && o.oper !== 'all' && b.oper !== o.oper) return false;
+      if (o.oper === '—' ? (b.oper !== '—' && b.opSrc !== 'date') : (o.oper && o.oper !== 'all' && b.oper !== o.oper)) return false;
+      if (o.date && b.date !== o.date) return false;
       if (o.mixer && o.mixer !== 'all' && b.mixer !== o.mixer) return false;
       return true;
     }).sort(function (a, b) { return b.date.localeCompare(a.date) || b.id.localeCompare(a.id); });
@@ -2813,13 +2862,22 @@
     var schedTot = 0, schedOk = 0, maxDelay = 0, missedCnt = 0;
     var fillTot = 0, fillOk = 0, fillOver = 0, fillLow = 0;
     var residTot = 0, residOk = 0, sensorCnt = 0;
-    var compMap = {}, grpPlanMap = {}, daySchedMap = {}, boardOper = {}, boardMixer = {};
+    var compMap = {}, grpPlanMap = {}, daySchedMap = {}, boardOper = {}, boardMixer = {}, boardCrew = {}, boardShift = {};
 
     var updBoard = function (map, key, b) {
-      if (!map[key]) map[key] = { key: key, n: 0, mOk: 0, mTot: 0, fillOk: 0, fillTot: 0, schOk: 0, schTot: 0, cvSum: 0, cvCnt: 0, residOk: 0, residTot: 0 };
+      if (!map[key]) {
+        map[key] = {
+          key: key, date: b.date, mixer: b.mixer || '—', oper: b.oper || '—', opSrc: b.opSrc || '', days: {}, kg: 0,
+          n: 0, mOk: 0, mTot: 0, fillOk: 0, fillTot: 0, fillSum: 0, schOk: 0, schTot: 0, cvSum: 0, cvCnt: 0, residOk: 0, residTot: 0, missed: 0, sensor: 0
+        };
+      }
       var r = map[key];
       r.n++;
-      if (isNum(b.fillPct)) { r.fillTot++; if (b.fillPct >= 40 && b.fillPct <= 85) r.fillOk++; }
+      r.days[b.date] = true;
+      r.kg += b.effUnlKg || 0;
+      if (b.missedT2) r.missed++;
+      if (b.hasSensorIssue) r.sensor++;
+      if (isNum(b.fillPct)) { r.fillTot++; r.fillSum += b.fillPct; if (b.fillPct >= 40 && b.fillPct <= 85) r.fillOk++; }
       if (b.t1 || b.missedT2) { r.schTot++; if (b.onTime !== undefined ? b.onTime : (Math.abs(b.delayT1) <= 30 && Math.abs(b.delayT2) <= 30 && !b.missedT2)) r.schOk++; }
       if (isNum(b.residualPct)) { r.residTot++; if (Math.abs(b.residualPct) <= 2.0) r.residOk++; }
       if (isNum(b.cv)) { r.cvSum += b.cv; r.cvCnt++; }
@@ -2833,6 +2891,10 @@
     batches.forEach(function (b) {
       updBoard(boardOper, b.oper || '—', b);
       updBoard(boardMixer, b.mixer || '—', b);
+      // «Смена 05» — подпись по дате, а не человек: в сравнении людей это «не указан».
+      var known = b.opSrc === 'date' ? Object.assign({}, b, { oper: '—' }) : b;
+      updBoard(boardCrew, (b.mixer || '—') + '|' + (known.oper || '—'), known);
+      updBoard(boardShift, b.date + '|' + (b.mixer || '—'), known);
     });
 
     filtered.forEach(function (b) {
@@ -2880,6 +2942,9 @@
         var r = m[k];
         return {
           key: r.key, n: r.n,
+          date: r.date, mixer: r.mixer, oper: r.oper, opSrc: r.opSrc,
+          shifts: Object.keys(r.days).length, kg: Math.round(r.kg), missed: r.missed, sensor: r.sensor,
+          avgFill: r.fillTot ? Math.round(r.fillSum / r.fillTot) : null,
           accPct: r.mTot ? Math.round(r.mOk / r.mTot * 100) : null,
           fillPct: r.fillTot ? Math.round(r.fillOk / r.fillTot * 100) : null,
           schedPct: r.schTot ? Math.round(r.schOk / r.schTot * 100) : null,
@@ -2925,6 +2990,12 @@
       schedSeries: Object.keys(daySchedMap).sort().map(function (d) { return daySchedMap[d]; }),
       boardOper: finishBoard(boardOper),
       boardMixer: finishBoard(boardMixer),
+      boardCrew: finishBoard(boardCrew).sort(function (a, b) {
+        return a.mixer.localeCompare(b.mixer, 'ru') || (a.oper === '—' ? 1 : 0) - (b.oper === '—' ? 1 : 0) || b.shifts - a.shifts || a.oper.localeCompare(b.oper, 'ru');
+      }),
+      boardShift: finishBoard(boardShift).sort(function (a, b) {
+        return b.date.localeCompare(a.date) || a.mixer.localeCompare(b.mixer, 'ru');
+      }),
       baselineByGrp: baselineByGrp
     };
   }
@@ -2942,7 +3013,7 @@
     var events = (data.events || []).map(function (r) { return (r && r.data) ? Object.assign({ id: r.id }, r.data) : r; }).filter(function (d) { return d && d.date && d.title; });
     var keplerDays = (data.keplerDays || []).map(function (r) { return (r && r.data) ? r.data : r; }).filter(function (d) { return d && d.date; });
 
-    var intakeCalcs = intakeAll(intakesRaw, cfg);
+    var intakeCalcs = data.intakeCalcs || intakeAll(intakesRaw, cfg);
 
     var allDates = [];
     intakeCalcs.forEach(function (ic) { if (ic.row && ic.row.date) allDates.push(ic.row.date); });
@@ -2968,7 +3039,7 @@
     walks.forEach(function (w) { if (dateSet[w.date]) pushG(w.group); });
     manures.forEach(function (m) { if (dateSet[m.date]) pushG(m.group); });
 
-    var keplerStat = analyzeKeplerPeriod(keplerDays, sessions, intakesRaw, cfg, { days: daysN, endDate: anchorDate });
+    var keplerStat = analyzeKeplerPeriod(keplerDays, sessions, intakesRaw, cfg, { days: daysN, endDate: anchorDate, shifts: data.shifts });
     var kBatchByDG = {};
     keplerStat.batches.forEach(function (b) {
       b.deliveries.forEach(function (dl) {
@@ -2981,7 +3052,10 @@
 
     // Индексация по group|date (для всех дат, включая -3 дн. до окна для До->После)
     var intByGD = {}, siftByGD = {}, walkByGD = {}, manByGD = {}, lastMixerByG = {};
-    intakeCalcs.slice().sort(function (a, b) { return (a.row.date || '').localeCompare(b.row.date || ''); }).forEach(function (ic) {
+    intakeCalcs.slice().sort(function (a, b) {
+      var da = a.row.date || '', db = b.row.date || '';
+      return da < db ? -1 : (da > db ? 1 : 0);
+    }).forEach(function (ic) {
       if (!ic.row || !ic.row.group || !ic.row.date) return;
       intByGD[ic.row.group + '|' + ic.row.date] = ic;
       if (ic.row.mixer) lastMixerByG[ic.row.group] = ic.row.mixer;
@@ -3076,7 +3150,7 @@
         var conf = 95;
         if (!ic && !sf && !wk && !mn && !kbMain) conf = 0;
         else {
-          if (hasIntakeNoRef) { conf -= 35; qualityNote = (qualityNote ? qualityNote + ' ' : '') + 'Не внесены остатки — потребление СВ не рассчитано.'; }
+          if (hasIntakeNoRef) { conf -= 35; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.refNone ? 'Остатки в этот день не взвешивали — потребление СВ не рассчитано.' : 'Не внесены остатки — потребление СВ не рассчитано.'); }
           if (row.headsIncomplete) { conf -= 25; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.headsIncompleteNote || 'Неполное поголовье секций Kepler.'); }
           if (row.headsPartial) { conf -= 15; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.headsPartialNote || 'Частичные снимки Kepler.'); }
           if (row.headsSource === 'current') { conf -= 15; qualityNote = (qualityNote ? qualityNote + ' ' : '') + 'Поголовье взято из текущего справочника Kepler.'; }
@@ -3125,7 +3199,7 @@
           mixer: mixer, fillPct: fillPct, batchKg: row.batchKg || (kbMain ? kbMain.batch.loadKg : null),
           mixDurMin: mixDurMin, delayT1: delayT1, delayT2: delayT2, missedT2: missedT2,
           sift: sf, walk: wk, manure: mn, kepler: kbMain, intake: ic,
-          hasIntakeNoRef: hasIntakeNoRef, isEstimated: dqRow ? dqRow.isEstimated : false,
+          hasIntakeNoRef: hasIntakeNoRef, refNone: Boolean(hasIntakeNoRef && row.refNone), isEstimated: dqRow ? dqRow.isEstimated : false,
           confounder: confounder, qualityNote: qualityNote, confidence: conf, status: status
         };
         cells[key] = cellObj;
@@ -3501,6 +3575,7 @@
     parseHmMin: parseHmMin, fmtHmMin: fmtHmMin, isoFromDayNum: isoFromDayNum, dateListEndingAt: dateListEndingAt,
     medianNum: medianNum, clusterUnloadSlots: clusterUnloadSlots, matchScheduleSlots: matchScheduleSlots,
     sanitizeKeplerDayData: sanitizeKeplerDayData, buildKeplerDayData: buildKeplerDayData, analyzeKeplerPeriod: analyzeKeplerPeriod,
+    mixerKey: mixerKey, shiftCrewMap: shiftCrewMap, shiftOperFor: shiftOperFor, shiftPattern: shiftPattern,
     diagnoseFarm: diagnoseFarm, buildMorningBriefing: buildMorningBriefing,
     GROUP_TYPES: GROUP_TYPES, GROUP_TYPE_LABEL: GROUP_TYPE_LABEL,
     GROUP_TMR_NORMS: GROUP_TMR_NORMS, HEIFER_TMR_NORMS: HEIFER_TMR_NORMS, tmrProfileFor: tmrProfileFor,

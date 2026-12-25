@@ -6,7 +6,7 @@ import re
 import sys
 import threading
 
-VERSION = '2.3.2'
+VERSION = '2.3.4'
 SCHEMA_VERSION = 1
 FROZEN = bool(getattr(sys, 'frozen', False))
 ROOT = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,7 +31,7 @@ LAUNCH_ARGS = []
 SHUTDOWN_HOOK = None
 NET_INFO = {'port': None, 'addrs': [], 'vpn': False}
 
-VALID_KINDS = ('session', 'intake', 'manure', 'dm', 'walk', 'event', 'kepler_day', 'settings')
+VALID_KINDS = ('session', 'intake', 'manure', 'dm', 'walk', 'event', 'kepler_day', 'shift', 'settings')
 VALID_STAGES = ('fresh', 'lact', 'dry', 'dry1', 'dry2', 'heif_3_6', 'heif_6_9', 'heif_9_12', 'heif_12')
 VALID_HEADS_SOURCES = ('snapshot', 'leftovers', 'current', 'manual', 'prev')
 VALID_EVENT_TYPES = ('pit_layer', 'weather', 'ration', 'knives', 'regroup', 'equipment', 'fix')

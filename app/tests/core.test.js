@@ -1669,3 +1669,73 @@ test('v2.3.2: parseSumInput для быстрого ввода остатков 
   assert.strictEqual(T.parseSumInput('abc'), null);
   assert.strictEqual(T.parseSumInput('-10'), -10);
 });
+
+test('v2.3.3 график смен: разбор записей, пары миксеров и заполнение по схеме', () => {
+  const map = T.shiftCrewMap([
+    { id: 'shift_2026-12-01', data: { date: '2026-12-01', crew: { 'Хозяин 18': 'Смотров', 'Koblik 18': 'Сидоров' } } },
+    { date: '2026-12-02', crew: { ' хозяин  18': 'Волейко', 'Koblik 18': 'Волейко', 'RMH': ' ' } },
+    { date: '2026-12-03' }, null
+  ]);
+  assert.strictEqual(T.shiftOperFor(map, '2026-12-01', 'ХОЗЯИН 18'), 'Смотров');
+  assert.strictEqual(T.shiftOperFor(map, '2026-12-02', 'Хозяин 18'), 'Волейко');
+  assert.strictEqual(T.shiftOperFor(map, '2026-12-02', 'RMH'), '');
+  assert.strictEqual(T.shiftOperFor(map, '2026-12-03', 'Хозяин 18'), '');
+  assert.strictEqual(T.shiftOperFor(map, '2026-12-01', ''), '');
+  // Два миксера в одной строке: человек известен, только если на обоих работал он.
+  assert.strictEqual(T.shiftOperFor(map, '2026-12-01', 'Хозяин 18, Koblik 18'), '');
+  assert.strictEqual(T.shiftOperFor(map, '2026-12-02', 'Koblik 18, Хозяин 18'), 'Волейко');
+
+  const two = T.shiftPattern('2026-12-30', '2027-01-03', 'А', 'Б', 2);
+  assert.deepStrictEqual(two.map(x => x.date.slice(5) + x.oper), ['12-30А', '12-31А', '01-01Б', '01-02Б', '01-03А']);
+  assert.deepStrictEqual(T.shiftPattern('2026-12-01', '2026-12-04', 'А', '', 1).map(x => x.date), ['2026-12-01', '2026-12-03']);
+  assert.strictEqual(T.shiftPattern('2026-12-01', '2026-12-04', 'А', 'Б', 0).filter(x => x.oper === 'А').length, 4);
+  assert.deepStrictEqual(T.shiftPattern('2026-12-04', '2026-12-01', 'А', 'Б', 1), []);
+  assert.deepStrictEqual(T.shiftPattern('2026-12-01', '2026-12-04', '', 'Б', 1), []);
+});
+
+test('v2.3.3 analyzeKeplerPeriod: механизатор из графика важнее Kepler и просева, разбор по сменам', () => {
+  const cfg = T.defaults();
+  cfg.groups = ['Д1'];
+  const day = (date, mx, op, fill) => ({
+    date, tier: 'A', groups: [{ gid: '1', g: 'Д1', fed: 5000, plan: 5000, n: 1, t1: '07:00', bodies: 100 }],
+    batches: [{ pid: 'P-' + date, mx, op, loadKg: 5000, unlKg: 5000, effUnlKg: 5000, planKg: 5000, fill, loadsCnt: 4, t0: '06:20', t1: '07:00', grps: [{ gid: '1', g: 'Д1', rawKg: 5000, effKg: 5000, planKg: 5000, est: false, t: '07:00' }] }]
+  });
+  const kd = [day('2026-11-20', 'М1', '', 60), day('2026-12-08', 'М1', 'Из Kepler', 60), day('2026-12-09', 'М1', 'Из Kepler', 80), day('2026-12-10', 'М1', '', 95)];
+  const shifts = [{ date: '2026-12-08', crew: { 'м1': 'Петров' } }];
+  const ks = T.analyzeKeplerPeriod(kd, [], [], cfg, { days: 7, endDate: '2026-12-10', shifts });
+  const by = d => ks.batches.find(b => b.date === d);
+  assert.strictEqual(by('2026-12-08').oper, 'Петров');
+  assert.strictEqual(by('2026-12-08').opSrc, 'plan');
+  assert.strictEqual(by('2026-12-09').oper, 'Из Kepler');
+  assert.strictEqual(by('2026-12-10').opSrc, 'date');
+
+  // Разбор смен: «Смена 10» — подпись по дате, в сравнении людей это «не указан» и стоит последним.
+  assert.deepStrictEqual(ks.boardCrew.map(r => r.oper).slice(-1), ['—']);
+  assert.strictEqual(ks.boardCrew.length, 3);
+  assert.deepStrictEqual(ks.boardShift.map(r => r.date), ['2026-12-10', '2026-12-09', '2026-12-08']);
+  assert.strictEqual(ks.boardShift[0].oper, '—');
+  assert.strictEqual(ks.boardShift[2].kg, 5000);
+  assert.strictEqual(ks.boardShift[2].avgFill, 60);
+  assert.strictEqual(ks.boardShift[2].shifts, 1);
+
+  // Отбор одной смены, одного человека и «не указан»; период 30 дней.
+  const opt = o => T.analyzeKeplerPeriod(kd, [], [], cfg, Object.assign({ days: 7, endDate: '2026-12-10', shifts }, o));
+  assert.deepStrictEqual(opt({ date: '2026-12-09' }).batches.map(b => b.date), ['2026-12-09']);
+  assert.deepStrictEqual(opt({ oper: 'Петров' }).batches.map(b => b.date), ['2026-12-08']);
+  assert.deepStrictEqual(opt({ oper: '—' }).batches.map(b => b.date), ['2026-12-10']);
+  assert.strictEqual(opt({ days: 30 }).batches.length, 4);
+});
+
+test('v2.3.3 остатки «не взвешивали»: потребление не считается, причина названа', () => {
+  const base = { date: '2026-12-10', group: 'Д1', heads: 100, fed: 4600, dm: 50 };
+  const none = T.intakeCalc(Object.assign({ refNone: true }, base), st);
+  assert.strictEqual(none.valid, true);
+  assert.ok(!T.isNum(none.dmi));
+  assert.match(none.check, /не взвешивали/);
+  const q = T.intakeDataQuality(Object.assign({ refNone: true }, base), st);
+  assert.strictEqual(q.level, 'incomplete');
+  assert.ok(q.reasons.includes('остатки не взвешивали'));
+  // Просто пустое поле — это ещё не «не взвешивали», а 0 по-прежнему значит «съели всё».
+  assert.ok(T.intakeDataQuality(base, st).reasons.includes('не внесены остатки'));
+  near(T.intakeCalc(Object.assign({ ref: 0 }, base), st).dmi, 23, 'СВ на голову при нуле');
+});

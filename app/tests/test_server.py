@@ -388,6 +388,155 @@ class TestSyncHistoryBackupAndLock(ServerTestBase):
         server.release_db_lock(h3)
 
 
+class TestTwoDevices(ServerTestBase):
+    """Одну и ту же запись правят с двух устройств: ни одна правка не должна пропасть молча."""
+
+    INTAKE = {'date': '2026-12-20', 'group': 'Гр 1', 'heads': 100, 'fed': 4000, 'dm': 45}
+
+    def push(self, rid, kind, data, rev=None, **extra):
+        rec = dict({'id': rid, 'kind': kind, 'data': data}, **extra)
+        if rev is not None:
+            rec['rev'] = rev
+        res = self.post_json('/api/push', {'records': [rec]})
+        return next(s for s in res['saved'] if s['id'] == rid)
+
+    def stored(self, rid):
+        return next(r for r in self.get_json('/api/sync?since=0')['records'] if r['id'] == rid)
+
+    def test_v234_different_fields_are_merged(self):
+        base = self.push('i1', 'intake', self.INTAKE)['rev']
+        self.push('i1', 'intake', dict(self.INTAKE, ref=120, comment='с компьютера'), base)
+        got = self.push('i1', 'intake', dict(self.INTAKE, milk=31.5), base)
+        self.assertEqual((got['data']['ref'], got['data']['comment'], got['data']['milk']), (120, 'с компьютера', 31.5))
+        self.assertEqual(self.stored('i1')['data'], got['data'])
+
+        # Одно и то же поле изменили оба: остаётся последнее, прежнее — в истории.
+        rev = self.stored('i1')['rev']
+        self.push('i1', 'intake', dict(got['data'], fed=4100), rev)
+        last = self.push('i1', 'intake', dict(got['data'], fed=4200), rev)
+        self.assertNotIn('data', last)
+        self.assertEqual(self.stored('i1')['data']['fed'], 4200)
+        hist = self.get_json('/api/history?id=i1')['versions']
+        self.assertIn(4100, [v['data']['fed'] for v in hist])
+
+    def test_v234_cleared_field_and_linked_fields(self):
+        full = dict(self.INTAKE, ref=100, comment='старое', headsSource='snapshot')
+        base = self.push('i1', 'intake', full)['rev']
+        self.push('i1', 'intake', dict(full, heads=110, headsSource='manual', headsManual=True), base)
+        got = self.push('i1', 'intake', dict(full, comment='', ref=None, refNone=True), base)['data']
+        self.assertEqual((got['heads'], got['headsSource'], got['headsManual']), (110, 'manual', True))
+        self.assertTrue(got['refNone'])
+        self.assertIsNone(got.get('ref'))
+        self.assertFalse(got.get('comment'))
+
+    def test_v234_settings_lists_from_two_devices(self):
+        st = {'groups': ['Гр 1', 'Гр 2'], 'opers': ['Иван', 'Пётр'], 'p': {'a': 1, 'b': 2},
+              'feeds': [{'name': 'Траншея 1', 'crop': 'Сенаж', 'rationDm': 35}]}
+        base = self.push('settings', 'settings', st)['rev']
+        self.push('settings', 'settings', dict(st, opers=['Иван', 'Пётр', 'Олег'], p={'a': 5, 'b': 2}), base)
+        self.push('settings', 'settings', dict(st, opers=['Пётр', 'Анна'], p={'a': 1, 'b': 7},
+                                               feeds=[{'name': 'Траншея 1', 'crop': 'Сенаж', 'rationDm': 33}]), base)
+        got = self.stored('settings')['data']
+        self.assertEqual(sorted(got['opers']), ['Анна', 'Олег', 'Пётр'])
+        self.assertEqual((got['p']['a'], got['p']['b']), (5, 7))
+        self.assertEqual(got['feeds'][0]['rationDm'], 33)
+
+    def test_v234_shift_from_devices_that_never_met(self):
+        self.push('shift_2026-12-20', 'shift', {'date': '2026-12-20', 'crew': {'Миксер 1': 'Иван'}})
+        got = self.push('shift_2026-12-20', 'shift', {'date': '2026-12-20', 'crew': {'Миксер 2': 'Пётр'}})
+        self.assertEqual(got['data']['crew'], {'Миксер 1': 'Иван', 'Миксер 2': 'Пётр'})
+
+    def test_v234_repeated_and_unchanged_push(self):
+        base = self.push('i1', 'intake', self.INTAKE)['rev']
+        mine = dict(self.INTAKE, fed=4100)
+        first = self.push('i1', 'intake', mine, base)
+        self.assertEqual(self.push('i1', 'intake', mine, base)['rev'], first['rev'], 'повтор не создаёт новую версию')
+        now = self.push('i1', 'intake', dict(mine, fed=4300), first['rev'])
+        late = self.push('i1', 'intake', mine, base)
+        self.assertEqual((late['rev'], late['data']['fed']), (now['rev'], 4300), 'опоздавший повтор не откатывает чужую правку')
+        same = self.push('i1', 'intake', self.INTAKE, base)
+        self.assertEqual((same['rev'], same['data']['fed']), (now['rev'], 4300), 'форма без изменений ничего не откатывает')
+
+    def test_v234_delete_and_unknown_revision(self):
+        base = self.push('w1', 'walk', {'date': '2026-12-20', 'group': 'Гр 1', 'chewing': 60, 'resting': 40})['rev']
+        self.push('w1', 'walk', {'date': '2026-12-20', 'group': 'Гр 1', 'chewing': 50, 'resting': 50}, base)
+        self.push('w1', 'walk', {}, base, deleted=True)
+        self.assertTrue(self.stored('w1')['deleted'])
+        self.push('i1', 'intake', self.INTAKE)
+        self.push('i1', 'intake', dict(self.INTAKE, fed=5000), 99999)
+        self.assertEqual(self.stored('i1')['data']['fed'], 5000)
+
+    def test_v234_two_new_records_for_one_day(self):
+        self.push('pc', 'intake', dict(self.INTAKE, ref=130, comment='остатки'))
+        got = self.push('phone', 'intake', dict(self.INTAKE, heads=98, headsSource='prev', milk=30))
+        self.assertEqual((got['data']['ref'], got['data']['comment'], got['data']['milk']), (130, 'остатки', 30))
+        self.assertEqual(got['data']['heads'], 100, 'перенесённое с прошлого дня поголовье уступает внесённому')
+        self.assertTrue(self.stored('pc')['deleted'])
+
+        # Восстановление из корзины не должно оставить две записи за сутки.
+        self.post_json('/api/restore', {'id': 'pc'})
+        alive = [r['id'] for r in self.get_json('/api/sync?since=0')['records'] if r['kind'] == 'intake' and not r['deleted']]
+        self.assertEqual(alive, ['pc'])
+        self.assertTrue(self.stored('phone')['deleted'])
+
+    def test_v234_merged_record_stays_valid(self):
+        import itertools
+        from srv import merge, validator
+        kinds = {
+            'walk': {'date': '2026-12-20', 'group': 'Гр 1', 'chewing': 60, 'resting': 40, 'scores': [0, 1, 5, 1, 0]},
+            'manure': {'date': '2026-12-20', 'group': 'Гр 1', 'w': [10, 20, 30], 'marks': {'corn': True}},
+            'intake': dict(self.INTAKE, mixer='М1', batchKg=5000, batchCount=2),
+        }
+        for kind, base in kinds.items():
+            for a, b in itertools.product(list(base)[2:], repeat=2):
+                theirs, mine = ({k: v for k, v in base.items() if k != drop} for drop in (a, b))
+                out = merge.merge_record(kind, base, theirs, mine)
+                validator.validate_record({'id': 'x', 'kind': kind, 'data': out})
+                linked = any(a in g and b in g for g in merge.FIELD_GROUPS.get(kind, ()))   # связанные поля берутся вместе
+                if not linked:
+                    self.assertNotIn(a, out, (kind, a, b))
+
+
+class TestAssetsAndConnections(ServerTestBase):
+    def test_v234_assets_are_cached_until_changed(self):
+        import re
+        html, hdrs = self.get_bytes('/')
+        self.assertEqual(hdrs.get('Cache-Control'), 'no-store')
+        refs = re.findall(r'(?:src|href)="([\w.-]+\.(?:js|css))\?v=([0-9a-f]{16})"', html.decode('utf-8'))
+        self.assertGreaterEqual(len(refs), 18)
+        for name, digest in refs:
+            body, h = self.get_bytes('/%s?v=%s' % (name, digest))
+            self.assertIn('immutable', h.get('Cache-Control'), name)
+            self.assertEqual(hashlib.sha256(body).hexdigest()[:16], digest, name)
+        self.assertEqual(self.get_bytes('/app.js?v=0000000000000000')[1].get('Cache-Control'), 'no-store')
+
+    def test_v234_kepler_key_stays_with_its_server(self):
+        from srv import kepler, state
+        state.CONFIG['kepler'] = {'url': 'https://farm.gstar.su', 'token': 'demo-key-1234567890'}
+        with self.assertRaises(state.HttpError) as ctx:
+            kepler.configure_kepler('https://other.example')
+        self.assertEqual(ctx.exception.status, 422)
+        self.assertEqual(state.CONFIG['kepler']['url'], 'https://farm.gstar.su')
+
+        same = urllib.request.Request('https://farm.gstar.su/a', headers={'Authorization': 'Bearer x'})
+        redirect = kepler._SameHostRedirect()
+        for target, kept in (('https://farm.gstar.su/b', True), ('https://other.example/b', False)):
+            new = redirect.redirect_request(same, None, 302, 'Found', {}, target)
+            self.assertEqual(new.has_header('Authorization'), kept, target)
+
+    def test_v234_telegram_without_network(self):
+        server.CONFIG['telegram'] = {'token': '1:x', 'chat_id': '1', 'api_base': 'http://127.0.0.1:9'}
+        msg = self.assertHttpError(502, self.post_json, '/api/telegram', {'text': 'проверка'})
+        self.assertIn('Нет связи с Telegram', msg)
+
+    def test_v234_intake_day_lookup_uses_index(self):
+        from srv import db
+        with db.db_tx(write=False) as con:
+            plan = con.execute("explain query plan select * from rec where kind = 'intake' and deleted = 0 and id != 'x' "
+                               "and json_extract(data, '$.date') = 'd' and json_extract(data, '$.group') = 'g'").fetchall()
+        self.assertIn('rec_intake_day', ' '.join(str(tuple(p)) for p in plan))
+
+
 class TestExcelTelegramAndImport(ServerTestBase):
     def test_export_excel_formula_injection_13_samples_and_preflight(self):
         import openpyxl
@@ -1767,7 +1916,7 @@ class TestExcelTelegramAndImport(ServerTestBase):
         self.assertFalse(c1['updateAvailable'])
         self.assertEqual(c1['latestVersion'], '2.2.5')
         self.assertEqual(stub_state['api_calls'], 1)
-        c2 = self.get_json('/api/update/check')
+        self.get_json('/api/update/check')
         self.assertEqual(stub_state['api_calls'], 1)
         stub_state['mode'] = 'good'
         c3 = self.get_json('/api/update/check?force=1')
@@ -2104,6 +2253,81 @@ class TestExcelTelegramAndImport(ServerTestBase):
         finally:
             kepler._kepler_request_json = orig_req
             kepler._save_cache_locked = orig_save
+
+    def test_v233_shift_schedule_ref_none_and_excel(self):
+        import openpyxl
+        from srv import db, excel_io
+
+        batch = {'pid': 'P-1', 'mx': 'Хозяин 18', 'op': 'Из Kepler', 'loadKg': 5050.0, 'unlKg': 5000.0, 'effUnlKg': 5000.0,
+                 'grps': [{'gid': '1', 'g': 'Д1', 'rawKg': 5000.0, 'effKg': 5000.0, 'est': False, 't': '06:35'}]}
+        intake = {'date': '2026-12-12', 'heads': 100, 'fed': 5000, 'dm': 50}
+        records = [
+            {'id': 'settings', 'kind': 'settings', 'data': {'groups': ['Д1', 'Д2', 'Д3']}},
+            {'id': 'shift_2026-12-12', 'kind': 'shift', 'data': {'date': '2026-12-12', 'crew': {'хозяин  18': 'Петров', 'Koblik 18': 'Сидоров'}}},
+            {'id': 'shift_2026-12-14', 'kind': 'shift', 'data': {'date': '2026-12-14', 'crew': {}}},
+            {'id': 'in-none', 'kind': 'intake', 'data': dict(intake, group='Д1', refNone=True, comment='Дождь')},
+            {'id': 'in-zero', 'kind': 'intake', 'data': dict(intake, group='Д2', ref=0)},
+            {'id': 'in-empty', 'kind': 'intake', 'data': dict(intake, group='Д3')},
+        ]
+        for d in ('2026-12-12', '2026-12-13'):
+            records.append({'id': 'kp_' + d, 'kind': 'kepler_day', 'data': {
+                'date': d, 'tier': 'A', 'batches': [dict(batch, pid='P-' + d)],
+                'groups': [{'gid': '1', 'g': 'Д1', 'fed': 5000.0, 'n': 1, 't1': '06:35', 'bodies': 100}]}})
+        self.assertEqual(len(self.post_json('/api/push', {'records': records})['saved']), len(records))
+        synced = {r['id']: r for r in self.get_json('/api/sync?since=0')['records']}
+        self.assertEqual(synced['shift_2026-12-12']['data']['crew']['Koblik 18'], 'Сидоров')
+
+        # Отказы валидатора
+        for rid, data in (
+            ('shift_2026-12-11', {'date': '2026-12-12', 'crew': {}}),
+            ('shift_2026-12-12', {'date': '2026-12-12'}),
+            ('shift_2026-12-12', {'date': '2026-12-12', 'crew': ['Петров']}),
+            ('shift_2026-12-12', {'date': '2026-12-12', 'crew': {'М1': ''}}),
+            ('shift_2026-12-12', {'date': '2026-12-12', 'crew': {'М1': 5}}),
+            ('shift_2026-12-12', {'date': '2026-12-12', 'crew': {' ': 'Петров'}}),
+            ('shift_2026-12-12', {'date': '2026-12-12', 'crew': {'М%d' % i: 'П' for i in range(51)}}),
+            ('shift_2026-13-40', {'date': '2026-13-40', 'crew': {}}),
+        ):
+            self.assertHttpError(422, self.post_json, '/api/push', {'records': [{'id': rid, 'kind': 'shift', 'data': data}]})
+        for bad in ({'refNone': 'да'}, {'refNone': True, 'ref': 0}):
+            self.assertHttpError(422, self.post_json, '/api/push', {'records': [
+                {'id': 'in-bad', 'kind': 'intake', 'data': dict(intake, group='Д1', **bad)}]})
+
+        # В Excel механизатор берётся из графика смен, а где графика нет — из замеса
+        raw_xlsx, _ = self.get_bytes('/api/export.xlsx')
+        wb = openpyxl.load_workbook(io.BytesIO(raw_xlsx))
+        cells = {str(c.value): row for row in wb['Кормоцех Kepler'].iter_rows() for c in row if str(c.value).startswith('P-2026')}
+        self.assertIn('Петров', [c.value for c in cells['P-2026-12-12']])
+        self.assertNotIn('Из Kepler', [c.value for c in cells['P-2026-12-12']])
+        self.assertIn('Из Kepler', [c.value for c in cells['P-2026-12-13']])
+
+        # «Не взвешивали» видно в примечании и переживает импорт в чистую базу; 0 и пустое поле остаются собой
+        path = os.path.join(self.tmp, 'v233.xlsx')
+        with open(path, 'wb') as f:
+            f.write(raw_xlsx)
+        self.assertTrue(any('остатки не взвешивали' in str(c.value) for row in wb['Потребление'].iter_rows() for c in row))
+        with db.db_tx(write=True) as con:
+            con.execute('delete from rec')
+        excel_io.import_book(path, force=True)
+        got = {r['data']['group']: r['data'] for r in db.all_records('intake')}
+        self.assertTrue(got['Д1'].get('refNone'))
+        self.assertIsNone(got['Д1'].get('ref'))
+        self.assertEqual(got['Д1'].get('comment'), 'Дождь')
+        self.assertEqual(got['Д2'].get('ref'), 0)
+        self.assertNotIn('refNone', got['Д2'])
+        self.assertNotIn('refNone', got['Д3'])
+
+        # Массу остатков дописали прямо в Excel — отметка снимается
+        ws = wb['Потребление']
+        ref_col = [c.column for row in ws.iter_rows(max_row=4) for c in row if str(c.value or '').lower().startswith('остатки, кг')]
+        self.assertTrue(ref_col, 'не найден столбец остатков')
+        row_d1 = [r for r in range(4, 10) if ws.cell(r, 2).value == 'Д1'][0]
+        ws.cell(row_d1, ref_col[0]).value = 120
+        wb.save(path)
+        excel_io.import_book(path, force=True)
+        d1 = [r['data'] for r in db.all_records('intake') if r['data']['group'] == 'Д1'][0]
+        self.assertEqual(d1.get('ref'), 120)
+        self.assertNotIn('refNone', d1)
 
 
 if __name__ == '__main__':

@@ -93,7 +93,7 @@
       }).join('') + '</div></div>' +
       '<div class="fields fields-3">' +
       '<label class="field"><span id="f-date-lbl">' + (isTmrInit ? 'Дата раздачи' : 'Дата отбора') + '</span><input type="date" id="f-date" value="' + esc(s.date) + '"></label>' +
-      '<div class="field"><div class="field-top"><span id="f-target-lbl">' + (isTmrInit ? 'Группа' : (s.kind === 'Дроблёная солома' ? 'Партия / склад' : 'Корм / траншея (яма)')) + '</span><span class="muted small" id="f-gtype-info">' + (isTmrInit ? esc(C.groupTypeBadge(s.group, st, 'sift')) : '') + '</span></div><select id="f-group">' + (isTmrInit ? options(targetListInit, s.group, targetPhInit, targetAddInit) : C.feedSelectHtml(targetListInit, s.group, targetPhInit, targetAddInit, st)) + '</select></div>' +
+      '<div class="field"><div class="field-top"><span id="f-target-lbl">' + (isTmrInit ? 'Группа' : (s.kind === 'Дроблёная солома' ? 'Партия / склад' : 'Корм / траншея (яма)')) + '</span><span class="muted small" id="f-gtype-info">' + (isTmrInit ? esc(C.groupTypeBadge(s.group, st, 'sift')) : '') + '</span></div><select id="f-group" aria-labelledby="f-target-lbl">' + (isTmrInit ? options(targetListInit, s.group, targetPhInit, targetAddInit) : C.feedSelectHtml(targetListInit, s.group, targetPhInit, targetAddInit, st)) + '</select></div>' +
       '<label class="field"><span id="f-load-lbl">' + (isTmrInit ? '№ замеса за день' : '№ пробы за день') + '</span><input type="text" inputmode="numeric" id="f-load" value="' + show(s.loadNo || 1) + '"></label>' +
       '</div><div id="f-feed-info" class="feed-info" hidden></div><div id="load-warn"></div>' +
       '<details class="more"' + (s.mixer || s.oper || T.isNum(s.dm) || T.isNum(s.ndf) ? ' open' : '') + '><summary id="f-more-sum">' + (isTmrInit ? 'Параметры замеса: миксер, оператор, СВ, NDF' : 'Параметры корма: СВ, NDF, комментарий') + '</summary><div class="fields" style="margin-top:10px">' +
@@ -662,7 +662,7 @@
             if (!confirm('Вернуть замес к ревизии № ' + targetRev + '? Текущее состояние сохранится в истории.')) return;
             btn.disabled = true;
             S.api('/api/restore', { id: id, rev: targetRev, author: S.state.user || '' }).then(function (r) {
-              if (r.record) { S.state.recs[r.record.id] = r.record; S.persist(); }
+              S.putServerRec(r.record);
               return S.sync();
             }).then(function () {
               if (root.App && root.App.renderSeq && root.App.renderSeq() !== reportSeq) return;

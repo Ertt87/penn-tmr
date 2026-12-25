@@ -1,11 +1,10 @@
 /* Экран потребления корма и суточной ведомости (Kepler). */
 (function (root) {
   'use strict';
-  var T = root.TMR, Ch = root.Charts, S = root.Store, U = root.UI, V = root.Views, C = V._;
+  var T = root.TMR, S = root.Store, U = root.UI, V = root.Views, C = V._;
   var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show, pad2 = U.pad2;
-  var todayIso = U.todayIso, shortDate = U.shortDate, uid = U.uid, nbsp = U.nbsp;
-  var cls = U.cls, tag = U.tag, cvClass = U.cvClass, options = U.options, bindSelect = U.bindSelect;
-  var trays = U.trays, manureTrays = U.manureTrays, sessionItem = U.sessionItem;
+  var todayIso = U.todayIso, shortDate = U.shortDate, uid = U.uid;
+  var tag = U.tag, options = U.options, bindSelect = U.bindSelect;
 
   var intakeEdit = null, intakeLimit = 10, intakeMode = 'sheet', refsOnlyEmpty = false, intakeSheetState = null, keplerPullMeta = {}, keplerDayBatches = {}, keplerLastRaw = {};
   function setIntakeMode(m) {
@@ -25,9 +24,7 @@
     var st = S.settings(), recs = S.intakes(), vEl = C.getView();
     if (intakeEdit && (!S.state.recs[intakeEdit] || S.state.recs[intakeEdit].deleted)) intakeEdit = null;
     if (intakeEdit) intakeMode = 'single';
-    var allCalc = T.intakeAll(recs.map(function (r) { return r.data; }), st).map(function (c, idx) {
-      return { id: recs[idx].id, calc: c };
-    });
+    var allCalc = recs.map(function (r) { return { id: r.id, calc: S.intakeCalcOf(r) }; });
     var groupsSeen = st.groups.slice();
     recs.forEach(function (r) { if (r.data.group && groupsSeen.indexOf(r.data.group) < 0) groupsSeen.push(r.data.group); });
     if (C.filters.intake && groupsSeen.indexOf(C.filters.intake) < 0) C.filters.intake = '';
@@ -199,6 +196,7 @@
         dm: dm,
         dmHint: dmHint,
         ref: (existingRec && T.isNum(d.ref)) ? d.ref : null,
+        refNone: Boolean(existingRec && d.refNone && !T.isNum(d.ref)),
         refdm: (existingRec && T.isNum(d.refdm)) ? d.refdm : null,
         milk: (existingRec && T.isNum(d.milk)) ? d.milk : null,
         comment: existingRec ? (d.comment || '') : ''
@@ -239,7 +237,7 @@
               (dr.baseRev || 0) === (fresh.baseRev || 0) &&
               String(dr.baseUpdatedAt || '') === String(fresh.baseUpdatedAt || '')
             );
-            var fieldsToApply = df ? Object.keys(df).filter(function (k) { return df[k]; }) : ['heads', 'fed', 'dm', 'ref', 'refdm', 'milk', 'comment'];
+            var fieldsToApply = df ? Object.keys(df).filter(function (k) { return df[k]; }) : ['heads', 'fed', 'dm', 'ref', 'refNone', 'refdm', 'milk', 'comment'];
             if (fieldsToApply.length) {
               fieldsToApply.forEach(function (fk) {
                 if (!sameBase && (fk === 'heads' || fk === 'fed')) return;
@@ -289,7 +287,7 @@
       };
     };
 
-    var cur = null, dmManual = false, headsManual = false, origHeads = null, origFed = null, headsTouched = false, fedTouched = false, prefill = null, tmrDmInfo = null;
+    var cur = null, openedRev, dmManual = false, headsManual = false, origHeads = null, origFed = null, headsTouched = false, fedTouched = false, prefill = null, tmrDmInfo = null;
     if (gridMode) {
       var targetDate = C.getWorkDate('intake');
       if (!intakeSheetState || intakeSheetState.date !== targetDate || (!C.dirtyForm && !intakeSheetState.restoredDraft && intakeSheetState.dbSig !== intakeDaySig(targetDate))) {
@@ -297,6 +295,7 @@
       }
       C.dirtyForm = Boolean(intakeSheetState && intakeSheetState.restoredDraft);
     } else {
+      openedRev = intakeEdit ? S.revOf(intakeEdit) : undefined;
       cur = intakeEdit ? Object.assign({}, S.state.recs[intakeEdit].data) : { date: C.getWorkDate('intake'), group: S.state.lastGroup || '' };
       cur.stage = T.groupTypeFor(cur.group, st);
       dmManual = Boolean(intakeEdit && T.isNum(cur.dm));
@@ -329,13 +328,29 @@
       C.dirtyForm = false;
     }
 
+    // Остатки по группе решены: внесена масса или отмечено «не взвешивали».
+    var refDone = function (rw) { return T.isNum(rw.ref) || rw.refNone === true; };
+    var setRefNone = function (rw, on) {
+      rw.refNone = Boolean(on);
+      rw.dirtyFields = rw.dirtyFields || {};
+      rw.dirtyFields.refNone = true;
+      // Прежнее число запоминаем: повторное нажатие вернёт его.
+      if (on) {
+        rw.refBefore = rw.ref;
+        rw.ref = null;
+        rw.dirtyFields.ref = true;
+      } else if (rw.ref === null && T.isNum(rw.refBefore)) {
+        rw.ref = rw.refBefore;
+      }
+    };
+
     var refsTabBadgeText = function () {
       var totalG = st.groups.length;
       if (intakeSheetState && intakeSheetState.rows) {
         var extra = 0, filled = 0;
         intakeSheetState.rows.forEach(function (rw) {
           if (rw.group && st.groups.indexOf(rw.group) < 0) extra++;
-          if (T.isNum(rw.ref)) filled++;
+          if (refDone(rw)) filled++;
         });
         totalG += extra;
         return totalG ? (filled + '/' + totalG) : '';
@@ -363,11 +378,11 @@
       vEl.innerHTML = '<div class="fade-in">' + headHtml +
         '<div class="grid cols"><div><div class="card"><h2>' + (intakeEdit ? 'Правка записи' : 'Новая запись') + '</h2><div class="fields">' +
         '<label class="field"><span>Дата</span><input type="date" id="i-date" value="' + esc(cur.date) + '"></label>' +
-        '<div class="field"><div class="field-top"><span>Группа</span><span class="muted small" id="i-gtype-info">' + esc(C.groupTypeBadge(cur.group, st, 'intake')) + '</span></div><select id="i-group">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></div>' +
+        '<div class="field"><div class="field-top"><span>Группа</span><span class="muted small" id="i-gtype-info">' + esc(C.groupTypeBadge(cur.group, st, 'intake')) + '</span></div><select id="i-group" aria-label="Группа">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></div>' +
         '<label class="field"><span>Голов</span><input type="text" inputmode="numeric" data-i="heads" value="' + show(cur.heads) + '"></label>' +
         '<label class="field"><span>Роздано за сутки, кг</span><input type="text" inputmode="decimal" data-i="fed" value="' + show(cur.fed) + '"></label>' +
-        '<div class="field"><div class="field-top"><span>СВ корма, %</span><button type="button" class="link-pill" id="i-dm-tmr" hidden></button></div><input type="text" inputmode="decimal" data-i="dm" value="' + show(cur.dm) + '"></div>' +
-        '<label class="field"><span>Остатки, кг</span><input type="text" inputmode="decimal" data-i="ref" value="' + show(cur.ref) + '" placeholder="нет — 0"></label>' +
+        '<div class="field"><div class="field-top"><span>СВ корма, %</span><button type="button" class="link-pill" id="i-dm-tmr" hidden></button></div><input type="text" inputmode="decimal" data-i="dm" aria-label="СВ корма, %" value="' + show(cur.dm) + '"></div>' +
+        '<div class="field"><div class="field-top"><span>Остатки, кг</span><button type="button" class="link-pill' + (cur.refNone ? ' is-on' : '') + '" id="i-ref-none" aria-pressed="' + (cur.refNone ? 'true' : 'false') + '" title="Остатки в этот день не взвешивали — день не войдёт в средние">не взвешивали</button></div><input type="text" inputmode="decimal" data-i="ref" value="' + show(cur.ref) + '" placeholder="съели всё — 0" aria-label="Остатки, кг"></div>' +
         '<label class="field"><span>СВ остатков, %</span><input type="text" inputmode="decimal" data-i="refdm" value="' + show(cur.refdm) + '" placeholder="как у корма"></label>' +
         '<label class="field"><span>Миксер</span><select id="i-mixer">' + C.mixerOptionsHtml(st, cur.mixer) + '</select></label>' +
         '<label class="field"><span>Масса замеса, кг</span><input type="text" inputmode="decimal" data-i="batchKg" value="' + show(cur.batchKg) + '" placeholder="весь замес (даже на 2–3 гр.)"></label>' +
@@ -477,6 +492,7 @@
             fed: rw.fed,
             dm: rw.dm,
             ref: rw.ref,
+            refNone: rw.refNone === true,
             refdm: rw.refdm,
             milk: rw.milk,
             mixer: rw.mixer || '',
@@ -499,7 +515,7 @@
                 dmiCell += '<span class="is-submeta" title="' + esc(c.feStatus ? c.feStatus.label : 'Конверсия корма') + '">FE\u00A0' + T.fmt(c.fe, 2) + '</span>';
               }
             } else {
-              pctCell = '<span class="muted small">ожид. ост.</span>';
+              pctCell = '<span class="muted small">' + (rw.refNone ? 'не взвешивали' : 'ожид. ост.') + '</span>';
               dmiCell = '<span class="muted small">розд. ' + T.fix(c.feddm, 1) + '</span>';
               if (T.isNum(c.milk)) dmiCell += '<span class="is-submeta">' + T.fmt(c.milk, 1) + '\u00A0л</span>';
             }
@@ -512,22 +528,24 @@
         };
         var buildSummaryParts = function () {
           var srcRows = refsMode ? displayRows : rows;
-          var withFed = 0, withRef = 0, ready = 0, mxPcts = [];
+          var withFed = 0, withRef = 0, noneRef = 0, ready = 0, mxPcts = [];
           srcRows.forEach(function (rw) {
             if (T.isNum(rw.fed) && rw.fed > 0) withFed++;
             if (T.isNum(rw.ref)) withRef++;
-            var emptyRow = rw.fed === null && rw.ref === null && rw.refdm === null && !rw.existingId;
+            else if (rw.refNone) noneRef++;
+            var emptyRow = rw.fed === null && !refDone(rw) && rw.refdm === null && !rw.existingId;
             if (!emptyRow && calcRow(rw).valid) ready++;
             if (T.isNum(rw.mixerFillPct)) mxPcts.push(rw.mixerFillPct);
           });
-          var emptyRefCnt = srcRows.length - withRef;
+          var emptyRefCnt = srcRows.length - withRef - noneRef;
+          var noneTxt = noneRef ? ' · не взвешивали: <b>' + noneRef + '</b>' : '';
           var topHtml = '<span>Групп: <b>' + srcRows.length + '</b></span>' +
-            '<span>Остатки внесены: <b>' + withRef + ' / ' + srcRows.length + '</b></span>' +
+            '<span>Остатки внесены: <b>' + withRef + ' / ' + srcRows.length + '</b>' + noneTxt + '</span>' +
             '<span>Раздача: <b>' + withFed + ' / ' + srcRows.length + '</b></span>' +
             (!refsMode && mxPcts.length ? '<span>Ср. загрузка миксера: <b>' + T.fmt(T.mean(mxPcts), 0) + '\u00A0%</b></span>' : '');
           var footHtml = refsMode
-            ? ('<span>Заполнено остатков: <b>' + withRef + '</b> из <b>' + srcRows.length + '</b> · с раздачей: <b>' + withFed + '</b> · готовы к сохранению: <b>' + ready + '</b></span>')
-            : ('<span>Групп в ведомости: <b>' + srcRows.length + '</b> · с раздачей: <b>' + withFed + '</b> · с остатками: <b>' + withRef + '</b> · готовы к сохранению: <b>' + ready + '</b></span>');
+            ? ('<span>Заполнено остатков: <b>' + withRef + '</b> из <b>' + srcRows.length + '</b>' + noneTxt + ' · с раздачей: <b>' + withFed + '</b> · готовы к сохранению: <b>' + ready + '</b></span>')
+            : ('<span>Групп в ведомости: <b>' + srcRows.length + '</b> · с раздачей: <b>' + withFed + '</b> · с остатками: <b>' + withRef + '</b>' + noneTxt + ' · готовы к сохранению: <b>' + ready + '</b></span>');
           return { topHtml: topHtml, footHtml: footHtml, withFed: withFed, withRef: withRef, emptyRefCnt: emptyRefCnt };
         };
         var updateRowUi = function (idx) {
@@ -540,6 +558,14 @@
           var cPct = $('.is-cell-refpct', tr), cDmi = $('.is-cell-dmi', tr);
           if (cPct) cPct.innerHTML = cells.pctCell;
           if (cDmi) cDmi.innerHTML = cells.dmiCell;
+          var noneBtn = $(refsMode ? '[data-ir-none]' : '[data-is-none]', tr);
+          if (noneBtn) {
+            noneBtn.classList.toggle('is-on', rw.refNone === true);
+            noneBtn.setAttribute('aria-pressed', rw.refNone ? 'true' : 'false');
+            if (!refsMode) noneBtn.textContent = rw.refNone ? '✓ не взвешивали' : 'не взвешивали';
+          }
+          var refInp = $(refsMode ? 'input[data-ir-idx]' : 'input[data-is-field="ref"]', tr);
+          if (refInp) refInp.placeholder = rw.refNone ? '—' : (refsMode ? 'кг' : 'остатки');
           var parts = buildSummaryParts();
           var footSum = $('#is-summary', card), topSum = $('#is-top-summary', card);
           if (footSum) footSum.innerHTML = parts.footHtml;
@@ -637,7 +663,7 @@
         var topSummaryHtml = (refsMode ? displayRows.length : rows.length) ? ('<div class="sheet-summary-bar" id="is-top-summary">' + initSummaryParts.topHtml + '</div>') : '';
         var yestIso = shiftSheetIso(todayIso(), -1);
         var yestPendingCnt = refsMode && sDate !== yestIso
-          ? recs.filter(function (r) { var d = r.data || {}; return d.date === yestIso && T.isNum(d.fed) && d.fed > 0 && !T.isNum(d.ref); }).length
+          ? recs.filter(function (r) { var d = r.data || {}; return d.date === yestIso && T.isNum(d.fed) && d.fed > 0 && !refDone(d); }).length
           : 0;
         var yestBannerHtml = yestPendingCnt
           ? '<div class="kp-unmapped-box" id="ir-yest-hint" style="margin:0 0 10px"><div>За вчера (<b>' + esc(shortDate(yestIso)) + '</b>) раздачи есть, но не внесены остатки у <b>' + yestPendingCnt + '</b> гр.</div>' +
@@ -654,7 +680,7 @@
         if (refsMode) {
           var visIdxList = [];
           displayRows.forEach(function (rw, idx) {
-            if (!refsOnlyEmpty || !T.isNum(rw.ref)) visIdxList.push(idx);
+            if (!refsOnlyEmpty || !refDone(rw)) visIdxList.push(idx);
           });
           var lastVisIdx = visIdxList.length ? visIdxList[visIdxList.length - 1] : -1;
           tblHtml = displayRows.length ? '<div class="tbl-wrap"><table class="intake-sheet-tbl intake-refs-tbl"><thead><tr>' +
@@ -664,13 +690,14 @@
             var gtLbl = T.GROUP_TYPE_LABEL[T.groupTypeFor(rw.group, st)] || 'Дойные';
             var grpSub = gtLbl + (T.isNum(rw.fed) && rw.fed > 0 ? (' · розд. ' + T.fmt(rw.fed, 0) + '\u00A0кг') : ' · раздача не внесена');
             var hasRef = T.isNum(rw.ref);
-            var isHidden = refsOnlyEmpty && hasRef;
+            var isHidden = refsOnlyEmpty && refDone(rw);
             return '<tr data-ir-row="' + idx + '"' + (isHidden ? ' hidden' : '') + '>' +
               '<td class="ir-num-col muted small">' + (idx + 1) + '</td>' +
               '<td class="l is-grp-cell"><b>' + esc(rw.group) + '</b><small>' + esc(grpSub) + '</small></td>' +
               '<td class="is-ref-col"><div class="ir-ref-wrap">' +
-                '<input type="text" inputmode="decimal" enterkeyhint="' + (idx === lastVisIdx ? 'done' : 'next') + '" class="is-inp ir-ref-inp' + (hasRef ? ' is-filled' : '') + '" data-ir-idx="' + idx + '" value="' + show(rw.ref) + '" placeholder="кг" aria-label="Остатки кг ' + esc(rw.group) + '" autocomplete="off">' +
-                '<button type="button" class="ir-zero-btn" tabindex="-1" data-ir-zero="' + idx + '" title="Нет остатков (0 кг)">0</button>' +
+                '<input type="text" inputmode="decimal" enterkeyhint="' + (idx === lastVisIdx ? 'done' : 'next') + '" class="is-inp ir-ref-inp' + (hasRef ? ' is-filled' : '') + '" data-ir-idx="' + idx + '" value="' + show(rw.ref) + '" placeholder="' + (rw.refNone ? '—' : 'кг') + '" aria-label="Остатки кг ' + esc(rw.group) + '" autocomplete="off">' +
+                '<button type="button" class="ir-zero-btn" tabindex="-1" data-ir-zero="' + idx + '" title="Съели всё, остатков нет (0 кг)">0</button>' +
+                '<button type="button" class="ir-zero-btn ir-none-btn' + (rw.refNone ? ' is-on' : '') + '" tabindex="-1" data-ir-none="' + idx + '" aria-pressed="' + (rw.refNone ? 'true' : 'false') + '" title="Остатки в этот день не взвешивали — группа не попадёт в средние">не взв.</button>' +
               '</div></td>' +
               '<td class="l is-cell-refpct">' + cells.pctCell + '</td>' +
               '<td class="is-cell-dmi">' + cells.dmiCell + '</td>' +
@@ -678,7 +705,7 @@
           }).join('') +
             (refsOnlyEmpty && !visIdxList.length ? '<tr><td colspan="5" style="text-align:center;padding:18px 10px;white-space:normal"><div class="empty" style="padding:4px 0"><b>Все остатки заполнены</b>Пустых окошек не осталось — можно сохранять.</div></td></tr>' : '') +
             '</tbody></table></div>' +
-            '<p class="small muted" style="margin:8px 0 0">Enter переходит к следующей группе · можно вводить сумму ковшей, например <code>80+45</code> · кнопка «0» ставит пустую кормушку и идёт дальше.</p>' +
+            '<p class="small muted" style="margin:8px 0 0">Enter переходит к следующей группе · можно вводить сумму ковшей, например <code>80+45</code> · «0» — съели всё, «не взв.» — остатки не взвешивали, такой день не входит в средние.</p>' +
             '<div class="intake-sheet-foot"><div class="small muted" id="is-summary">' + initSummaryParts.footHtml + '</div>' +
             '<div class="actions"><button class="btn btn-primary" type="button" id="is-save">Сохранить остатки</button></div></div>'
             : '<div class="empty"><b>В справочнике пока нет групп</b>Добавьте группы стада в <a href="#/settings/farm">Настройках</a>, чтобы появилась ведомость остатков.</div>';
@@ -702,7 +729,8 @@
               '<td><input type="text" inputmode="decimal" class="is-inp is-inp-wide" data-is-idx="' + idx + '" data-is-field="fed" value="' + show(rw.fed) + '" aria-label="Роздано кг ' + esc(rw.group) + '">' + unloadSub + '</td>' +
               '<td>' + renderMixerFillCell(rw) + '</td>' +
               '<td><input type="text" inputmode="decimal" class="is-inp" data-is-idx="' + idx + '" data-is-field="dm" value="' + show(rw.dm) + '" placeholder="СВ %" aria-label="СВ корма % ' + esc(rw.group) + '">' + dmSub + '</td>' +
-              '<td class="is-ref-col"><input type="text" inputmode="decimal" class="is-inp is-inp-wide is-inp-ref" data-is-idx="' + idx + '" data-is-field="ref" value="' + show(rw.ref) + '" placeholder="остатки" aria-label="Остатки кг ' + esc(rw.group) + '"></td>' +
+              '<td class="is-ref-col"><input type="text" inputmode="decimal" class="is-inp is-inp-wide is-inp-ref" data-is-idx="' + idx + '" data-is-field="ref" value="' + show(rw.ref) + '" placeholder="' + (rw.refNone ? '—' : 'остатки') + '" aria-label="Остатки кг ' + esc(rw.group) + '">' +
+                '<span class="is-submeta"><button type="button" class="link-inline is-none-link' + (rw.refNone ? ' is-on' : '') + '" tabindex="-1" data-is-none="' + idx + '" aria-pressed="' + (rw.refNone ? 'true' : 'false') + '" title="Остатки в этот день не взвешивали — группа не попадёт в средние">' + (rw.refNone ? '✓ не взвешивали' : 'не взвешивали') + '</button></span></td>' +
               '<td><input type="text" inputmode="decimal" class="is-inp" data-is-idx="' + idx + '" data-is-field="refdm" value="' + show(rw.refdm) + '" placeholder="= корм" aria-label="СВ остатков % ' + esc(rw.group) + '"></td>' +
               '<td><input type="text" inputmode="decimal" class="is-inp" data-is-idx="' + idx + '" data-is-field="milk" value="' + show(rw.milk) + '" placeholder="опц." aria-label="Надой кг/гол ' + esc(rw.group) + '"></td>' +
               '<td class="l is-cell-refpct">' + cells.pctCell + '</td>' +
@@ -768,7 +796,8 @@
 
         var rightToolsHtml = refsMode
           ? (displayRows.length ? '<div class="intake-sheet-bulk">' +
-            '<button class="btn btn-sm" type="button" id="ir-zero-rest" title="Поставить 0 кг во все пустые остатки">Остальным = 0</button>' +
+            '<button class="btn btn-sm" type="button" id="ir-zero-rest" title="Съели всё: поставить 0 кг во все пустые остатки">Остальные съели всё (0)</button>' +
+            '<button class="btn btn-sm" type="button" id="ir-none-rest" title="Отметить все пустые остатки как «не взвешивали»">Остальные не взвешивали</button>' +
             '<button type="button" class="link-pill' + (refsOnlyEmpty ? ' is-on' : '') + '" id="ir-only-empty">Только пустые (' + initSummaryParts.emptyRefCnt + ')</button>' +
             '</div>' : '')
           : (rows.length ? '<div class="intake-sheet-bulk">' +
@@ -780,7 +809,7 @@
           '<div class="intake-sheet-ctrl">' +
           '<div class="field"><span>Дата кормовых суток</span><div class="step-group">' +
           '<button type="button" class="step-btn" id="is-prev-day" title="Предыдущий день" aria-label="Предыдущий день">‹</button>' +
-          '<input type="date" id="is-date" value="' + esc(sDate) + '" style="width:155px">' +
+          '<input type="date" id="is-date" aria-label="Дата кормовых суток" value="' + esc(sDate) + '" style="width:155px">' +
           '<button type="button" class="step-btn" id="is-next-day" title="Следующий день" aria-label="Следующий день">›</button>' +
           '</div></div>' +
           '<button class="btn ' + (keplerOn && (!refsMode || !initSummaryParts.withFed) ? 'btn-primary' : '') + '" type="button" id="is-pull">Подтянуть раздачи из Kepler</button>' +
@@ -1199,6 +1228,7 @@
             if (!rw._virtual && rw.ref === parsed) return true;
             materializeRow(rw);
             rw.ref = parsed;
+            if (rw.refNone) setRefNone(rw, false);
             rw.dirtyFields = rw.dirtyFields || {};
             rw.dirtyFields.ref = true;
             C.dirtyForm = true;
@@ -1227,6 +1257,7 @@
               if (!rwZ) return;
               materializeRow(rwZ);
               rwZ.ref = 0;
+              if (rwZ.refNone) setRefNone(rwZ, false);
               rwZ.dirtyFields = rwZ.dirtyFields || {};
               rwZ.dirtyFields.ref = true;
               var zInp = $('input[data-ir-idx="' + zIdx + '"]', card);
@@ -1240,10 +1271,44 @@
               if (zInp) focusNextRef(zInp, 1);
             };
           });
+          $$('[data-ir-none]', card).forEach(function (btn) {
+            btn.onclick = function () {
+              var nIdx = +btn.dataset.irNone, rwN = displayRows[nIdx];
+              if (!rwN) return;
+              materializeRow(rwN);
+              setRefNone(rwN, !rwN.refNone);
+              var nInp = $('input[data-ir-idx="' + nIdx + '"]', card);
+              if (nInp) {
+                nInp.value = show(rwN.ref);
+                nInp.classList.toggle('is-filled', T.isNum(rwN.ref));
+              }
+              C.dirtyForm = true;
+              saveSheetDraft();
+              updateRowUi(nIdx);
+              if (nInp && rwN.refNone) focusNextRef(nInp, 1);
+            };
+          });
+          if ($('#ir-none-rest', card)) {
+            $('#ir-none-rest', card).onclick = function () {
+              var noneTargets = displayRows.filter(function (rw) { return T.isNum(rw.fed) && rw.fed > 0 && !refDone(rw); });
+              if (!noneTargets.length) {
+                S.toast('Групп с раздачей и пустыми остатками нет');
+                return;
+              }
+              noneTargets.forEach(function (rw) {
+                materializeRow(rw);
+                setRefNone(rw, true);
+              });
+              C.dirtyForm = true;
+              saveSheetDraft();
+              renderSheetCard();
+              S.toast('Отмечено «не взвешивали»: ' + noneTargets.length);
+            };
+          }
           if ($('#ir-zero-rest', card)) {
             $('#ir-zero-rest', card).onclick = function () {
-              var withFedEmpty = displayRows.filter(function (rw) { return T.isNum(rw.fed) && rw.fed > 0 && !T.isNum(rw.ref); });
-              var targets = withFedEmpty.length ? withFedEmpty : displayRows.filter(function (rw) { return !T.isNum(rw.ref); });
+              var withFedEmpty = displayRows.filter(function (rw) { return T.isNum(rw.fed) && rw.fed > 0 && !refDone(rw); });
+              var targets = withFedEmpty.length ? withFedEmpty : displayRows.filter(function (rw) { return !refDone(rw); });
               if (!targets.length) {
                 S.toast('Пустых полей остатков нет');
                 return;
@@ -1316,6 +1381,7 @@
               if (fSub) { fSub.textContent = ''; fSub.hidden = true; }
             }
             if (field === 'dm') rw.dmHint = '';
+            if (field === 'ref' && rw.refNone && T.isNum(rw.ref)) setRefNone(rw, false);
             C.dirtyForm = true;
             saveSheetDraft();
             updateRowUi(idx);
@@ -1332,6 +1398,19 @@
             } else if (e.key === 'Enter' && $('#is-save', card)) {
               $('#is-save', card).focus();
             }
+          };
+        });
+
+        $$('[data-is-none]', card).forEach(function (btn) {
+          btn.onclick = function () {
+            var nIdx = +btn.dataset.isNone, rwN = rows[nIdx];
+            if (!rwN) return;
+            setRefNone(rwN, !rwN.refNone);
+            var nInp = $('input[data-is-idx="' + nIdx + '"][data-is-field="ref"]', card);
+            if (nInp) nInp.value = show(rwN.ref);
+            C.dirtyForm = true;
+            saveSheetDraft();
+            updateRowUi(nIdx);
           };
         });
 
@@ -1353,6 +1432,7 @@
                   if (rwP) {
                     materializeRow(rwP);
                     rwP.ref = pVal;
+                    if (rwP.refNone) setRefNone(rwP, false);
                     rwP.dirtyFields = rwP.dirtyFields || {};
                     rwP.dirtyFields.ref = true;
                     inp.value = show(pVal);
@@ -1372,7 +1452,7 @@
             var batch = [], errRow = null;
             for (var i = 0; i < rows.length; i++) {
               var rw = rows[i];
-              var emptyRow = rw.fed === null && rw.ref === null && rw.refdm === null && !rw.existingId;
+              var emptyRow = rw.fed === null && !refDone(rw) && rw.refdm === null && !rw.existingId;
               if (emptyRow) continue;
               var recData = {
                 date: sDate,
@@ -1385,6 +1465,7 @@
                 refdm: rw.refdm,
                 comment: rw.comment || ''
               };
+              if (rw.refNone && !T.isNum(rw.ref)) recData.refNone = true;
               if (rw.mixer) recData.mixer = rw.mixer;
               if (T.isNum(rw.milk) && rw.milk > 0) recData.milk = rw.milk;
               if (T.isNum(rw.batchKg) && rw.batchKg > 0) recData.batchKg = Math.min(1000000, Math.round(rw.batchKg * 10) / 10);
@@ -1418,11 +1499,9 @@
                 errRow = { idx: i, rw: rw, msg: c.check };
                 break;
               }
-              batch.push({
-                id: rw.existingId || findDayRec(sDate, rw.group) && findDayRec(sDate, rw.group).id || uid(),
-                kind: 'intake',
-                data: recData
-              });
+              // Строка без записи в базе уходит новой записью: если за это время её внесли на другом устройстве,
+              // сервер оставит одну и дополнит пустые поля тем, что внесли там.
+              batch.push({ id: rw.existingId || uid(), kind: 'intake', data: recData, rev: rw.baseRev || undefined });
             }
             if (errRow) {
               if (refsMode) {
@@ -1587,10 +1666,26 @@
         live();
       });
     }
+    var paintRefNone = function (on) {
+      if (on) { cur.refNone = true; cur.ref = null; } else delete cur.refNone;
+      var btnN = $('#i-ref-none');
+      if (btnN) {
+        btnN.classList.toggle('is-on', Boolean(on));
+        btnN.setAttribute('aria-pressed', on ? 'true' : 'false');
+      }
+    };
+    if ($('#i-ref-none')) $('#i-ref-none').onclick = function () {
+      paintRefNone(!cur.refNone);
+      var rInp = $('[data-i="ref"]', vEl);
+      if (rInp && cur.refNone) rInp.value = '';
+      C.dirtyForm = true;
+      live();
+    };
     $$('[data-i]', vEl).forEach(function (inp) {
       inp.oninput = function () {
         var key = inp.dataset.i;
         cur[key] = num(inp.value);
+        if (key === 'ref' && T.isNum(cur.ref)) paintRefNone(false);
         if (key === 'dm') dmManual = inp.value.trim() !== '';
         if (key === 'heads') {
           headsManual = inp.value.trim() !== '';
@@ -1639,7 +1734,7 @@
       if (!intakeEdit && cur.date) C.setWorkDate('intake', cur.date);
       var id = intakeEdit || (same ? same.id : uid());
       if (same && intakeEdit) { same.deleted = true; S.save(same); }
-      S.save({ id: id, kind: 'intake', data: cur });
+      S.save({ id: id, kind: 'intake', data: cur, rev: openedRev });
       pruneSheetDraftGroup(cur.date, cur.group);
       intakeSheetState = null;
       intakeEdit = null;

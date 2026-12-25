@@ -1,11 +1,10 @@
 /* Экран настроек: группы, корма, миксеры, Kepler, бэкапы, Excel, корзина. */
 (function (root) {
   'use strict';
-  var T = root.TMR, Ch = root.Charts, S = root.Store, U = root.UI, V = root.Views, C = V._;
-  var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show, pad2 = U.pad2;
-  var todayIso = U.todayIso, shortDate = U.shortDate, uid = U.uid, nbsp = U.nbsp;
-  var cls = U.cls, tag = U.tag, cvClass = U.cvClass, options = U.options, bindSelect = U.bindSelect;
-  var trays = U.trays, manureTrays = U.manureTrays, sessionItem = U.sessionItem;
+  var T = root.TMR, S = root.Store, U = root.UI, V = root.Views, C = V._;
+  var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show;
+  var todayIso = U.todayIso, shortDate = U.shortDate;
+  var options = U.options;
 
   var keplerDirCache = null, keplerDraftMap = null;
   var lastUpdateCheck = null;
@@ -50,7 +49,7 @@
             '<button class="btn btn-sm btn-danger" type="button" data-rm="groups:' + i + '" aria-label="Убрать ' + esc(g) + '">×</button></div></div>';
         }).join('') + '</div>' : '<p class="muted small" style="margin:0 0 10px">Добавьте группы коров и молодняка и выберите возраст / статус — нормы сит, остатков и навоза подставятся автоматически.</p>') +
         '<div class="add-row" style="flex-wrap:wrap"><input type="text" id="g-add-inp" placeholder="Новая группа…">' +
-        '<select id="g-add-type" style="width:auto;min-width:130px">' + T.GROUP_TYPES.map(function (tp) { return '<option value="' + tp[0] + '"' + (tp[0] === 'lact' ? ' selected' : '') + '>' + esc(tp[1]) + '</option>'; }).join('') + '</select>' +
+        '<select id="g-add-type" aria-label="Тип новой группы" style="width:auto;min-width:130px">' + T.GROUP_TYPES.map(function (tp) { return '<option value="' + tp[0] + '"' + (tp[0] === 'lact' ? ' selected' : '') + '>' + esc(tp[1]) + '</option>'; }).join('') + '</select>' +
         '<button class="btn" type="button" id="g-add-btn">Добавить</button></div></div>';
     };
     var mixersCardHtml = function () {
@@ -224,7 +223,7 @@
         '<div class="card"><h2>Доступ с телефона</h2>' + phoneAccessHtml + '</div></div>';
     } else if (tab === 'norms') {
       tabBodyHtml = '<div class="card"><h2>Нормы для TMR</h2><label class="field" style="max-width:360px"><span>Действующий набор</span><select id="norm">' + Object.keys(st.normSets).map(function (k) { return '<option' + (k === st.activeNorm ? ' selected' : '') + '>' + esc(k) + '</option>'; }).join('') + '</select></label>' +
-        '<div class="tbl-wrap" style="margin-top:12px"><table><thead><tr><th>Набор</th>' + T.SIEVES.map(function (s) { return '<th>' + s + ', %</th>'; }).join('') + '</tr></thead><tbody>' +
+        '<div class="tbl-wrap" tabindex="0" role="region" aria-label="Нормы для TMR" style="margin-top:12px"><table><thead><tr><th>Набор</th>' + T.SIEVES.map(function (s) { return '<th>' + s + ', %</th>'; }).join('') + '</tr></thead><tbody>' +
         Object.keys(st.normSets).map(function (k) {
           var n = st.normSets[k];
           return '<tr><td class="l">' + esc(k) + (k === st.activeNorm ? ' <span class="tag good">действует</span>' : '') + '</td>' + [0, 1, 2, 3].map(function (i) {
@@ -234,7 +233,7 @@
         '<details class="more"><summary>Изменить «свои нормы»</summary><div class="fields" style="margin-top:10px">' + T.SIEVES.map(function (s, i) {
           return '<label class="field"><span>' + s + ', от</span><input type="text" inputmode="decimal" data-own="' + (2 * i) + '" value="' + show(own[2 * i]) + '"></label><label class="field"><span>' + s + ', до</span><input type="text" inputmode="decimal" data-own="' + (2 * i + 1) + '" value="' + show(own[2 * i + 1]) + '"></label>';
         }).join('') + '</div></details>' +
-        '<details class="more"><summary>Нормы для объёмистых кормов и дроблёной соломы</summary><div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th>Вид корма</th>' + T.SIEVES.map(function (s) { return '<th>' + s + ', %</th>'; }).join('') + '</tr></thead><tbody>' +
+        '<details class="more"><summary>Нормы для объёмистых кормов и дроблёной соломы</summary><div class="tbl-wrap" tabindex="0" role="region" aria-label="Нормы для объёмистых кормов" style="margin-top:10px"><table><thead><tr><th>Вид корма</th>' + T.SIEVES.map(function (s) { return '<th>' + s + ', %</th>'; }).join('') + '</tr></thead><tbody>' +
         Object.keys(st.forage).map(function (k) {
           var n = st.forage[k];
           return '<tr><td class="l">' + esc(k) + '</td>' + [0, 1, 2, 3].map(function (i) {
@@ -242,7 +241,7 @@
           }).join('') + '</tr>';
         }).join('') + '</tbody></table></div>' +
         '<p class="small muted" style="margin:8px 0 0">Силос и сенаж — Penn State Extension (PSPS). Дроблёная солома — ориентиры Univ. of Guelph (Coon et al., J. Dairy Sci. 2018; Havekes et al., J. Dairy Sci. 2020) и Cornell PRO-DAIRY: 5–25 / 30–50 / 20–35 / ≤ 20\u00A0%.</p></details>' +
-        '<details class="more"><summary>Профильные нормы TMR для сухостоя и молодняка</summary><div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th class="l">Тип группы</th><th>19 мм, %</th><th>8 мм, %</th><th>4 мм, %</th><th>Поддон, %</th><th>&gt; 4 мм, %</th><th>peNDF, % СВ</th><th>СВ TMR, %</th></tr></thead><tbody>' +
+        '<details class="more"><summary>Профильные нормы TMR для сухостоя и молодняка</summary><div class="tbl-wrap" tabindex="0" role="region" aria-label="Нормы для сухостоя и молодняка" style="margin-top:10px"><table><thead><tr><th class="l">Тип группы</th><th>19 мм, %</th><th>8 мм, %</th><th>4 мм, %</th><th>Поддон, %</th><th>&gt; 4 мм, %</th><th>peNDF, % СВ</th><th>СВ TMR, %</th></tr></thead><tbody>' +
         ['dry1', 'dry2', 'heif_3_6', 'heif_6_9', 'heif_9_12', 'heif_12'].map(function (gt) {
           var gPr = T.GROUP_TMR_NORMS[gt], dmPr = T.tmrDmNormFor(gt);
           return '<tr><td class="l">' + esc(T.GROUP_TYPE_LABEL[gt]) + '</td>' + [0, 1, 2, 3].map(function (i) {
@@ -256,7 +255,7 @@
         [['adjThr', 'Порог обновления СВ в Kepler, ±п.п.'], ['repDiffMax', 'Макс. разброс повторностей, п.п.'], ['remindDays', 'Напоминать о замере через, дн.']].map(function (p) {
           return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-dmcfg="' + p[0] + '" value="' + show(st.dm[p[0]]) + '"></label>';
         }).join('') + '</div>' +
-        '<details class="more"><summary>Справочная таблица норм СВ (Penn State Extension)</summary><div class="tbl-wrap" style="margin-top:10px"><table><thead><tr><th class="l">Корм / культура</th><th>Траншея / курган</th><th>Рукав</th><th>Рулоны в плёнке</th></tr></thead><tbody>' +
+        '<details class="more"><summary>Справочная таблица норм СВ (Penn State Extension)</summary><div class="tbl-wrap" tabindex="0" role="region" aria-label="Справочная таблица норм СВ" style="margin-top:10px"><table><thead><tr><th class="l">Корм / культура</th><th>Траншея / курган</th><th>Рукав</th><th>Рулоны в плёнке</th></tr></thead><tbody>' +
         '<tr><td class="l">Кукурузный силос</td><td>30–35\u00A0%</td><td>30–40\u00A0%</td><td>—</td></tr>' +
         '<tr><td class="l">Сенаж (люцерна / бобовые)</td><td>30–35\u00A0%</td><td>30–40\u00A0%</td><td>40–55\u00A0%</td></tr>' +
         '<tr><td class="l">Сенаж (злаки / травы)</td><td>30–35\u00A0%</td><td>30–40\u00A0%</td><td>40–55\u00A0%</td></tr>' +
@@ -740,7 +739,8 @@
           try {
             var j = JSON.parse(rd.result); if (j.app !== 'tmr-sieve' || !Array.isArray(j.records)) throw new Error();
             if (!confirm('Загрузить ' + j.records.length + ' записей из копии? Записи с теми же номерами будут заменены.')) return;
-            S.saveBatch(j.records);
+            // Номера ревизий из копии относятся к прошлому: без них загруженное заменяет записи, а не сливается с ними.
+            S.saveBatch(j.records.map(function (r) { return r ? Object.assign({}, r, { rev: 0 }) : r; }));
             S.toast('Копия загружена');
             viewSettings();
           } catch (err) { S.toast('Это не файл копии приложения'); }
@@ -865,13 +865,8 @@
           if (!confirm('Откатить общую базу сервера к копии «' + nm + '»? Перед откатом текущее состояние сохранится в отдельную копию tmr-prerestore.')) return;
           btn.disabled = true; btn.textContent = 'Откатываю…';
           S.api('/api/backup/restore', { name: nm }).then(function (r) {
-            S.state.recs = {};
-            S.state.outbox = [];
-            S.state.rev = 0;
-            if (r.dbId) S.state.dbId = r.dbId;
-            if (r.epoch !== undefined && r.epoch !== null) S.state.epoch = String(r.epoch);
-            S.persist();
-            return S.sync();
+            S.state.info = Object.assign({}, S.state.info, { dbId: r.dbId || S.state.info.dbId, epoch: r.epoch });
+            return S.resetTo(r.dbId || S.state.dbId, r.epoch);       // неотправленные правки уходят в карантин
           }).then(function () {
             if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
             feedEditIdx = -1; groupEditIdx = -1; mixerEditIdx = -1;
@@ -1312,7 +1307,7 @@
             var rid = btn.dataset.restore;
             btn.disabled = true;
             S.api('/api/restore', { id: rid, author: S.state.user || '' }).then(function (r) {
-              if (r.record) { S.state.recs[r.record.id] = r.record; S.persist(); }
+              S.putServerRec(r.record);
               return S.sync();
             }).then(function () {
               if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;

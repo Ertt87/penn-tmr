@@ -73,7 +73,11 @@ function makeServer() {
   s.put = (rec) => { s.rev++; s.recs.set(rec.id, Object.assign({ deleted: false, author: '', updatedAt: '2026-01-01T00:00:00.000Z' }, clone(rec), { rev: s.rev })); return s.rev; };
   s.fetch = (url, opts) => new Promise((resolve, reject) => {
     if (opts && opts.signal) opts.signal.addEventListener('abort', () => reject(new Error('aborted')));
-    if (s.hang) return;
+    if (s.hang) {                                             // как открытый сокет: держит процесс, пока запрос не прервут
+      const socket = setInterval(() => {}, 1000);
+      if (opts && opts.signal) opts.signal.addEventListener('abort', () => clearInterval(socket));
+      return;
+    }
     if (s.down) { reject(new TypeError('Failed to fetch')); return; }
     const reply = (j, status) => resolve({ ok: !status, status: status || 200, text: async () => JSON.stringify(j) });
     if (url.startsWith('/api/info')) return reply({ version: s.version, dbId: s.dbId, epoch: s.epoch });

@@ -1002,6 +1002,70 @@
     });
   }
 
+  // Только что удалённую запись можно вернуть, пока человек на том же экране и не сменил дату.
+  // Возврат — обычное сохранение той же записи: работает и без связи, а прежние версии сервер хранит сам.
+  var gone = null;
+  C.onReset(function () { gone = null; });
+  C.forgetGone = function () {
+    gone = null;
+    var el = $('#gone-banner', C.getView());
+    if (el) el.remove();
+  };
+  var baseKey = function () { return S.state.dbId + '|' + S.state.epoch; };
+  C.recName = function (rec) {
+    var d = rec.data || {};
+    var what = { intake: 'потребление', walk: 'обход группы', manure: 'промывка навоза', dm: 'замер СВ' }[rec.kind] || 'запись';
+    var whom = rec.kind === 'dm' ? 'корм «' + (d.feed || 'не выбран') + '»' : 'группа «' + (d.group || 'не выбрана') + '»';
+    return what + ', ' + whom + ', ' + (d.date ? T.ruDate(d.date) : 'без даты');
+  };
+  // Спросить, называя запись, и удалить. false — не удаляли.
+  C.removeRec = function (id, screen) {
+    var r = S.state.recs[id];
+    if (!r || r.deleted) { S.toast('Этой записи уже нет'); return false; }
+    var name = C.recName(r);
+    if (!confirm('Удалить запись: ' + name + '?')) return false;
+    r.deleted = true;
+    S.save(r);
+    gone = { rec: r, screen: screen, name: name, base: baseKey() };
+    S.toast('Удалено: ' + name);
+    return true;
+  };
+  C.goneBanner = function (screen) {
+    return gone && gone.screen === screen
+      ? '<div class="warn-inline" id="gone-banner" style="margin-top:0;margin-bottom:14px"><span>Удалено: <b>' + esc(gone.name) + '</b>.</span>' +
+        '<button class="btn btn-sm" type="button" id="gone-undo">↶ Вернуть</button></div>'
+      : '';
+  };
+  // true — экран надо перерисовать.
+  function restoreGone() {
+    var g = gone;
+    if (!g) return false;
+    if (U.stopOnBadNum(C.getView())) return false;          // перерисовка стёрла бы непонятный текст в новой записи
+    var r = g.rec, d = r.data || {};
+    if (g.base !== baseKey()) {
+      C.forgetGone();
+      S.toast('База на компьютере фермы сменилась — не возвращаю. Проверьте корзину в «Настройках».');
+      return false;
+    }
+    var now = S.state.recs[r.id];
+    if (now && !now.deleted) { C.forgetGone(); S.toast('Запись уже возвращена'); return true; }
+    var taken = r.kind !== 'dm' && S.list(r.kind).some(function (x) { return x.data.date === d.date && x.data.group === d.group; });
+    if (taken) {
+      S.toast('За этот день по группе «' + d.group + '» уже внесена другая запись — поверх неё не возвращаю. Удалённая лежит в корзине: «Настройки» → «Данные и профиль».');
+      return false;
+    }
+    var back = { id: r.id, kind: r.kind, data: JSON.parse(JSON.stringify(d)), deleted: false };
+    if (r.rev > 0) back.rev = r.rev;
+    S.save(back);
+    gone = null;
+    S.toast('Возвращено: ' + g.name);
+    return true;
+  }
+  C.bindGone = function (redraw) {
+    var btn = $('#gone-undo', C.getView());
+    if (btn) btn.onclick = function () { if (restoreGone()) redraw(); };
+  };
+
   V.setDmFeed = function (f) { C.filters.dm = f || ''; };
   V.isDirty = function () { return !!C.dirtyForm; };
   V.flushEdit = function () {

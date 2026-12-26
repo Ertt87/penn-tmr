@@ -146,6 +146,7 @@
         (dayItems.length ? '<button class="btn" type="button" id="dm-copy">Сводка за ' + esc(T.ruDate(summaryDate)) + '</button>' +
           (S.state.info.telegram ? '<button class="btn btn-corn" type="button" id="dm-tg">В чат фермы</button>' : '<button class="btn btn-primary" type="button" id="dm-share">В Telegram</button>') : '') + '</div>' : '') +
       '</div>' +
+      C.goneBanner('dm') +
       (draft ? U.draftBanner('dm-draft', (cur.feed || 'замер СВ, корм не выбран') + ' за ' + T.ruDate(cur.date)) : '') +
       '<div class="grid cols"><div><div class="card"><h2>' + (dmEdit ? 'Правка замера' : 'Новый замер СВ') + '</h2><div class="fields">' +
       '<label class="field"><span>Дата</span><input type="date" id="dm-date" value="' + esc(cur.date) + '"></label>' +
@@ -444,6 +445,7 @@
         b.onclick = function () {
           if (C.dirtyForm && !confirm('Есть несохранённые изменения. Перейти к другой записи без сохранения?')) return;
           dmEdit = b.dataset.edit;
+          C.forgetGone();
           viewDm();
           root.scrollTo(0, 0);
         };
@@ -497,11 +499,12 @@
       }
       dmEdit = null;
       C.dirtyForm = false;
+      C.forgetGone();
       S.toast(applyToRation ? 'Замер сохранён. Отмечено: в Kepler внесено ' + T.fix(c.dm, 1) + ' %' : 'Замер СВ сохранён');
       viewDm();
     };
 
-    $('#dm-date').onchange = function (e) { cur.date = e.target.value; if (!dmEdit && cur.date) C.setWorkDate('dm', cur.date); changed(); live(); };
+    $('#dm-date').onchange = function (e) { cur.date = e.target.value; if (!dmEdit && cur.date) C.setWorkDate('dm', cur.date); C.forgetGone(); changed(); live(); };
     $('#dm-feed').onchange = function () {
       var sel = $('#dm-feed');
       if (sel.value === '__add') {
@@ -610,10 +613,10 @@
     $('#dm-save-apply').onclick = function () { submitDm(true); };
     if ($('#dm-cancel')) $('#dm-cancel').onclick = function () { dmEdit = null; C.dirtyForm = false; viewDm(); };
     if ($('#dm-del')) $('#dm-del').onclick = function () {
-      if (!confirm('Удалить замер СВ?')) return;
-      var r = S.state.recs[dmEdit]; r.deleted = true; S.save(r);
-      dmEdit = null; C.dirtyForm = false; viewDm();
+      if (!C.removeRec(dmEdit, 'dm')) return;
+      dmEdit = null; C.dirtyForm = false; viewDm(); root.scrollTo(0, 0);
     };
+    C.bindGone(viewDm);
 
     if (dayItems.length) {
       var sumTxt = T.dmSummaryText(summaryDate, dayItems, st);

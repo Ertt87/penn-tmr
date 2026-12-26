@@ -518,6 +518,7 @@
         '<div class="card" id="i-list-card"></div></div>';
     } else {
       vEl.innerHTML = '<div class="fade-in">' + headHtml +
+        C.goneBanner('intake') +
         (draft ? U.draftBanner('i-draft', (cur.group || 'группа не выбрана') + ' за ' + T.ruDate(cur.date)) : '') +
         '<div class="grid cols"><div><div class="card"><h2>' + (intakeEdit ? 'Правка записи' : 'Новая запись') + '</h2><div class="fields">' +
         '<label class="field"><span>Дата</span><input type="date" id="i-date" value="' + esc(cur.date) + '"></label>' +
@@ -552,6 +553,7 @@
           C.dirtyForm = false;
         }
         intakeMode = nextM;
+        C.forgetGone();
         if (root.history && root.history.replaceState) {
           root.history.replaceState(null, '', '#/intake' + (nextM === 'sheet' ? '' : '/' + nextM));
         }
@@ -582,6 +584,7 @@
           C.dirtyForm = false;
           intakeEdit = b.dataset.edit;
           intakeMode = 'single';
+          C.forgetGone();
           viewIntake();
           root.scrollTo(0, 0);
         };
@@ -2025,6 +2028,7 @@
     $('#i-date').onchange = function (e) {
       cur.date = e.target.value;
       if (!intakeEdit && cur.date) C.setWorkDate('intake', cur.date);
+      C.forgetGone();
       if (!intakeEdit && (!dmManual || !headsManual)) {
         prefill(true);
         if (!headsManual) {
@@ -2170,17 +2174,18 @@
       intakeSheetState = null;
       intakeEdit = null;
       C.dirtyForm = false;
+      C.forgetGone();
       S.toast('Сохранено');
       viewIntake();
     };
     if ($('#i-cancel')) $('#i-cancel').onclick = function () { intakeEdit = null; C.dirtyForm = false; viewIntake(); };
     if ($('#i-del')) $('#i-del').onclick = function () {
-      if (!confirm('Удалить запись?')) return;
-      var r = S.state.recs[intakeEdit]; r.deleted = true; S.save(r);
+      if (!C.removeRec(intakeEdit, 'intake')) return;
       pruneSheetDraftGroup(cur.date, cur.group);
       intakeSheetState = null;
-      intakeEdit = null; C.dirtyForm = false; viewIntake();
+      intakeEdit = null; C.dirtyForm = false; viewIntake(); root.scrollTo(0, 0);
     };
+    C.bindGone(viewIntake);
     if ($('#i-draft-del')) $('#i-draft-del').onclick = function () {
       if (!confirm('Удалить черновик записи?')) return;
       S.LS.set(SINGLE_DRAFT, null);

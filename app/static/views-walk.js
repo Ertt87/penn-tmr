@@ -102,6 +102,7 @@
         '<button class="btn btn-sm" type="button" id="w-clear-draft">Сбросить черновик</button></div>';
     }
     walkLastSavedGroup = '';
+    savedBanner = C.goneBanner('walk') + savedBanner;
 
     var scoreShort = ['водян.', 'жидк.', 'норма', 'плотн.', 'твёрд.'];
     var scoreFull = ['водянистый', 'жидкий', 'оптимум', 'плотный', 'твёрдый'];
@@ -239,6 +240,7 @@
         b.onclick = function () {
           if (C.dirtyForm && !confirm('Есть несохранённые изменения. Перейти к другой записи без сохранения?')) return;
           walkEdit = b.dataset.edit;
+          C.forgetGone();
           viewWalk();
           root.scrollTo(0, 0);
         };
@@ -348,6 +350,7 @@
       S.save({ id: id, kind: 'walk', data: recData, rev: openedRev });
       if (!walkEdit) S.LS.set('tmr.walkDraft', null);
       walkEdit = null;
+      C.forgetGone();
       C.dirtyForm = false;
       S.toast('Обход сохранён');
       if (goToGroup) {
@@ -365,7 +368,7 @@
       C.dirtyForm = false;
       viewWalk();
     };
-    $('#w-date').onchange = function (e) { cur.date = e.target.value; if (!walkEdit && cur.date) C.setWorkDate('walk', cur.date); C.dirtyForm = true; dropBacks(); };
+    $('#w-date').onchange = function (e) { cur.date = e.target.value; if (!walkEdit && cur.date) C.setWorkDate('walk', cur.date); C.dirtyForm = true; C.forgetGone(); dropBacks(); };
     bindSelect($('#w-group'), 'groups', function (v) {
       cur.group = v; S.state.lastGroup = v; S.LS.set('tmr.lastGroup', v);
       var sCur = S.settings();
@@ -469,10 +472,10 @@
     $('#w-save-go').onclick = function () { submitWalk(true); };
     if ($('#w-cancel')) $('#w-cancel').onclick = function () { walkEdit = null; C.dirtyForm = false; viewWalk(); };
     if ($('#w-del')) $('#w-del').onclick = function () {
-      if (!confirm('Удалить запись обхода?')) return;
-      var r = S.state.recs[walkEdit]; r.deleted = true; S.save(r);
-      walkEdit = null; C.dirtyForm = false; viewWalk();
+      if (!C.removeRec(walkEdit, 'walk')) return;
+      walkEdit = null; C.dirtyForm = false; viewWalk(); root.scrollTo(0, 0);
     };
+    C.bindGone(viewWalk);
     if ($('#w-jump')) $('#w-jump').onclick = function () { var c2 = $('#w-list-card'); if (c2) c2.scrollIntoView({ behavior: 'smooth' }); };
 
     renderList();
@@ -528,7 +531,7 @@
       ((activeGroupLink || recs.length) ? '<div class="actions">' +
         (recs.length ? '<button class="btn btn-sm only-phone" type="button" id="m-jump">К записям ↓</button>' : '') +
         (activeGroupLink ? '<a class="btn" href="#/group/' + encodeURIComponent(activeGroupLink) + '">Общая картина по группе</a>' : '') + '</div>' : '') + '</div>' +
-      savedBanner +
+      C.goneBanner('manure') + savedBanner +
       (draft ? U.draftBanner('m-draft', 'промывка, ' + (cur.group || 'группа не выбрана') + ' за ' + T.ruDate(cur.date)) : '') +
       '<div class="grid cols"><div><div class="card"><h2>' + (manureEdit ? 'Правка записи' : 'Новая промывка') + '</h2><div class="fields">' +
       '<label class="field"><span>Дата</span><input type="date" id="m-date" value="' + esc(cur.date) + '"></label>' +
@@ -568,6 +571,7 @@
         b.onclick = function () {
           if (C.dirtyForm && !confirm('Есть несохранённые изменения. Перейти к другой записи без сохранения?')) return;
           manureEdit = b.dataset.edit;
+          C.forgetGone();
           viewManure();
           root.scrollTo(0, 0);
         };
@@ -605,6 +609,7 @@
       S.save({ id: id, kind: 'manure', data: cur, rev: openedRev });
       if (!manureEdit) S.LS.set(MANURE_DRAFT, null);
       manureEdit = null;
+      C.forgetGone();
       C.dirtyForm = false;
       S.toast('Сохранено');
       if (goToGroup) {
@@ -616,7 +621,7 @@
       }
     };
 
-    $('#m-date').onchange = function (e) { cur.date = e.target.value; if (!manureEdit && cur.date) C.setWorkDate('manure', cur.date); changed(); live(); };
+    $('#m-date').onchange = function (e) { cur.date = e.target.value; if (!manureEdit && cur.date) C.setWorkDate('manure', cur.date); C.forgetGone(); changed(); live(); };
     bindSelect($('#m-group'), 'groups', function (v) {
       cur.group = v; S.state.lastGroup = v; S.LS.set('tmr.lastGroup', v);
       if (!manureEdit) manureFormGroup = v;
@@ -644,10 +649,10 @@
     $('#m-save-go').onclick = function () { submitManure(true); };
     if ($('#m-cancel')) $('#m-cancel').onclick = function () { manureEdit = null; C.dirtyForm = false; viewManure(); };
     if ($('#m-del')) $('#m-del').onclick = function () {
-      if (!confirm('Удалить промывку?')) return;
-      var r = S.state.recs[manureEdit]; r.deleted = true; S.save(r);
-      manureEdit = null; C.dirtyForm = false; viewManure();
+      if (!C.removeRec(manureEdit, 'manure')) return;
+      manureEdit = null; C.dirtyForm = false; viewManure(); root.scrollTo(0, 0);
     };
+    C.bindGone(viewManure);
     if ($('#m-draft-del')) $('#m-draft-del').onclick = function () {
       if (!confirm('Удалить черновик промывки?')) return;
       S.LS.set(MANURE_DRAFT, null);

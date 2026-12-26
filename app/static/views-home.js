@@ -385,7 +385,7 @@
         else if (gLevel === 'warn') warnGroupsCnt++;
         else if (gLevel === 'good') goodGroupsCnt++;
 
-        var gTag = isBad ? '<span class="tag bad">внимание</span>' : isWarn ? '<span class="tag warn">проверить</span>' : hasData ? '<span class="tag good">в норме</span>' : '<span class="tag">нет данных</span>';
+        var gTag = isBad ? '<span class="tag bad">критично</span>' : isWarn ? '<span class="tag warn">проверить</span>' : hasData ? '<span class="tag good">в норме</span>' : '<span class="tag">нет данных</span>';
         var gTypeLbl = T.GROUP_TYPE_LABEL[gType] || 'Дойные';
 
         var cardHtml = '<a class="card group-card ' + gLevel + '" href="#/group/' + encodeURIComponent(g) + '">' +
@@ -413,25 +413,35 @@
     var badCnt = alerts.filter(function (a) { return a.cls === 'bad'; }).length;
     var warnCnt = alerts.length - badCnt;
     var countParts = [];
-    if (badCnt) countParts.push(badCnt + '\u00A0крит.');
-    if (warnCnt) countParts.push(warnCnt + '\u00A0пров.');
+    if (badCnt) countParts.push('критично:\u00A0' + badCnt);
+    if (warnCnt) countParts.push('проверить:\u00A0' + warnCnt);
     var lastIDate = intakeRecs[0] && intakeRecs[0].data ? intakeRecs[0].data.date : '';
     var kpiGrpLvl = badGroupsCnt ? 'bad' : (warnGroupsCnt ? 'warn' : (goodGroupsCnt ? 'good' : ''));
     var kpiAlertLvl = badCnt ? 'bad' : (warnCnt ? 'warn' : 'good');
     var kpiDmLvl = adjItems.length ? 'bad' : (staleItems.length ? 'warn' : 'good');
     var kpiIntLvl = snap.hasIntakeToday ? 'good' : (intakeRecs.length ? 'warn' : '');
+    // Пустое место — это не ноль и не «всё в порядке»: если замеров нет неделю, так и пишем.
+    var lastData = '';
+    [allSessions, dmRecs, intakeRecs, walkRecs, manureRecs].forEach(function (recs) {
+      recs.forEach(function (r) { if (r.data.date && r.data.date > lastData && r.data.date <= today) lastData = r.data.date; });
+    });
+    var sinceTxt = lastData ? 'с ' + T.ruDate(lastData) : 'записей ещё нет';
+    var noFresh = !alerts.length && (!lastData || T.dayNum(today) - T.dayNum(lastData) > 7);
+    var noDm = !dmRecs.length;
+    if (noFresh) kpiAlertLvl = '';
+    if (noDm) kpiDmLvl = '';
 
     html += '<div class="home-kpis">' +
       '<button type="button" class="home-kpi ' + kpiGrpLvl + '" id="kpi-groups"><span>Группы в норме</span><b>' +
-      (allGroups.length ? (goodGroupsCnt + ' из ' + (withDataCnt || allGroups.length)) : '0') + '</b><small>' +
-      (badGroupsCnt || warnGroupsCnt ? ('вним.: ' + badGroupsCnt + ' · пров.: ' + warnGroupsCnt) : (allGroups.length ? 'все проверенные в норме' : 'нет групп')) + '</small></button>' +
-      '<button type="button" class="home-kpi ' + kpiAlertLvl + '" id="kpi-alerts"><span>Требует внимания</span><b>' + alerts.length + '</b><small>' +
-      (countParts.length ? countParts.join(' · ') : 'отклонений нет') + '</small></button>' +
+      (withDataCnt ? (goodGroupsCnt + ' из ' + withDataCnt) : 'нет данных') + '</b><small>' +
+      (badGroupsCnt || warnGroupsCnt ? ('критично: ' + badGroupsCnt + ' · проверить: ' + warnGroupsCnt) : (withDataCnt ? 'все проверенные в норме' : (allGroups.length ? sinceTxt : 'группы не заведены'))) + '</small></button>' +
+      '<button type="button" class="home-kpi ' + kpiAlertLvl + '" id="kpi-alerts"><span>Требует внимания</span><b>' + (noFresh ? 'нет данных' : alerts.length) + '</b><small>' +
+      (noFresh ? sinceTxt : (countParts.length ? countParts.join(' · ') : 'отклонений нет')) + '</small></button>' +
       '<a class="home-kpi ' + kpiDmLvl + '" href="#/dm"><span>СВ для Kepler</span><b>' +
-      (adjItems.length ? (adjItems.length + '\u00A0к обновл.') : (staleItems.length ? ('>' + st.dm.remindDays + ' дн.: ' + staleItems.length) : 'Актуально')) + '</b><small>' +
-      (forageItems.length || adjItems.length ? (adjItems.length ? 'пора внести в рацион' : 'все корма в допуске') : 'перейти в СВ кормов') + '</small></a>' +
+      (noDm ? 'нет данных' : (adjItems.length ? (adjItems.length + '\u00A0к обновл.') : (staleItems.length ? ('>' + st.dm.remindDays + ' дн.: ' + staleItems.length) : 'Актуально'))) + '</b><small>' +
+      (noDm ? 'замеров СВ ещё не было' : (forageItems.length || adjItems.length ? (adjItems.length ? 'пора внести в рацион' : 'все корма в допуске') : 'перейти в СВ кормов')) + '</small></a>' +
       '<a class="home-kpi ' + kpiIntLvl + '" href="#/intake"><span>Потребление</span><b>' +
-      (snap.todayIntakeGroups ? ('сегодня ' + snap.todayIntakeGroups + '\u00A0гр.') : 'Не внесено') + '</b><small>' +
+      (snap.todayIntakeGroups ? ('сегодня ' + snap.todayIntakeGroups + '\u00A0гр.') : (lastIDate ? 'Не внесено' : 'нет данных')) + '</b><small>' +
       (lastIDate ? ('посл. ввод: ' + agoLabel(lastIDate)) : 'внести за сутки') + '</small></a>' +
       '</div>';
 

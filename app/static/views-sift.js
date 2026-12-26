@@ -247,7 +247,7 @@
         bar = 'Введите массы первой пробы';
       } else {
         live = trays(c.mean, c.norms, c.fl) + '<div style="margin-top:12px">' +
-          '<div class="live-row"><span>Структура</span>' + tag(c.struct) + '</div>';
+          '<div class="live-row"><span>Структура</span>' + C.structTag(c.struct) + '</div>';
         if (c.kind === 'TMR') {
           live += '<div class="live-row"><span>CV 8\u00A0мм</span><b class="t-' + cvClass(c.cv8, st) + '">' + (T.isNum(c.cv8) ? T.fix(c.cv8, 2) + '\u00A0%' : '—') + '</b></div>' +
             '<div class="live-row"><span>CV 4\u00A0мм + поддон</span><b class="t-' + cvClass(c.cvBot, st) + '">' + (T.isNum(c.cvBot) ? T.fix(c.cvBot, 2) + '\u00A0%' : '—') + '</b></div>' +
@@ -263,7 +263,7 @@
         }
         live += '<div class="live-row"><span>Крупнее 4\u00A0мм</span><b>' + T.fix(c.pef, 1) + '\u00A0%</b></div>' +
           (c.pendf !== null ? '<div class="live-row"><span>peNDF</span><b>' + T.fix(c.pendf, 1) + '\u00A0% СВ</b></div>' : '') + '</div>';
-        bar = 'Проб ' + c.n + ' · ' + c.struct + (c.kind === 'TMR' && T.isNum(c.worst) ? ' · CV ' + T.fix(c.worst, 1) + '\u00A0%' : '');
+        bar = 'Проб ' + c.n + ' · ' + (c.struct === 'В норме' ? 'Структура в норме' : c.struct) + (c.kind === 'TMR' && T.isNum(c.worst) ? ' · CV ' + T.fix(c.worst, 1) + '\u00A0%' : '');
       }
       if (!s.group) {
         live = '<p class="t-bad" style="margin:0 0 10px;font-weight:600">' +

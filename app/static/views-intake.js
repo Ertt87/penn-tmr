@@ -493,9 +493,10 @@
     var cur = null, openedRev, dmManual = false, headsManual = false, origHeads = null, origFed = null, headsTouched = false, fedTouched = false, prefill = null, tmrDmInfo = null, draft = null;
     if (!intakeOpened) {
       // После перезагрузки открываем ту дату, за которую часть групп сохранить не получилось: иначе их ввод не виден.
+      // Дату, уже выбранную ссылкой (data-intake-date), не подменяем.
       intakeOpened = true;
       var leftDraft = gridMode ? S.LS.get('tmr.intakeSheetDraft', null) : null;
-      if (leftDraft && leftDraft.partial && leftDraft.date) C.setWorkDate('intake', leftDraft.date);
+      if (leftDraft && leftDraft.partial && leftDraft.date && !C.hasWorkDate('intake')) C.setWorkDate('intake', leftDraft.date);
     }
     if (gridMode) {
       var targetDate = C.getWorkDate('intake');

@@ -195,7 +195,7 @@
         return '<div class="alert-row warn"><span class="alert-txt"><b>' + esc(shortDate(ev.date)) + ' · ' + esc(T.EVENT_TYPE_LABEL[ev.eventType] || ev.eventType) + ':</b> ' + esc(ev.title) + '</span></div>';
       }).join('') + '</div>' : '') +
       '</div><div class="actions diag-insp-actions">' +
-        (c.hasIntakeNoRef && !c.refNone ? '<a class="btn btn-sm btn-primary" href="#/intake/refs" data-insp-refs="' + esc(c.date) + '">Внести остатки →</a>' : '') +
+        (c.hasIntakeNoRef && !c.refNone ? '<a class="btn btn-sm btn-primary" href="#/intake/refs" data-intake-date="' + esc(c.date) + '">Внести остатки →</a>' : '') +
         '<a class="btn btn-sm" href="#/group/' + encodeURIComponent(c.group) + '">Карточка группы →</a>' +
         '<button type="button" class="btn btn-sm" data-insp-fix="' + esc(c.group) + '|' + esc(c.date) + '">＋ Записать меру</button>' +
       '</div></div>';
@@ -730,7 +730,7 @@
 
   // Перерисовка заменяет весь экран: запоминаем, на чём стоял фокус, и возвращаем его на такую же кнопку или поле.
   var FOCUS_ATTRS = ['data-ddays', 'data-dtab', 'data-rc-fix', 'data-evid', 'data-ev-del', 'data-dcell', 'data-dmetric',
-    'data-insp-fix', 'data-insp-refs', 'data-kbmode', 'data-kbpick', 'data-kbatch'];
+    'data-insp-fix', 'data-intake-date', 'data-kbmode', 'data-kbpick', 'data-kbatch'];
   function focusSelector(vEl) {
     var el = document.activeElement;
     if (!el || el === vEl || !vEl.contains(el) || !$('[data-dtab]', vEl)) return '';
@@ -905,12 +905,8 @@
           if (cell) selectDiagCell(cell, true);
           return;
         }
-        var action = e.target.closest('[data-insp-refs], [data-insp-fix]');
+        var action = e.target.closest('[data-insp-fix]');
         if (!action) return;
-        if (action.dataset.inspRefs) {
-          C.setWorkDate('intake', action.dataset.inspRefs);
-          return;
-        }
         var p = action.dataset.inspFix.split('|');
         startEventDraft({ from: 'cell:' + action.dataset.inspFix, date: p[1] || todayIso(), eventType: 'fix', title: '', group: p[0] || '', mixer: '', feed: '', isFix: true, note: '' });
         showEventForm = true;

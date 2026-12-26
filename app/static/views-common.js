@@ -317,6 +317,7 @@
     if (cur && cur.day === td && cur.val) return cur.val;
     return td;
   };
+  C.hasWorkDate = function (scope) { return Boolean(workDates[scope]); };
   C.setWorkDate = function (scope, val) {
     if (val) workDates[scope] = { day: todayIso(), val: val };
   };

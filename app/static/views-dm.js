@@ -145,7 +145,7 @@
       }).join('') + '</div></div>' +
       '<label class="field" style="margin-top:10px"><span>Комментарий</span><input type="text" id="dm-comment" value="' + esc(cur.comment || '') + '"></label>' +
       '<div class="actions" style="margin-top:14px"><button class="btn btn-primary" type="button" id="dm-save">Сохранить</button>' +
-      '<button class="btn btn-corn" type="button" id="dm-save-apply">Сохранить и обновить в Kepler</button>' +
+      '<button class="btn btn-corn" type="button" id="dm-save-apply">Сохранить: в Kepler уже внёс</button>' +
       (dmEdit ? '<button class="btn" type="button" id="dm-cancel">Отмена</button><button class="btn btn-danger" type="button" id="dm-del">Удалить</button>' : '') + '</div></div></div>' +
       '<aside><div class="card live"><h2>Получается</h2><div id="dm-live"></div></div></aside></div>' +
       '<div id="dm-board"></div><div id="dm-chart-card"></div><div class="card" id="dm-list-card"></div></div>';
@@ -238,7 +238,7 @@
         h += '<div class="live-row"><span>СВ в рационе (Kepler)</span><b>' + T.fix(c.rationDm, 1) + '\u00A0%</b></div>' +
           '<div class="live-row"><span>Отклонение</span><b class="t-' + (c.needsAdj ? 'bad' : 'good') + '">' + T.signed(c.delta, 1) + '\u00A0п.п.</b></div>';
         if (c.needsAdj && !cur.applied) {
-          h += '<p class="small t-bad" style="margin:6px 0 0">Отклонение больше ±' + T.fmt(st.dm.adjThr, 1) + '\u00A0п.п. — внесите ' + T.fix(c.dm, 1) + '\u00A0% в Kepler и нажмите «Сохранить и обновить в Kepler».</p>';
+          h += '<p class="small t-bad" style="margin:6px 0 0">Отклонение больше ±' + T.fmt(st.dm.adjThr, 1) + '\u00A0п.п. — внесите ' + T.fix(c.dm, 1) + '\u00A0% в Kepler и нажмите «Сохранить: в Kepler уже внёс».</p>';
         }
       }
       if (c.repWarn) {
@@ -462,7 +462,7 @@
       }
       dmEdit = null;
       C.dirtyForm = false;
-      S.toast(applyToRation ? 'Замер сохранён · СВ для Kepler обновлено (' + T.fix(c.dm, 1) + ' %)' : 'Замер СВ сохранён');
+      S.toast(applyToRation ? 'Замер сохранён. Отмечено: в Kepler внесено ' + T.fix(c.dm, 1) + ' %' : 'Замер СВ сохранён');
       viewDm();
     };
 

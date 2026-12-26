@@ -85,10 +85,12 @@ main:focus { outline: none; }
 .card-head h2 { margin: 0; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .card-head h2 small { font: 400 13px var(--body); color: var(--muted); }
 .card-head select { width: auto; min-width: 180px; max-width: 100%; height: 42px; min-height: 42px; }
-/* Длинное имя группы в фильтре не должно растягивать экран телефона. */
-.card-head > .actions { min-width: 0; max-width: 100%; }
-.card-head > .actions select { min-width: min(180px, 100%); }
-.page-head > div, .insight > span { min-width: 0; overflow-wrap: anywhere; }
+/* Длинное имя группы в фильтре не должно растягивать экран телефона. Только телефон: на ПК это правило переносило «Весь журнал» на вторую строку. */
+@media (max-width: 899px) {
+  .card-head > .actions { min-width: 0; max-width: 100%; }
+  .card-head > .actions select { min-width: min(180px, 100%); }
+  .page-head > div, .insight > span { min-width: 0; overflow-wrap: anywhere; }
+}
 .back-link { display: inline-flex; align-items: center; gap: 5px; font-size: 13.5px; font-weight: 600; color: var(--green-2); text-decoration: none; margin-bottom: 4px; min-height: 32px; }
 .back-link:hover { text-decoration: underline; }
 .grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }

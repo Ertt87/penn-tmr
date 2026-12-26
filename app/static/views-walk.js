@@ -212,6 +212,14 @@
       live();
     };
 
+    // Возврат после «Сброса» относится к прежней группе и дате.
+    var dropBacks = function () {
+      rumBack = null;
+      scoreBack = null;
+      syncRumControls(true);
+      syncScoreControls(true);
+    };
+
     var renderList = function () {
       var listCard = $('#w-list-card');
       if (!listCard) return;
@@ -356,7 +364,7 @@
       C.dirtyForm = false;
       viewWalk();
     };
-    $('#w-date').onchange = function (e) { cur.date = e.target.value; if (!walkEdit && cur.date) C.setWorkDate('walk', cur.date); C.dirtyForm = true; saveWalkDraft(); live(); };
+    $('#w-date').onchange = function (e) { cur.date = e.target.value; if (!walkEdit && cur.date) C.setWorkDate('walk', cur.date); C.dirtyForm = true; dropBacks(); };
     bindSelect($('#w-group'), 'groups', function (v) {
       cur.group = v; S.state.lastGroup = v; S.LS.set('tmr.lastGroup', v);
       var sCur = S.settings();
@@ -366,8 +374,7 @@
       var wNormNow = T.walkNormsFor(cur.stage, sCur);
       if ($('#w-bolus')) $('#w-bolus').placeholder = T.fmt(wNormNow.bolus[0], 0) + '–' + T.fmt(wNormNow.bolus[1], 0);
       C.dirtyForm = true;
-      saveWalkDraft();
-      live();
+      dropBacks();
     });
     $('#w-hours').oninput = function (e) { cur.afterFeedHours = num(e.target.value); C.dirtyForm = true; saveWalkDraft(); live(); };
 

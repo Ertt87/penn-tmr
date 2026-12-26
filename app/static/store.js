@@ -82,7 +82,7 @@
     return _saveQuarantine(foreign.map(function (e) { return e.rec; }), foreign[0], state).then(function (ok) {
       if (!ok) return added;
       foreign.forEach(function (e) { LS.remove(e.key); });
-      toast('Найдены неотправленные правки прежней базы — они перенесены в карантин (см. Настройки).');
+      toast('Найдены неотправленные правки прежней базы — они отложены (см. «Настройки»).');
       if (onRemoteCallback) onRemoteCallback();
       return added;
     });
@@ -164,7 +164,7 @@
       if (last[r.id] === r) delete last[r.id];
       return Mem.park(_copyBase(r, _cloneRec(r, true)), state.dbId, state.epoch);
     });
-    if (!parked) { toast('Не хватает памяти браузера — карантин оставлен на месте.'); return 0; }
+    if (!parked) { toast('Не хватает памяти браузера — отложенные правки оставлены на месте.'); return 0; }
     var stored = saveBatch(Object.keys(last).map(function (id) {
       var r = last[id];
       return { id: r.id, kind: r.kind, data: r.data, deleted: r.deleted, author: r.author, base: r.base, sent: r.sent };
@@ -596,8 +596,8 @@
     var to = { dbId: newDbId || '', epoch: newEpoch !== undefined && newEpoch !== null ? String(newEpoch) : '' };
     return _stashOutbox(to).then(function (ok) {
       if (!ok) {
-        var err = new Error('База на сервере сменилась, а перенести неотправленные правки в карантин не удалось: память браузера ' +
-          'заполнена. Скачайте JSON-снимок в Настройках.');
+        var err = new Error('База на сервере сменилась, а отложить неотправленные правки не удалось: память браузера ' +
+          'заполнена. Сохраните копию записей в файл: «Настройки» → «Данные и профиль».');
         err.status = 400;
         throw err;
       }
@@ -641,7 +641,7 @@
       if (infoDbChanged || infoEpochChanged) {
         var hadOutbox = state.outbox.length > 0;
         return resetAndFullPull(state.info.dbId, state.info.epoch).then(function () {
-          if (hadOutbox) toast('База на сервере обновилась — локальные правки перенесены в карантин (см. Настройки).');
+          if (hadOutbox) toast('База на сервере обновилась — неотправленные правки отложены (см. «Настройки»).');
         });
       }
 
@@ -792,7 +792,7 @@
             state.info = i;
             return resetAndFullPull(i.dbId, i.epoch);
           }).then(function () {
-            toast('База на сервере обновилась — локальные правки перенесены в карантин (см. Настройки).');
+            toast('База на сервере обновилась — неотправленные правки отложены (см. «Настройки»).');
             return { aborted: true };
           });
         }

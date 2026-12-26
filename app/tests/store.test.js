@@ -530,7 +530,7 @@ test('если карантин негде хранить, правки оста
   await S.sync();
   assert.deepStrictEqual(clone(S.state.outbox), ['big']);
   assert.ok(!srv.recs.has('big'));
-  assert.match(S.state.lastPushError, /карантин/);
+  assert.match(S.state.lastPushError, /отложить неотправленные правки/);
 });
 
 test('отклонённая запись не пропадает, даже если список ошибок не помещается в память', async () => {

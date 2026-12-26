@@ -3,7 +3,7 @@
   'use strict';
   var T = root.TMR, S = root.Store, U = root.UI, V = root.Views, C = V._;
   var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show;
-  var todayIso = U.todayIso, shortDate = U.shortDate;
+  var todayIso = U.todayIso;
   var options = U.options;
 
   var keplerDirCache = null, keplerDraftMap = null;
@@ -284,7 +284,7 @@
         '<p class="small muted" style="margin:10px 0 0">Индекс жвачки Penn State: дойные и сухостой ≥ 60\u00A0% (тревога < 50\u00A0%), новотельные ≥ 55\u00A0% (< 45\u00A0%), 6–9 мес. ≥ 55\u00A0%, 3–6 мес. ≥ 50\u00A0%; 55–70 жеваний на 1 ком (3–6 мес.: 45–65). Шкала навоза 1–5: новотел 2,2–3,0 (1–2 б. ≤ 35 %); дойные и 3–6 мес. 2,5–3,2; сух 2 и 6–9 мес. 2,8–3,5; сух 1 и ≥ 9 мес. 3,0–3,8.</p></div></details>';
     } else {
       tabBodyHtml = '<div class="grid cols-2">' +
-        '<div class="card"><h2>Экспорт и перенос</h2><div class="actions"><button class="btn btn-primary" type="button" id="xlsx">Скачать книгу Excel</button><button class="btn" type="button" id="backup">JSON-снимок</button><label class="btn">Импорт JSON<input type="file" id="restore" accept="application/json,.json" hidden></label></div>' +
+        '<div class="card"><h2>Экспорт и перенос</h2><div class="actions"><button class="btn btn-primary" type="button" id="xlsx">Скачать книгу Excel</button><button class="btn" type="button" id="backup">Сохранить записи в файл</button><label class="btn">Загрузить записи из файла<input type="file" id="restore" accept="application/json,.json" hidden></label></div>' +
         '<p class="small muted" style="margin:10px 0 0">Книга Excel открывается как «Анализ кормления» со всеми листами и формулами; сборка занимает до полуминуты.</p>' +
         '<details class="more" id="xlsx-cfg-details"><summary>Выбрать период, разделы и группы для книги Excel</summary><div id="xlsx-cfg-box" style="margin-top:10px"></div></details></div>' +
         '<div class="card"><h2>Профиль и система</h2><p style="margin:0 0 10px">Записи подписываются именем: <b>' + esc(S.state.user) + '</b></p><button class="btn" type="button" id="who">Сменить имя</button>' +
@@ -301,14 +301,14 @@
       replace: 'заменит запись целиком — проверьте, не меняли ли её в базе'
     };
     var quarantineHtml = qObj ? ('<div class="card" id="quarantine-banner" style="border-left:6px solid var(--bad);margin-bottom:14px">' +
-      '<h2>Локальные правки в карантине <span class="tag bad">' + qObj.records.length + '</span></h2>' +
-      '<p class="small" style="margin:6px 0 10px">Серверная база данных была восстановлена или изменена (' + esc(shortDate(String(qObj.at || '').slice(0, 10))) + '). ' +
-      'Чтобы не затереть восстановленную базу автоматически, несинхронизированные локальные записи (' + qObj.records.length + ' шт.) помещены в карантин.</p>' +
+      '<h2>Отложенные правки этого устройства <span class="tag bad">' + qObj.records.length + '</span></h2>' +
+      '<p class="small" style="margin:6px 0 10px">База на компьютере фермы была восстановлена или заменена' + (qObj.at ? ' (' + esc(T.ruDate(String(qObj.at).slice(0, 10))) + ')' : '') + '. ' +
+      'Чтобы не затереть её автоматически, записи, которые это устройство не успело отправить (' + qObj.records.length + ' шт.), отложены. Решите, что с ними сделать.</p>' +
       '<div class="hist-list" style="margin-bottom:10px">' + qObj.records.slice(-20).reverse().map(function (r) {
         var eff = S.quarantineEffect(r), at = r.updatedAt ? new Date(r.updatedAt) : null;
         return '<div class="hist-item"><div style="min-width:0;flex:1 1 200px"><strong>' + esc(S.recLabel(r)) + '</strong>' +
           '<small style="display:block;overflow-wrap:anywhere"' + (eff === 'replace' || eff === 'delete' ? ' class="t-bad"' : '') + '>' +
-          esc([r.author, at && !isNaN(at) ? at.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '', qEffect[eff]]
+          esc([r.author, at && !isNaN(at) ? at.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '', qEffect[eff]]
             .filter(Boolean).join(' · ')) + '</small></div></div>';
       }).join('') + '</div>' +
       (qObj.records.length > 20 ? '<p class="small muted" style="margin:0 0 10px">И ещё более ранних: ' + (qObj.records.length - 20) + '.</p>' : '') +
@@ -321,17 +321,17 @@
     var pushErrorsHtml = peList.length ? ('<div class="card" id="push-errors-banner" style="border-left:6px solid var(--bad);margin-bottom:14px">' +
       '<h2>Ошибки синхронизации <span class="tag bad">' + peList.length + '</span></h2>' +
       '<p class="small" style="margin:6px 0 10px">Остальные записи успешно сохраняются в общую базу, а эти отклонил сервер. ' +
-      'Проверьте причину ниже, скачайте JSON-снимок при необходимости, либо повторите/уберите запись.</p>' +
+      'Проверьте причину ниже, при необходимости сохраните копию записей в файл, затем повторите или уберите запись.</p>' +
       '<div class="hist-list" style="margin-bottom:10px">' + peList.slice(0, 20).map(function (it) {
         return '<div class="hist-item" style="align-items:flex-start;gap:8px"><div style="min-width:0;flex:1 1 200px"><strong>' + esc(it.label || it.id) + '</strong>' +
           '<small class="t-bad" style="display:block;overflow-wrap:anywhere">' + esc(it.error || 'Ошибка проверки') + '</small></div>' +
           '<div class="actions"><button type="button" class="btn btn-sm" data-pe-retry="' + esc(it.id) + '">Повторить</button>' +
           '<button type="button" class="btn btn-sm btn-danger" data-pe-discard="' + esc(it.id) + '">Убрать</button></div></div>';
       }).join('') + '</div>' +
-      (peList.length > 20 ? '<p class="small muted" style="margin:0 0 10px">И ещё ' + (peList.length - 20) + ' запис. — скачайте JSON-снимок, чтобы посмотреть все.</p>' : '') +
+      (peList.length > 20 ? '<p class="small muted" style="margin:0 0 10px">И ещё ' + (peList.length - 20) + ' запис. — сохраните копию в файл, чтобы посмотреть все.</p>' : '') +
       '<div class="actions">' +
         '<button type="button" class="btn btn-sm btn-primary" id="pe-retry-all">Повторить отправку всех</button>' +
-        '<button type="button" class="btn btn-sm" id="pe-backup-json">Скачать JSON-снимок</button>' +
+        '<button type="button" class="btn btn-sm" id="pe-backup-json">Сохранить копию в файл</button>' +
         '<button type="button" class="btn btn-sm btn-danger" id="pe-discard-all">Очистить все ошибочные</button>' +
       '</div></div>') : '';
 
@@ -364,7 +364,7 @@
     }
     if ($('#pe-discard-all')) {
       $('#pe-discard-all').onclick = function () {
-        if (!confirm('Убрать все отклонённые записи из списка ошибок? Если среди них были новые записи, сохраните JSON-снимок заранее.')) return;
+        if (!confirm('Убрать все отклонённые записи из списка ошибок? Если среди них были новые записи, сначала сохраните копию в файл.')) return;
         var cntD = S.discardAllPushErrors ? S.discardAllPushErrors() : 0;
         S.toast('Очищено ошибочных записей: ' + cntD);
         if (root.App && root.App.updateBadges) root.App.updateBadges(true);
@@ -400,9 +400,9 @@
     }
     if ($('#q-discard-btn')) {
       $('#q-discard-btn').onclick = function () {
-        if (!confirm('Удалить несинхронизированные локальные правки из карантина без восстановления?')) return;
+        if (!confirm('Удалить отложенные правки без восстановления?')) return;
         if (S.discardQuarantine) S.discardQuarantine();
-        S.toast('Карантин очищен');
+        S.toast('Отложенные правки удалены');
         if (root.App && root.App.updateBadges) root.App.updateBadges(true);
         viewSettings();
       };
@@ -1311,7 +1311,7 @@
           var d = r.data || {};
           var label = (kindName[r.kind] || r.kind) + (d.date ? ' · ' + T.ruDate(d.date) : '') + (d.group ? ' · ' + d.group : (d.feed ? ' · ' + d.feed : ''));
           return '<div class="hist-item"><div><strong>' + esc(label) + '</strong>' +
-            '<small>' + (r.author ? 'автор: ' + esc(r.author) : 'без автора') + (r.updatedAt ? ' · ' + esc(r.updatedAt.slice(0, 10)) : '') + '</small></div>' +
+            '<small>' + (r.author ? 'автор: ' + esc(r.author) : 'без автора') + (r.updatedAt ? ' · ' + esc(T.ruDate(r.updatedAt.slice(0, 10))) : '') + '</small></div>' +
             '<button class="btn btn-sm" type="button" data-restore="' + esc(r.id) + '">Восстановить</button></div>';
         }).join('') + '</div>';
         $$('[data-restore]', body).forEach(function (btn) {

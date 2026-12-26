@@ -496,7 +496,9 @@ td.l, th.l { text-align: left; }
 .kp-map-grid { display: grid; gap: 7px; max-height: 420px; overflow-y: auto; padding-right: 2px; margin-top: 8px; }
 .kp-map-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
-.kp-map-row.is-off { opacity: .65; background: var(--paper); }
+/* Без opacity: с ней метка «неучитываемой» строки читалась с контрастом 2,55:1. */
+.kp-map-row.is-off { background: var(--paper); }
+.kp-map-row.is-off .kp-map-name { color: var(--muted); }
 .kp-map-chk { display: flex; align-items: center; gap: 8px; flex: 1 1 200px; min-width: 0; cursor: pointer; }
 .kp-map-chk input[type="checkbox"] { width: 18px; height: 18px; flex: none; accent-color: var(--green); }
 .kp-map-name { font-size: 14.5px; min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

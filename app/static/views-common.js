@@ -967,6 +967,24 @@
       '<td><a class="btn btn-sm" href="#/s/' + encId + '">Открыть</a></td></tr>';
   };
 
+  // Широкую таблицу без кнопок и ссылок нечем прокрутить с клавиатуры: фокус получает сама область.
+  function markScrollRegions() {
+    $$('.tbl-wrap:not([tabindex])', C.getView()).forEach(function (w) {
+      if (w.scrollWidth <= w.clientWidth || w.querySelector('a[href], button, input, select, textarea')) return;
+      var card = w.closest('.card'), h = card && card.querySelector('h2, h3');
+      w.setAttribute('tabindex', '0');
+      w.setAttribute('role', 'region');
+      w.setAttribute('aria-label', h ? h.textContent.trim() : 'Таблица');
+    });
+  }
+  if (root.MutationObserver && C.getView()) {
+    var scrollTimer = null;
+    new root.MutationObserver(function () {
+      clearTimeout(scrollTimer);
+      scrollTimer = setTimeout(markScrollRegions, 100);
+    }).observe(C.getView(), { childList: true, subtree: true });
+  }
+
   V.setDmFeed = function (f) { C.filters.dm = f || ''; };
   V.isDirty = function () { return !!C.dirtyForm; };
   V.flushEdit = function () {

@@ -823,6 +823,8 @@
             if (pos >= 0) rows.splice(pos, 1);
           }
         };
+        // При удалении поля с фокусом приходит запоздалый blur: дата или ведомость уже другие, а rows здесь прежние.
+        var cardStale = function () { return !intakeSheetState || intakeSheetState.rows !== rows; };
         var refreshDraftAfterRestore = function (forceDirty) {
           if (!intakeSheetState) return;
           var hasUnsaved = rows.some(function (rw) {
@@ -1401,6 +1403,23 @@
               $('#is-save', card).focus();
             }
           };
+          // Состояние формы на входе в поле: строка, черновик и признак правок.
+          var takeRefSnap = function (inp) {
+            var rwF = displayRows[+inp.dataset.irIdx];
+            inp._refSnap = rwF ? cloneRowSnap(rwF) : null;
+            inp._entry = { rows: JSON.stringify(rows), draft: S.LS.get('tmr.intakeSheetDraft', null), dirty: C.dirtyForm, restored: intakeSheetState.restoredDraft };
+            inp._hadBad = false;
+          };
+          var backToEntry = function (inp) {
+            var was = inp._entry;
+            var badLeft = $$('input[data-ir-idx]', card).some(function (el) { return readNum(el, 'ref') === undefined; });
+            if (!was || JSON.stringify(rows) !== was.rows) { refreshDraftAfterRestore(badLeft); return; }
+            // Строки те же, что на входе. Пересчитывать нельзя: подставленное программой СВ выглядело бы правкой.
+            intakeSheetState.restoredDraft = was.restored;
+            S.LS.set('tmr.intakeSheetDraft', was.draft);
+            // Признак без черновика ставит только непонятный текст, а он проверен заново.
+            C.dirtyForm = badLeft || Boolean(was.dirty && was.draft);
+          };
           var applyRefRaw = function (inp, commitFormat) {
             var idx = +inp.dataset.irIdx, rw = displayRows[idx];
             if (!rw) return true;
@@ -1408,19 +1427,24 @@
             var parsed = readNum(inp, 'ref');
             if (parsed === undefined) {
               // Непонятный текст: вся строка возвращается к состоянию до начала правки поля.
+              inp._hadBad = true;
               if (inp._refSnap) restoreRowSnap(rw, inp._refSnap);
               inp.classList.remove('is-filled');
               updateRowUi(idx, true);
-              refreshDraftAfterRestore(true);
+              backToEntry(inp);
               return false;
             }
             if (rawStr === '') {
               numError(inp, '');
               inp.classList.remove('is-filled');
-              if (rw.ref === null) {
-                refreshDraftAfterRestore(false);
+              // Поле было пустым, набрали непонятное и стёрли: всё возвращается к состоянию до входа.
+              if (inp._hadBad && inp._refSnap && inp._refSnap.ref === null) {
+                restoreRowSnap(rw, inp._refSnap);
+                updateRowUi(idx, true);
+                backToEntry(inp);
                 return true;
               }
+              if (rw.ref === null) return true;
               rw.ref = null;
               if (!rw._virtual) {
                 rw.dirtyFields = rw.dirtyFields || {};
@@ -1449,17 +1473,17 @@
           var refHint = function () { return numHint('ref'); };
           $$('input[data-ir-idx]', card).forEach(function (inp) {
             inp.onfocus = function () {
-              var rwF = displayRows[+inp.dataset.irIdx];
-              inp._refSnap = rwF ? cloneRowSnap(rwF) : null;
+              // Пока в поле непонятный текст, помним то, что было до него.
+              if (inp._refSnap && readNum(inp, 'ref') === undefined) return;
+              takeRefSnap(inp);
             };
             inp.oninput = function () {
-              if (!inp._refSnap) {
-                var rwI = displayRows[+inp.dataset.irIdx];
-                inp._refSnap = rwI ? cloneRowSnap(rwI) : null;
-              }
+              if (cardStale()) return;
+              if (!inp._refSnap) takeRefSnap(inp);
               applyRefRaw(inp, false);
             };
             inp.onblur = function () {
+              if (cardStale()) return;
               var ok = applyRefRaw(inp, true);
               if (!ok) {
                 var rwB = displayRows[+inp.dataset.irIdx];
@@ -1473,6 +1497,7 @@
             inp.onkeydown = function (e) {
               if (e.key !== 'Enter' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
               e.preventDefault();
+              if (cardStale()) return;
               var rawStr = inp.value.trim();
               if (rawStr !== '' && !applyRefRaw(inp, true)) {
                 numError(inp, refHint());
@@ -1500,7 +1525,12 @@
               C.dirtyForm = true;
               saveSheetDraft();
               updateRowUi(zIdx);
-              if (zInp) focusNextRef(zInp, 1);
+              if (zInp) {
+                numError(zInp, '');
+                // Если фокус остался в поле, снимок «до кнопки» уже не годится.
+                takeRefSnap(zInp);
+                focusNextRef(zInp, 1);
+              }
             };
           });
           $$('[data-ir-none]', card).forEach(function (btn) {
@@ -1517,7 +1547,11 @@
               C.dirtyForm = true;
               saveSheetDraft();
               updateRowUi(nIdx);
-              if (nInp && rwN.refNone) focusNextRef(nInp, 1);
+              if (nInp) {
+                numError(nInp, '');
+                takeRefSnap(nInp);
+                if (rwN.refNone) focusNextRef(nInp, 1);
+              }
             };
           });
           if ($('#ir-none-rest', card)) {
@@ -1646,6 +1680,7 @@
           };
           inp.onfocus = function () { snap = null; subSnap = null; ensureSnap(); };
           inp.onblur = function () {
+            if (cardStale()) return;
             var idx = +inp.dataset.isIdx, field = inp.dataset.isField;
             var rwB = rows[idx];
             var v = readNum(inp, field);
@@ -1662,7 +1697,7 @@
           inp.oninput = function () {
             var idx = +inp.dataset.isIdx, field = inp.dataset.isField;
             var rw = rows[idx];
-            if (!rw) return;
+            if (!rw || cardStale()) return;
             ensureSnap();
             var val = readNum(inp, field);
             if (val === undefined) {
@@ -1715,6 +1750,7 @@
           inp.onkeydown = function (e) {
             if (e.key !== 'Enter' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
             e.preventDefault();
+            if (cardStale()) return;
             var idx = +inp.dataset.isIdx, field = inp.dataset.isField;
             if (readNum(inp, field) === undefined) {
               restoreBad();

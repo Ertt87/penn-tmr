@@ -522,6 +522,8 @@ td.l, th.l { text-align: left; }
   border-color: var(--corn) !important; background: #FFFCF2 !important; }
 .intake-sheet-tbl.intake-refs-tbl .ir-ref-inp:focus { border-color: var(--green) !important; }
 .intake-sheet-tbl.intake-refs-tbl .ir-ref-inp.is-filled { border-color: var(--green-2) !important; background: #fff !important; }
+/* Ошибка: стоит после правил фокуса и is-filled, иначе они перекрашивают поле. */
+.intake-sheet-tbl.intake-refs-tbl .ir-ref-inp[aria-invalid="true"] { border-color: var(--bad) !important; background: var(--bad-bg) !important; }
 .ir-zero-btn { min-width: 36px; min-height: 42px; padding: 0 8px; border-radius: 8px; border: 1.5px solid var(--line); background: var(--soft);
   color: var(--ink); font-weight: 700; font-size: 14px; cursor: pointer; flex: none; transition: background .12s, border-color .12s; }
 .ir-zero-btn:hover { background: var(--good-bg); border-color: var(--good); color: var(--good); }

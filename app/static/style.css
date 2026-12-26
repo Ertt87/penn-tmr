@@ -556,15 +556,18 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
 .diag-ev-form { margin-bottom: 12px; padding: 12px; border-radius: 12px; background: var(--paper); border: 1px solid var(--line); }
 .diag-cols { position: relative; overflow-anchor: none; }
 .diag-inspector .diag-insp { margin-bottom: 0; }
+.diag-insp-close { display: none; }
+.diag-insp-actions { margin-top: 12px; }
 .diag-matrix { --diag-group-w: 128px; --diag-day-w: 64px; table-layout: fixed; min-width: calc(var(--diag-group-w) + var(--diag-day-w) * var(--diag-dates)); }
 .diag-matrix th, .diag-matrix td { padding: 4px 3px; text-align: center; }
-.diag-matrix th:first-child, .diag-matrix td:first-child { left: -6px; text-align: left; padding-left: 6px; padding-right: 10px; width: var(--diag-group-w); white-space: normal; overflow-wrap: anywhere; }
+.diag-matrix th:first-child, .diag-matrix td:first-child { left: -6px; text-align: left; padding-left: 6px; padding-right: 10px; width: var(--diag-group-w); white-space: normal; }
+.diag-matrix td:first-child > b, .diag-matrix td:first-child > small { display: block; overflow: hidden; text-overflow: ellipsis; }
 .diag-matrix th.is-lag, .diag-matrix td.is-lag { background: rgba(227, 167, 47, .12); }
 .dm-ev-list { display: flex; flex-direction: column; gap: 2px; align-items: center; margin-top: 3px; }
-.dm-ev-list .link-pill { max-width: 100%; padding-inline: 4px; white-space: normal; overflow-wrap: anywhere; }
+.dm-ev-list .link-pill { max-width: 100%; padding-inline: 2px; white-space: normal; overflow: hidden; text-overflow: ellipsis; }
 .dc-btn { width: 100%; min-width: 48px; min-height: 40px; padding: 4px; border-radius: 8px; border: 1px solid var(--line); background: var(--paper);
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-size: 12px; font-weight: 700; cursor: pointer; transition: transform .08s, opacity .14s; }
-.diag-matrix .dc-btn { min-width: 0; padding-inline: 2px; white-space: normal; overflow-wrap: anywhere; }
+.diag-matrix .dc-btn { min-width: 0; padding-inline: 2px; white-space: normal; }
 .dc-btn:hover { transform: scale(1.03); }
 .dc-btn.is-good { background: var(--good-bg); color: var(--good); border-color: rgba(34, 107, 65, .35); }
 .dc-btn.is-warn { background: var(--warn-bg); color: var(--warn); border-color: rgba(142, 86, 4, .38); }
@@ -582,9 +585,14 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
 .dc-dot.is-bad { background: var(--bad); }
 .dc-approx { font-size: 11px; line-height: 1; font-weight: 700; }
 @media (width < 1060px) {
-  .diag-inspector.is-anchored { position: absolute; z-index: 3; inset-inline: 0; top: var(--diag-insp-top, 0px); max-height: var(--diag-insp-height, 0px);
-    overflow: auto; overscroll-behavior-y: contain; border-radius: var(--r); box-shadow: var(--shadow); }
+  .diag-inspector.is-anchored { position: absolute; z-index: 3; inset-inline: 0; top: var(--diag-insp-top, 0px); }
   .diag-inspector.is-above { transform: translateY(-100%); }
+  .diag-inspector.is-anchored .diag-insp { display: flex; flex-direction: column; max-height: var(--diag-insp-height, 360px); padding: 10px 12px; }
+  .diag-inspector.is-anchored .card-head { position: relative; padding-right: 44px; min-height: 44px; gap: 4px 8px; flex-shrink: 0; }
+  .diag-inspector.is-anchored .diag-insp-close { display: inline-grid; position: absolute; top: 0; right: 0; }
+  .diag-inspector.is-anchored .diag-insp-body { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; }
+  .diag-inspector.is-anchored .diag-insp-actions { flex-shrink: 0; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--soft); }
+  .diag-inspector.is-anchored .diag-insp-actions .btn { min-height: 44px; padding-inline: 8px; }
 }
 .kp-bar { position: relative; height: 18px; border-radius: 7px; background: var(--paper); border: 1px solid var(--line); overflow: hidden; margin-top: 3px; }
 .kp-bar-mid { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--muted); opacity: .5; }
@@ -637,9 +645,10 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
 @media (min-width: 1060px) {
   .cols { grid-template-columns: minmax(0, 1.58fr) minmax(300px, 1fr); align-items: start; }
   .cols > aside { position: sticky; top: calc(var(--top-h) + 10px); align-self: start; }
-  .grid.diag-cols { grid-template-columns: minmax(0, 1fr) minmax(260px, 25%); }
+  .grid.diag-cols { grid-template-columns: minmax(0, 1fr) 260px; }
   .diag-inspector { max-height: calc(100vh - var(--top-h) - 24px); overflow: auto; overscroll-behavior-y: contain; border-radius: var(--r); }
-  .diag-matrix { --diag-group-w: 110px; --diag-day-w: 54px; }
+  .diag-matrix { --diag-group-w: 92px; --diag-day-w: 53px; }
+  .diag-matrix th:not(:first-child), .diag-matrix td:not(:first-child) { padding-inline: 2px; }
   .dm-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .chain { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .chain > .tile:last-child:nth-child(odd) { grid-column: auto; }

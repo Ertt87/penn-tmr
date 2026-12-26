@@ -92,7 +92,8 @@
   }
 
   function renderCellContent(vis) {
-    return '<span>' + esc(vis.txt) + '</span>' + (vis.dots ? '<span class="dc-dots">' + vis.dots + '</span>' : '');
+    var txt = esc(vis.txt).replace(/(⇄ |→)/g, '$1</span><wbr><span class="nowrap">');
+    return '<span><span class="nowrap">' + txt + '</span></span>' + (vis.dots ? '<span class="dc-dots">' + vis.dots + '</span>' : '');
   }
 
   function renderInspector(c, diag, st) {
@@ -133,7 +134,9 @@
       '<div class="card-head"><div><small class="muted">' + esc(T.ruDate(c.date)) + ' · ' + esc(c.stageLabel) + (T.isNum(c.heads) ? ' · ' + T.fmt(c.heads, 0) + '\u00A0гол.' : '') + '</small>' +
       '<h2><a href="#/group/' + encodeURIComponent(c.group) + '">' + esc(c.group) + '</a></h2></div>' +
       '<div class="actions">' + (c.confidence > 0 ? '<span class="tag" title="Индекс качества исходных данных (не является вероятностью диагноза)">кач.\u00A0' + c.confidence + '%</span>' : '') +
-      '<span class="tag ' + badgeCls + '">' + badgeTxt + '</span></div></div>' +
+      '<span class="tag ' + badgeCls + '">' + badgeTxt + '</span></div>' +
+      '<button type="button" class="x diag-insp-close" aria-label="Закрыть подробности">×</button></div>' +
+      '<div class="diag-insp-body">' +
       '<div class="insight ' + whyCls + '" style="margin-bottom:12px"><p>' + esc(why) + '</p></div>' +
       '<div class="gm-grid" style="margin-bottom:10px">' +
         '<div class="gm-cell"><span>Потребление СВ</span><b>' + (T.isNum(c.dmi) ? T.fix(c.dmi, 1) + '\u00A0кг' : '—') + '</b>' +
@@ -153,7 +156,7 @@
       (nearEvs.length ? '<div class="alert-list" style="margin-top:10px;gap:5px">' + nearEvs.map(function (ev) {
         return '<div class="alert-row warn"><span class="alert-txt"><b>' + esc(shortDate(ev.date)) + ' · ' + esc(T.EVENT_TYPE_LABEL[ev.eventType] || ev.eventType) + ':</b> ' + esc(ev.title) + '</span></div>';
       }).join('') + '</div>' : '') +
-      '<div class="actions" style="margin-top:12px">' +
+      '</div><div class="actions diag-insp-actions">' +
         (c.hasIntakeNoRef && !c.refNone ? '<a class="btn btn-sm btn-primary" href="#/intake/refs" data-insp-refs="' + esc(c.date) + '">Внести остатки →</a>' : '') +
         '<a class="btn btn-sm" href="#/group/' + encodeURIComponent(c.group) + '">Карточка группы →</a>' +
         '<button type="button" class="btn btn-sm" data-insp-fix="' + esc(c.group) + '|' + esc(c.date) + '">＋ Записать меру</button>' +
@@ -299,13 +302,14 @@
           return '<th class="' + (isLag ? 'is-lag' : '') + '"><div>' + esc(shortDate(dIso)) + '</div>' +
             (evs.length ? '<div class="dm-ev-list">' + evs.map(function (ev) {
               var on = activeEventId === ev.id;
-              return '<button type="button" class="link-pill' + (on ? ' is-on' : '') + '" data-evid="' + esc(ev.id) + '" title="' + esc(ev.title) + '">★ ' + esc((T.EVENT_TYPE_LABEL[ev.eventType] || '').split(' ')[0]) + '</button>';
+              var label = T.EVENT_TYPE_LABEL[ev.eventType] || '';
+              return '<button type="button" class="link-pill' + (on ? ' is-on' : '') + '" data-evid="' + esc(ev.id) + '" title="' + esc(label ? label + ': ' + ev.title : ev.title) + '">★ ' + esc(label.split(' ')[0]) + '</button>';
             }).join('') + '</div>' : '') +
           '</th>';
         }).join('') + '</tr></thead><tbody>' +
         filtGroups.map(function (g) {
           var gtLbl = T.GROUP_TYPE_LABEL[T.groupTypeFor(g, st)] || 'Дойные';
-          return '<tr><td class="l"><b>' + esc(g) + '</b><small class="muted" style="display:block;font-size:11.5px">' + esc(gtLbl) + '</small></td>' +
+          return '<tr><td class="l"><b title="' + esc(g) + '">' + esc(g) + '</b><small class="muted" style="display:block;font-size:11.5px">' + esc(gtLbl) + '</small></td>' +
             dates.map(function (dIso) {
               var key = g + '|' + dIso;
               var cell = diag.cells[key];
@@ -336,7 +340,7 @@
   }
 
   function placeDiagInspector(panel, cell) {
-    if (!cell || !panel.classList.contains('is-anchored')) return;
+    if (!cell || !panel.classList.contains('is-anchored') || root.matchMedia('(min-width: 1060px)').matches) return;
     var row = cell.closest('tr').getBoundingClientRect();
     var cols = panel.parentNode.getBoundingClientRect();
     var pageStyle = root.getComputedStyle(document.documentElement);
@@ -347,13 +351,18 @@
     var table = cell.closest('table');
     var spaceAbove = row.top - Math.max(top, table.getBoundingClientRect().top) - gap;
     var inView = row.top < bottom && row.bottom > top;
-    var above = inView && spaceBelow < 190 && spaceAbove > spaceBelow;
+    var above = inView && spaceBelow < 220 && spaceAbove > spaceBelow;
     var edge = above ? row.top - gap : row.bottom + gap;
-    if (inView && Math.max(spaceAbove, spaceBelow) < 140) {
+    if (inView && Math.max(spaceAbove, spaceBelow) < 220) {
       // У первых строк оставляем переключатели доступными, поднимая блок над карточкой матрицы.
       var cardTop = table.closest('.card').getBoundingClientRect().top;
       if (cardTop - top - gap > Math.max(spaceAbove, spaceBelow)) {
         edge = cardTop - gap;
+        spaceAbove = edge - top;
+        above = true;
+      }
+      if (Math.max(spaceAbove, spaceBelow) < 220 && row.top - top - gap > Math.max(spaceAbove, spaceBelow)) {
+        edge = row.top - gap;
         spaceAbove = edge - top;
         above = true;
       }
@@ -762,6 +771,11 @@
         };
       });
       panel.onclick = function (e) {
+        if (e.target.closest('.diag-insp-close')) {
+          var cell = $('.dc-btn.is-sel', matrix);
+          if (cell) selectDiagCell(cell, true);
+          return;
+        }
         var action = e.target.closest('[data-insp-refs], [data-insp-fix]');
         if (!action) return;
         if (action.dataset.inspRefs) {
@@ -855,35 +869,35 @@
           viewDiag();
         };
       });
+      var selectDiagCell = function (b, close) {
+        var narrow = !root.matchMedia('(min-width: 1060px)').matches;
+        var closed = narrow && (close || (inspectorMode === 'cell' && selectedKey === b.dataset.dcell));
+        var old = $('.dc-btn.is-sel', matrix);
+        var y = root.scrollY;
+        if (old) {
+          old.classList.remove('is-sel');
+          old.setAttribute('aria-expanded', 'false');
+        }
+        selectedKey = b.dataset.dcell;
+        inspectorMode = closed ? 'closed' : 'cell';
+        b.classList.toggle('is-sel', !closed);
+        b.setAttribute('aria-expanded', String(!closed));
+        panel.classList.toggle('is-anchored', !closed);
+        panel.hidden = closed;
+        panel.innerHTML = closed ? '' : renderInspector(diag.cells[selectedKey], diag, st);
+        if (narrow) {
+          // Подробности по умолчанию идут за таблицей. При их сворачивании конец страницы может сдвинуться выше окна.
+          var cols = panel.parentNode;
+          cols.style.minHeight = '';
+          var missing = y + root.innerHeight - document.documentElement.scrollHeight;
+          if (missing > 0) cols.style.minHeight = (cols.offsetHeight + missing) + 'px';
+        }
+        if (root.scrollY !== y) root.scrollTo(0, y);
+        placeDiagInspector(panel, b);
+        b.focus({ preventScroll: true });
+      };
       matrixCells.forEach(function (b) {
-        b.onclick = function () {
-          var narrow = !root.matchMedia('(min-width: 1060px)').matches;
-          var closed = narrow && inspectorMode === 'cell' && selectedKey === b.dataset.dcell;
-          var old = $('.dc-btn.is-sel', matrix);
-          var y = root.scrollY;
-          if (old) {
-            old.classList.remove('is-sel');
-            old.setAttribute('aria-expanded', 'false');
-          }
-          selectedKey = b.dataset.dcell;
-          inspectorMode = closed ? 'closed' : 'cell';
-          b.classList.toggle('is-sel', !closed);
-          b.setAttribute('aria-expanded', String(!closed));
-          panel.classList.toggle('is-anchored', !closed);
-          panel.hidden = closed;
-          panel.innerHTML = closed ? '' : renderInspector(diag.cells[selectedKey], diag, st);
-          if (narrow) {
-            // Подробности по умолчанию идут за таблицей. При их сворачивании конец страницы может сдвинуться выше окна.
-            var cols = panel.parentNode;
-            panel.style.removeProperty('--diag-insp-height');
-            cols.style.minHeight = '';
-            var missing = y + root.innerHeight - document.documentElement.scrollHeight;
-            if (missing > 0) cols.style.minHeight = (cols.offsetHeight + missing) + 'px';
-          }
-          if (root.scrollY !== y) root.scrollTo(0, y);
-          placeDiagInspector(panel, b);
-          b.focus({ preventScroll: true });
-        };
+        b.onclick = function () { selectDiagCell(b, false); };
       });
     } else {
       if ($('#k-sync-btn', vEl)) {

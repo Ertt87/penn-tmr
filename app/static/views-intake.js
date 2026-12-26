@@ -23,6 +23,31 @@
   }
 
   var intakeEdit = null, intakeLimit = 10, intakeMode = 'sheet', refsOnlyEmpty = false, intakeSheetState = null, keplerPullMeta = {}, keplerDayBatches = {}, keplerLastRaw = {};
+  // Что и когда человек набирал в ведомости: поздний ответ Kepler такие значения не трогает.
+  // sheetPaint — номер отрисовки таблицы, paintSheet — отрисовка той, что сейчас на экране.
+  var sheetTick = 0, sheetTyped = {}, sheetPaint = 0, paintSheet = null;
+  var typedKey = function (date, group, field) { return date + '|' + group + '|' + field; };
+  function markTyped(date, group, field) { sheetTyped[typedKey(date, group, field)] = ++sheetTick; }
+  function typedSince(since, date, group, field) { return (sheetTyped[typedKey(date, group, field)] || 0) > since; }
+  // Перерисовка по ответу Kepler: курсор и недописанный текст остаются в своей строке.
+  function paintSheetKeepingInput(date, since) {
+    var card = $('#is-card'), a = document.activeElement, keep = null;
+    if (card && a && card.contains(a) && a.dataset.grp !== undefined) {
+      keep = { group: a.dataset.grp, field: a.dataset.isField || 'ref', value: a.value, from: a.selectionStart, to: a.selectionEnd };
+    }
+    paintSheet();
+    if (!keep) return;
+    var inp = $$('input[data-grp]', $('#is-card')).filter(function (el) {
+      return el.dataset.grp === keep.group && (el.dataset.isField || 'ref') === keep.field;
+    })[0];
+    if (!inp) return;
+    inp.closest('tr').hidden = false;   // «Только пустые» не должно прятать строку из-под пальцев
+    inp.focus({ preventScroll: true });
+    if (!typedSince(since, date, keep.group, keep.field)) return;
+    inp.value = keep.value;
+    inp.setSelectionRange(keep.from, keep.to);
+  }
+
   function setIntakeMode(m) {
     if (/^(sheet|refs|single)$/.test(m)) {
       intakeMode = m;
@@ -381,8 +406,10 @@
       var targetDate = C.getWorkDate('intake');
       if (!intakeSheetState || intakeSheetState.date !== targetDate || (!C.dirtyForm && !intakeSheetState.restoredDraft && intakeSheetState.dbSig !== intakeDaySig(targetDate))) {
         initSheetForDate(targetDate);
+        C.dirtyForm = false;
       }
-      C.dirtyForm = Boolean(intakeSheetState && intakeSheetState.restoredDraft);
+      // Переключение «Ведомость» ↔ «Остатки» признак несохранённого не сбрасывает.
+      C.dirtyForm = Boolean(C.dirtyForm || (intakeSheetState && intakeSheetState.restoredDraft));
     } else {
       openedRev = intakeEdit ? S.revOf(intakeEdit) : undefined;
       cur = intakeEdit ? Object.assign({}, S.state.recs[intakeEdit].data) : { date: C.getWorkDate('intake'), group: S.state.lastGroup || '' };
@@ -496,7 +523,8 @@
         var stayInGrid = (intakeMode === 'sheet' || intakeMode === 'refs') && (nextM === 'sheet' || nextM === 'refs');
         if (!stayInGrid) {
           if (C.dirtyForm && !confirm('Есть несохранённые изменения. Переключить режим без сохранения?')) return;
-          clearSheetDraft();
+          // Из «Одной группы» черновик ведомости не стираем: о нём здесь не спрашивали.
+          if (intakeMode !== 'single') clearSheetDraft();
           intakeSheetState = null;
           C.dirtyForm = false;
         }
@@ -526,7 +554,7 @@
       $$('[data-edit]', listCard).forEach(function (b) {
         b.onclick = function () {
           if (C.dirtyForm && !confirm('Есть несохранённые изменения. Перейти к другой записи без сохранения?')) return;
-          clearSheetDraft();
+          if (gridMode) clearSheetDraft();
           intakeSheetState = null;
           C.dirtyForm = false;
           intakeEdit = b.dataset.edit;
@@ -541,6 +569,7 @@
       var renderSheetCard = function () {
         var card = $('#is-card');
         if (!card) return;
+        var paintNo = ++sheetPaint;
         st = S.settings();
         var sDate = intakeSheetState.date;
         var rows = intakeSheetState.rows;
@@ -824,7 +853,7 @@
           }
         };
         // При удалении поля с фокусом приходит запоздалый blur: дата или ведомость уже другие, а rows здесь прежние.
-        var cardStale = function () { return !intakeSheetState || intakeSheetState.rows !== rows; };
+        var cardStale = function () { return !intakeSheetState || intakeSheetState.rows !== rows || paintNo !== sheetPaint; };
         var refreshDraftAfterRestore = function (forceDirty) {
           if (!intakeSheetState) return;
           var hasUnsaved = rows.some(function (rw) {
@@ -890,7 +919,7 @@
               '<td class="ir-num-col muted small">' + (idx + 1) + '</td>' +
               '<td class="l is-grp-cell"><b>' + esc(rw.group) + '</b><small>' + esc(grpSub) + '</small></td>' +
               '<td class="is-ref-col"><div class="ir-ref-wrap">' +
-                '<input type="text" inputmode="decimal" enterkeyhint="' + (idx === lastVisIdx ? 'done' : 'next') + '" class="is-inp ir-ref-inp' + (hasRef ? ' is-filled' : '') + '" data-ir-idx="' + idx + '" value="' + show(rw.ref) + '" placeholder="' + (rw.refNone ? '—' : 'кг') + '" aria-label="Остатки кг ' + esc(rw.group) + '" autocomplete="off">' +
+                '<input type="text" inputmode="decimal" enterkeyhint="' + (idx === lastVisIdx ? 'done' : 'next') + '" class="is-inp ir-ref-inp' + (hasRef ? ' is-filled' : '') + '" data-ir-idx="' + idx + '" data-grp="' + esc(rw.group) + '" value="' + show(rw.ref) + '" placeholder="' + (rw.refNone ? '—' : 'кг') + '" aria-label="Остатки кг ' + esc(rw.group) + '" autocomplete="off">' +
                 '<button type="button" class="ir-zero-btn" tabindex="-1" data-ir-zero="' + idx + '" title="Съели всё, остатков нет (0 кг)">0</button>' +
                 '<button type="button" class="ir-zero-btn ir-none-btn' + (rw.refNone ? ' is-on' : '') + '" tabindex="-1" data-ir-none="' + idx + '" aria-pressed="' + (rw.refNone ? 'true' : 'false') + '" title="Остатки в этот день не взвешивали — группа не попадёт в средние">не взв.</button>' +
               '</div></td>' +
@@ -920,14 +949,14 @@
             var dmSub = rw.dmHint ? ('<span class="is-submeta">' + esc(rw.dmHint) + '</span>') : '';
             return '<tr data-is-row="' + idx + '">' +
               '<td class="l is-grp-cell"><b>' + esc(rw.group) + '</b><small>' + esc(badge) + '</small></td>' +
-              '<td><input type="text" inputmode="numeric" class="is-inp" data-is-idx="' + idx + '" data-is-field="heads" value="' + show(rw.heads) + '" aria-label="Голов ' + esc(rw.group) + '">' + headsSub + '</td>' +
-              '<td><input type="text" inputmode="decimal" class="is-inp is-inp-wide" data-is-idx="' + idx + '" data-is-field="fed" value="' + show(rw.fed) + '" aria-label="Роздано кг ' + esc(rw.group) + '">' + unloadSub + '</td>' +
+              '<td><input type="text" inputmode="numeric" class="is-inp" data-grp="' + esc(rw.group) + '" data-is-idx="' + idx + '" data-is-field="heads" value="' + show(rw.heads) + '" aria-label="Голов ' + esc(rw.group) + '">' + headsSub + '</td>' +
+              '<td><input type="text" inputmode="decimal" class="is-inp is-inp-wide" data-grp="' + esc(rw.group) + '" data-is-idx="' + idx + '" data-is-field="fed" value="' + show(rw.fed) + '" aria-label="Роздано кг ' + esc(rw.group) + '">' + unloadSub + '</td>' +
               '<td>' + renderMixerFillCell(rw) + '</td>' +
-              '<td><input type="text" inputmode="decimal" class="is-inp" data-is-idx="' + idx + '" data-is-field="dm" value="' + show(rw.dm) + '" placeholder="СВ %" aria-label="СВ корма % ' + esc(rw.group) + '">' + dmSub + '</td>' +
-              '<td class="is-ref-col"><input type="text" inputmode="decimal" class="is-inp is-inp-wide is-inp-ref" data-is-idx="' + idx + '" data-is-field="ref" value="' + show(rw.ref) + '" placeholder="' + (rw.refNone ? '—' : 'остатки') + '" aria-label="Остатки кг ' + esc(rw.group) + '">' +
+              '<td><input type="text" inputmode="decimal" class="is-inp" data-grp="' + esc(rw.group) + '" data-is-idx="' + idx + '" data-is-field="dm" value="' + show(rw.dm) + '" placeholder="СВ %" aria-label="СВ корма % ' + esc(rw.group) + '">' + dmSub + '</td>' +
+              '<td class="is-ref-col"><input type="text" inputmode="decimal" class="is-inp is-inp-wide is-inp-ref" data-grp="' + esc(rw.group) + '" data-is-idx="' + idx + '" data-is-field="ref" value="' + show(rw.ref) + '" placeholder="' + (rw.refNone ? '—' : 'остатки') + '" aria-label="Остатки кг ' + esc(rw.group) + '">' +
                 '<span class="is-submeta"><button type="button" class="link-inline is-none-link' + (rw.refNone ? ' is-on' : '') + '" tabindex="-1" data-is-none="' + idx + '" aria-pressed="' + (rw.refNone ? 'true' : 'false') + '" title="Остатки в этот день не взвешивали — группа не попадёт в средние">' + (rw.refNone ? '✓ не взвешивали' : 'не взвешивали') + '</button></span></td>' +
-              '<td><input type="text" inputmode="decimal" class="is-inp" data-is-idx="' + idx + '" data-is-field="refdm" value="' + show(rw.refdm) + '" placeholder="= корм" aria-label="СВ остатков % ' + esc(rw.group) + '"></td>' +
-              '<td><input type="text" inputmode="decimal" class="is-inp" data-is-idx="' + idx + '" data-is-field="milk" value="' + show(rw.milk) + '" placeholder="опц." aria-label="Надой кг/гол ' + esc(rw.group) + '"></td>' +
+              '<td><input type="text" inputmode="decimal" class="is-inp" data-grp="' + esc(rw.group) + '" data-is-idx="' + idx + '" data-is-field="refdm" value="' + show(rw.refdm) + '" placeholder="= корм" aria-label="СВ остатков % ' + esc(rw.group) + '"></td>' +
+              '<td><input type="text" inputmode="decimal" class="is-inp" data-grp="' + esc(rw.group) + '" data-is-idx="' + idx + '" data-is-field="milk" value="' + show(rw.milk) + '" placeholder="опц." aria-label="Надой кг/гол ' + esc(rw.group) + '"></td>' +
               '<td class="l is-cell-refpct">' + cells.pctCell + '</td>' +
               '<td class="is-cell-dmi">' + cells.dmiCell + '</td>' +
               '</tr>';
@@ -1025,10 +1054,12 @@
             $('#is-date', card).value = intakeSheetState.date;
             return false;
           }
-          clearSheetDraft();
+          // Стираем только черновик покидаемой даты: черновик другой даты после перезагрузки ещё ждёт своей.
+          var drLeft = S.LS.get('tmr.intakeSheetDraft', null);
+          if (drLeft && drLeft.date === intakeSheetState.date) clearSheetDraft();
           C.setWorkDate('intake', nextD);
-          C.dirtyForm = false;
           initSheetForDate(nextD);
+          C.dirtyForm = intakeSheetState.restoredDraft;
           renderSheetCard();
           return true;
         };
@@ -1048,7 +1079,7 @@
         $('#is-prev-day', card).onclick = function () { switchSheetDate(shiftSheetIso(intakeSheetState.date, -1)); };
         $('#is-next-day', card).onclick = function () { switchSheetDate(shiftSheetIso(intakeSheetState.date, 1)); };
 
-        var applyKeplerItemsToSheet = function (items, batches, curSt, dateIso, snapshots) {
+        var applyKeplerItemsToSheet = function (items, batches, curSt, dateIso, snapshots, since) {
           var aggRes = T.aggregateKeplerItemsByLocal(items, batches, curSt, snapshots || {});
           var byLocal = aggRes.byLocal, stillUnmapped = aggRes.unmapped;
 
@@ -1072,11 +1103,15 @@
             var existingRow = rowMap[grp];
             if (existingRow) {
               // Не затираем остатки, СВ и вручную скорректированное (в т.ч. в прошлых сессиях) поголовье.
-              existingRow.fed = ag.fedKg;
+              // Набранное после отправки запроса новее ответа — не возвращаем прежнее.
+              var late = since !== undefined;
+              if (!(late && typedSince(since, dateIso, grp, 'fed'))) {
+                existingRow.fed = ag.fedKg;
+                existingRow.estimatedCount = ag.estimatedCount;
+                existingRow.estimatedKg = ag.estimatedKg;
+                existingRow.estimatedNote = ag.estimatedNote;
+              }
               existingRow.unloadCount = ag.unloadCount;
-              existingRow.estimatedCount = ag.estimatedCount;
-              existingRow.estimatedKg = ag.estimatedKg;
-              existingRow.estimatedNote = ag.estimatedNote;
               existingRow.firstAt = ag.firstAt;
               existingRow.lastAt = ag.lastAt;
               if (ag.mixer) existingRow.mixer = ag.mixer;
@@ -1087,7 +1122,9 @@
                 existingRow.mixerFillMinPct = ag.mixerFillMinPct;
                 existingRow.mixerFillMaxPct = ag.mixerFillMaxPct;
               }
-              var mh = T.mergeKeplerHeads({
+              // Заполненное руками поголовье защищает само слияние; здесь — только что стёртое.
+              var headsBusy = late && !existingRow.headsEdited && typedSince(since, dateIso, grp, 'heads');
+              var mh = headsBusy ? {} : T.mergeKeplerHeads({
                 heads: existingRow.heads,
                 existingId: existingRow.existingId,
                 headsManual: existingRow.headsEdited,
@@ -1098,22 +1135,24 @@
                 headsPartial: existingRow.headsPartial,
                 headsPartialNote: existingRow.headsPartialNote
               }, ag);
-              existingRow.heads = mh.heads;
-              existingRow.headsEdited = mh.headsEdited;
-              existingRow.headsSource = mh.headsSource;
-              existingRow.headsRange = mh.headsRange;
-              existingRow.headsPrev = mh.headsPrev;
-              existingRow.headsKeplerNote = mh.headsKeplerNote;
-              existingRow.headsIncomplete = mh.headsIncomplete;
-              existingRow.headsIncompleteNote = mh.headsIncompleteNote;
-              existingRow.headsPartial = mh.headsPartial;
-              existingRow.headsPartialNote = mh.headsPartialNote;
-              existingRow.keplerHeadsHint = mh.keplerHeadsHint;
-              existingRow.keplerHeadsSource = mh.keplerHeadsSource;
-              existingRow.keplerHeadsRange = mh.keplerHeadsRange;
-              existingRow.keplerHeadsNote = mh.keplerHeadsNote;
-              existingRow.keplerHeadsPartial = mh.keplerHeadsPartial;
-              existingRow.keplerHeadsPartialNote = mh.keplerHeadsPartialNote;
+              if (!headsBusy) {
+                existingRow.heads = mh.heads;
+                existingRow.headsEdited = mh.headsEdited;
+                existingRow.headsSource = mh.headsSource;
+                existingRow.headsRange = mh.headsRange;
+                existingRow.headsPrev = mh.headsPrev;
+                existingRow.headsKeplerNote = mh.headsKeplerNote;
+                existingRow.headsIncomplete = mh.headsIncomplete;
+                existingRow.headsIncompleteNote = mh.headsIncompleteNote;
+                existingRow.headsPartial = mh.headsPartial;
+                existingRow.headsPartialNote = mh.headsPartialNote;
+                existingRow.keplerHeadsHint = mh.keplerHeadsHint;
+                existingRow.keplerHeadsSource = mh.keplerHeadsSource;
+                existingRow.keplerHeadsRange = mh.keplerHeadsRange;
+                existingRow.keplerHeadsNote = mh.keplerHeadsNote;
+                existingRow.keplerHeadsPartial = mh.keplerHeadsPartial;
+                existingRow.keplerHeadsPartialNote = mh.keplerHeadsPartialNote;
+              }
               markAutoFilled(existingRow, dateIso);
               if (mh.changed) headsChanged++;
               if (mh.usedCurrent) fallbackCurrent++;
@@ -1167,6 +1206,7 @@
         $('#is-pull', card).onclick = function () {
           var btn = $('#is-pull', card);
           var reqDate = intakeSheetState.date;
+          var since = sheetTick;
           var seq = root.App && root.App.renderSeq ? root.App.renderSeq() : 0;
           btn.disabled = true;
           btn.textContent = 'Загружаю из Kepler…';
@@ -1182,10 +1222,11 @@
             keplerDayBatches[reqDate] = intakeSheetState.batches;
             keplerLastRaw[reqDate] = res;
             intakeSheetState.totalUnloads = res.totalUnloads || 0;
-            var pullStat = applyKeplerItemsToSheet(res.items || [], res.batches || [], st, reqDate, intakeSheetState.snapshots);
+            var pullStat = applyKeplerItemsToSheet(res.items || [], res.batches || [], st, reqDate, intakeSheetState.snapshots, since);
             var cnt = pullStat.updated;
             if (cnt > 0) { C.dirtyForm = true; saveSheetDraft(); }
-            renderSheetCard();
+            // Пока ждали, могли перейти на другую вкладку: рисуем ту таблицу, что сейчас на экране.
+            paintSheetKeepingInput(reqDate, since);
             if (!(res.items || []).length) {
               S.toast('За ' + T.ruDate(reqDate) + ' в Kepler нет раздач');
             } else if (cnt > 0 && intakeSheetState.unmapped.length) {
@@ -1479,6 +1520,7 @@
             };
             inp.oninput = function () {
               if (cardStale()) return;
+              markTyped(sDate, inp.dataset.grp, 'ref');
               if (!inp._refSnap) takeRefSnap(inp);
               applyRefRaw(inp, false);
             };
@@ -1698,6 +1740,7 @@
             var idx = +inp.dataset.isIdx, field = inp.dataset.isField;
             var rw = rows[idx];
             if (!rw || cardStale()) return;
+            markTyped(sDate, rw.group, field);
             ensureSnap();
             var val = readNum(inp, field);
             if (val === undefined) {
@@ -1887,6 +1930,7 @@
         }
       };
 
+      paintSheet = renderSheetCard;
       renderSheetCard();
       renderList();
       if ($('#i-jump')) $('#i-jump').onclick = function () { var c = $('#i-list-card'); if (c) c.scrollIntoView({ behavior: 'smooth' }); };

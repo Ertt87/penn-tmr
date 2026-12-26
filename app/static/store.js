@@ -5,7 +5,7 @@
 
   var Mem = root.TMRStorage, LS = Mem.LS;
 
-  var NEED_SERVER = '2.3.4';
+  var NEED_SERVER = '2.3.5';
   var state = {
     recs: {},
     outbox: [],
@@ -59,38 +59,135 @@
     state.rev = saved.rev;
     state.dbId = saved.dbId;
     state.epoch = saved.epoch;
+    bigQuarantine = saved.quarantine;
     bumpDataVer();
     persist();
   });
 
-  // Правки, которые осталась должна серверу закрытая вкладка, отправляет любая открытая.
+  // Правки, которые осталась должна серверу закрытая вкладка, отправляет любая открытая. Правки другой базы — в карантин.
+  // Вызывается сразу после ответа сервера: в эту минуту точно известно, с какой базой работаем.
   function adoptPending() {
-    var now = Date.now(), added = false;
-    Mem.listPending().forEach(function (r) {
-      if (state.outbox.indexOf(r.id) >= 0 || !(now - Date.parse(r.updatedAt) > 60000)) return;
-      Mem.adopt(r);
-      state.recs[r.id] = r;
-      state.outbox.push(r.id);
+    var now = Date.now(), added = false, foreign = [];
+    Mem.listPending().forEach(function (e) {
+      if (!Mem.sameBase(e, state)) { foreign.push(e); return; }
+      if (state.outbox.indexOf(e.id) >= 0 || !(now - Date.parse(e.rec.updatedAt) > 60000)) return;
+      Mem.adopt(e);
+      state.recs[e.id] = e.rec;
+      state.outbox.push(e.id);
       added = true;
     });
+    Mem.listParked().forEach(function (e) { if (!Mem.sameBase(e, state)) foreign.push(e); });
     if (added) { bumpDataVer(); persist(); }
+    if (!foreign.length) return Promise.resolve(added);
+    return _saveQuarantine(foreign.map(function (e) { return e.rec; }), foreign[0], state).then(function (ok) {
+      if (!ok) return added;
+      foreign.forEach(function (e) { LS.remove(e.key); });
+      toast('Найдены неотправленные правки прежней базы — они перенесены в карантин (см. Настройки).');
+      if (onRemoteCallback) onRemoteCallback();
+      return added;
+    });
   }
 
+  // Правку, прочитанную из памяти браузера, её вкладка могла уже отправить или исправить.
+  function _refreshBorrowed() {
+    var fresh = Mem.refreshBorrowed(state), ids = Object.keys(fresh);
+    ids.forEach(function (id) {
+      if (fresh[id]) { state.recs[id] = fresh[id]; return; }
+      var was = state.recs[id];
+      state.outbox = state.outbox.filter(function (x) { return x !== id; });
+      // Версию с сервера могли пропустить, пока запись стояла в нашей очереди, — перечитываем с её прежней ревизии.
+      state.rev = Math.min(state.rev, was && was.rev > 0 ? was.rev : 0);
+    });
+    if (ids.length) { bumpDataVer(); persist(); }
+  }
+
+  var bigQuarantine = null;      // карантин, которому не хватило места в localStorage: он лежит в IndexedDB
   function _quarantineKey() { return 'tmr.outboxQuarantine'; }
   function quarantine() {
-    var q = LS.get(_quarantineKey(), null);
+    var q = LS.get(_quarantineKey(), null) || bigQuarantine;
     return (q && Array.isArray(q.records) && q.records.length) ? q : null;
   }
   function discardQuarantine() {
     LS.remove(_quarantineKey());
+    if (bigQuarantine) { bigQuarantine = null; Mem.putBigQuarantine(null); }
+  }
+  // Добавить записи в карантин. Обещание вернёт false, если их негде хранить: тогда из очереди их убирать нельзя.
+  function _saveQuarantine(recs, from, to) {
+    var prev = quarantine(), seen = {}, all = [];
+    ((prev && prev.records) || []).concat(recs.map(_detach)).forEach(function (r) {
+      if (!r || !r.id) return;
+      var k = r.id + '@' + (r.updatedAt || '');          // разные версии одной записи хранятся обе
+      if (!seen[k]) { seen[k] = true; all.push(r); }
+    });
+    all.sort(function (a, b) { return String(a.updatedAt || '') < String(b.updatedAt || '') ? -1 : 1; });
+    var q = {
+      fromDbId: from.dbId || '', fromEpoch: String(from.epoch || ''), toDbId: to.dbId || '', toEpoch: String(to.epoch || ''),
+      at: new Date().toISOString(), records: all
+    };
+    var done = function () { if (bigQuarantine) { bigQuarantine = null; Mem.putBigQuarantine(null); } return true; };
+    if (LS.set(_quarantineKey(), q)) return Promise.resolve(done());
+    return Mem.putBigQuarantine(q).then(function (ok) {
+      if (ok) { bigQuarantine = q; LS.remove(_quarantineKey()); return true; }
+      Mem.freeCache();
+      if (LS.set(_quarantineKey(), q)) return done();
+      Mem.releasePending(recs.map(function (r) { return r.id; }));
+      if (LS.set(_quarantineKey(), q)) return done();
+      persist();
+      return false;
+    });
+  }
+  // Ревизии прежней базы в новой ничего не значат, поэтому вместо них запоминаем сами данные, с которых началась правка:
+  // сервер применит только разницу, а не запись целиком.
+  function _detach(r) {
+    if (!r || !r.orig) return r;
+    var out = Object.assign({}, r);
+    if (!out.base) out.base = out.orig;
+    delete out.orig;
+    return out;
+  }
+  // Что произойдёт с записью из карантина, если её применить.
+  function quarantineEffect(r) {
+    if (r.deleted) return 'delete';
+    if (r.base) return 'merge';
+    return r.rev > 0 || state.recs[r.id] ? 'replace' : 'new';
   }
   function applyQuarantine() {
     var q = quarantine();
     if (!q) return 0;
-    var batch = q.records.filter(function (r) { return r && r.id && r.kind; });
-    discardQuarantine();
-    if (batch.length) saveBatch(batch);
-    return batch.length;
+    var last = {}, all = q.records.filter(function (r) { return r && r.id && r.kind; });
+    all.forEach(function (r) { last[r.id] = r; });
+    // Более ранние версии той же записи уходят раньше последней: на сервере они останутся в её истории.
+    var parked = all.every(function (r) {
+      // Запись, которую уже правят в нынешней базе, тоже уходит отдельно: иначе эта правка пропала бы.
+      var queued = state.outbox.indexOf(r.id) >= 0;
+      if (last[r.id] === r && !queued) return true;
+      if (last[r.id] === r) delete last[r.id];
+      return Mem.park(_copyBase(r, _cloneRec(r, true)), state.dbId, state.epoch);
+    });
+    if (!parked) { toast('Не хватает памяти браузера — карантин оставлен на месте.'); return 0; }
+    var stored = saveBatch(Object.keys(last).map(function (id) {
+      var r = last[id];
+      return { id: r.id, kind: r.kind, data: r.data, deleted: r.deleted, author: r.author, base: r.base, sent: r.sent };
+    }));
+    if (stored) discardQuarantine();
+    else Mem.flush().then(function (ok) { if (ok) discardQuarantine(); });
+    return all.length;
+  }
+
+  // Сервер свёл правку с чужой, но часть чужого пришлось отбросить: об этом надо сказать, а не потерять молча.
+  function mergeNotes() {
+    var list = LS.get('tmr.mergeNotes', []);
+    return Array.isArray(list) ? list.filter(function (x) { return x && x.text; }) : [];
+  }
+  function clearMergeNotes() { LS.remove('tmr.mergeNotes'); }
+  function _addMergeNotes(saved) {
+    var fresh = (Array.isArray(saved) ? saved : []).filter(function (s) { return s && s.note; });
+    if (!fresh.length) return false;
+    var texts = fresh.map(function (s) { return String(s.note); }), at = new Date().toISOString();
+    LS.set('tmr.mergeNotes', mergeNotes().filter(function (x) { return texts.indexOf(x.text) < 0; })
+      .concat(texts.map(function (t) { return { at: at, text: t }; })).slice(-20));
+    toast(texts.length === 1 ? texts[0] : ('Записей, где правки двух устройств не сошлись: ' + texts.length + '. Список — в «Потреблении».'));
+    return true;
   }
 
   function _pushErrorsKey() { return 'tmr.pushErrors'; }
@@ -136,27 +233,28 @@
     else if (d.title) parts.push(String(d.title).slice(0, 40));
     return parts.join(' · ');
   }
-  function _recordPushError(rec, err) {
-    if (!rec || !rec.id) return;
-    var cur = pushErrors().filter(function (x) { return x.id !== rec.id; });
+  // false — список не поместился в память браузера: тогда запись остаётся в очереди.
+  function _recordPushError(rec, err, listId) {
+    if (!rec || !rec.id) return true;
+    var id = listId || rec.id, cur = pushErrors().filter(function (x) { return x.id !== id; });
     var msg = (err && err.message) ? String(err.message) : ('Ошибка сервера (' + ((err && err.status) || '?') + ')');
     cur.push({
-      id: rec.id,
+      id: id,
       kind: rec.kind,
       date: (rec.data && rec.data.date) || '',
       label: _recShortLabel(rec),
       error: msg,
       status: (err && err.status) || 0,
       at: new Date().toISOString(),
-      record: _cloneRec(rec)
+      record: _copyBase(rec, _cloneRec(rec))
     });
-    _savePushErrors(cur);
+    return _savePushErrors(cur);
   }
   function _requeuePushErrorList(items) {
     if (!items.length) return 0;
     var batch = [];
     items.forEach(function (it) {
-      var r = _cloneRec(it.record);
+      var r = _copyBase(it.record, _cloneRec(it.record));
       if (r.kind === 'kepler_day' && T && typeof T.sanitizeKeplerDayData === 'function') {
         var cleanKd = T.sanitizeKeplerDayData(r.data);
         if (cleanKd) r.data = cleanKd;
@@ -175,17 +273,18 @@
     var cur = pushErrors();
     var target = cur.filter(function (x) { return x.id === id; });
     if (!target.length) return 0;
-    var rest = cur.filter(function (x) { return x.id !== id; });
+    var rest = cur.filter(function (x) { return x.id !== id; }), n = _requeuePushErrorList(target);
     _savePushErrors(rest);
     if (!rest.length) state.lastPushError = '';
-    return _requeuePushErrorList(target);
+    return n;
   }
   function retryPushErrors() {
     var cur = pushErrors();
     if (!cur.length) return 0;
+    var n = _requeuePushErrorList(cur);
     _savePushErrors([]);
     state.lastPushError = '';
-    return _requeuePushErrorList(cur);
+    return n;
   }
   function _discardPushErrorIds(idList) {
     if (!idList.length) return 0;
@@ -226,17 +325,70 @@
   }
 
   // rev записи — ревизия, с которой началась правка: по ней сервер объединит её с чужими правками.
+  // base — сами данные, с которых начали, если сервер не может узнать их по ревизии.
+  // orig — данные, с которых начали, когда сервер их знает: нужны, только если правка попадёт в карантин. На сервер не уходят.
+  // sent — прежние варианты этой же неотправленной правки: сервер мог их принять, а ответ не дошёл.
+  function _copyBase(from, to) {
+    ['base', 'seenRev', 'orig', 'sent'].forEach(function (k) { if (from[k]) to[k] = from[k]; });
+    return to;
+  }
+  // Экран просева правит запись на месте, поэтому её прежние данные запоминаем отдельно.
+  var editing = null, unsent = {}, MAX_SENT = 12;      // unsent: правки, которые точно ещё не отправляли, id → отметка времени
+  function startEdit(rec) { editing = { rec: rec, json: JSON.stringify(rec.data) }; }
   function _keepRev(rec) {
-    var prev = state.recs[rec.id];
-    if (!(typeof rec.rev === 'number' && rec.rev > 0) && prev && typeof prev.rev === 'number' && prev.rev > 0) rec.rev = prev.rev;
+    var prev = state.recs[rec.id], known = typeof rec.rev === 'number' && rec.rev > 0;
+    var was = editing && editing.rec === rec ? JSON.parse(editing.json) : null;
+    if (!prev) return rec;
+    if (prev !== rec && !known && typeof prev.rev === 'number' && prev.rev > 0) rec.rev = prev.rev;
+    var same = prev === rec || !known || rec.rev === prev.rev;
+    if (prev !== rec && same) was = prev.data;
+    if (rec.kind === 'kepler_day' || rec.deleted && prev === rec) return rec;
+    if (state.outbox.indexOf(rec.id) < 0) {
+      if (!rec.base && !rec.orig && was && rec.rev > 0) rec.orig = was;
+      return rec;
+    }
+    if (!same) return rec;
+    // Правка поверх ещё не отправленной: начало у них общее.
+    if (prev !== rec && !rec.base) _copyBase(prev, rec);
+    else if (prev.sent && !rec.sent) rec.sent = prev.sent;
+    if (was && !prev.deleted && unsent[rec.id] !== prev.updatedAt) {
+      var sent = (rec.sent || []).filter(function (x) { return x.at !== prev.updatedAt; });
+      sent = sent.concat({ at: prev.updatedAt || '', by: prev.author || '', data: was });
+      rec.sent = sent.length > MAX_SENT ? sent.slice(0, 1).concat(sent.slice(1 - MAX_SENT)) : sent;
+    }
     return rec;
+  }
+  function _markSaved(rec) {
+    unsent[rec.id] = rec.updatedAt;
+    if (editing && editing.rec === rec) editing.json = JSON.stringify(rec.data);
+  }
+  // По отметке времени сервер узнаёт повторную отправку, поэтому у двух правок одной записи она всегда разная.
+  function _stampFor(id) {
+    var prev = state.recs[id], now = Date.now(), at = new Date(now).toISOString();
+    return prev && prev.updatedAt === at ? new Date(now + 1).toISOString() : at;
+  }
+  function _wire(r) {
+    var out = { id: r.id, kind: r.kind, data: r.data, deleted: !!r.deleted, updatedAt: r.updatedAt || '', author: r.author || '' };
+    if (typeof r.rev === 'number' && r.rev > 0) out.rev = r.rev;
+    if (r.deleted) return out;
+    if (r.base) out.base = r.base;
+    if (r.seenRev) out.seenRev = r.seenRev;
+    if (r.sent && r.sent.length) out.sent = r.sent;
+    return out;
+  }
+  function _pushBody(records) {
+    var body = { client: NEED_SERVER, records: records.map(_wire) };
+    if (state.dbId) body.expectedDbId = state.dbId;
+    if (state.epoch) body.expectedEpoch = state.epoch;
+    return body;
   }
 
   function save(rec) {
     _keepRev(rec);
-    rec.updatedAt = new Date().toISOString();
+    rec.updatedAt = _stampFor(rec.id);
     rec.author = state.user || '';
     state.recs[rec.id] = rec;
+    _markSaved(rec);
     if (state.outbox.indexOf(rec.id) < 0) state.outbox.push(rec.id);
     _removePushErrorByIds([rec.id]);
     bumpDataVer(rec.kind);
@@ -245,6 +397,7 @@
     paintSync();
   }
 
+  // true — все правки уже записаны в память браузера.
   function saveBatch(records) {
     var touchedIds = [], kinds = [];
     records.forEach(function (r) {
@@ -254,20 +407,22 @@
         kind: String(r.kind),
         data: r.data || {},
         deleted: !!r.deleted,
-        updatedAt: r.updatedAt || new Date().toISOString(),
+        updatedAt: r.updatedAt || _stampFor(String(r.id)),
         author: r.author || state.user || ''
       };
       if (typeof r.rev === 'number' && r.rev > 0) rec.rev = r.rev;
-      state.recs[rec.id] = _keepRev(rec);
+      state.recs[rec.id] = _keepRev(_copyBase(r, rec));
+      _markSaved(rec);
       if (state.outbox.indexOf(rec.id) < 0) state.outbox.push(rec.id);
       touchedIds.push(rec.id);
       if (kinds.indexOf(rec.kind) < 0) kinds.push(rec.kind);
     });
     _removePushErrorByIds(touchedIds);
     kinds.forEach(bumpDataVer);
-    persist();
+    var stored = persist();
     syncSoon();
     paintSync();
+    return stored;
   }
 
   // Запись, полученную от сервера в ответ на восстановление, показать сразу.
@@ -407,6 +562,9 @@
     var metaChanged = (res.rev !== prevRev) ||
       Boolean(res.dbId && res.dbId !== prevDbId) ||
       Boolean(res.epoch !== undefined && res.epoch !== null && String(res.epoch) !== String(prevEpoch));
+    // Иначе вкладка помнила бы прежнюю базу и после отката принимала нынешнюю за чужую при каждой синхронизации.
+    if (res.dbId) state.info.dbId = res.dbId;
+    if (res.epoch !== undefined && res.epoch !== null) state.info.epoch = res.epoch;
     if (!changed && !metaChanged) {
       state.online = true;
       return;
@@ -420,36 +578,41 @@
     if (changed && onRemoteCallback) onRemoteCallback();
   }
 
-  function resetAndFullPull(newDbId, newEpoch) {
-    var qRecs = [];
-    state.outbox.forEach(function (id) {
-      if (state.recs[id]) qRecs.push(_cloneRec(state.recs[id]));
+  // Неотправленные правки прежней базы — в карантин. Пока он записывается, пользователь мог сохранить что-то ещё.
+  function _stashOutbox(to) {
+    var recs = state.outbox.filter(function (id) { return state.recs[id]; }).map(function (id) {
+      return Object.assign(_copyBase(state.recs[id], _cloneRec(state.recs[id], true)), { rev: state.recs[id].rev });
     });
-    if (qRecs.length) {
-      var prevQ = quarantine();
-      var mergedMap = {};
-      if (prevQ && Array.isArray(prevQ.records)) prevQ.records.forEach(function (r) { if (r && r.id) mergedMap[r.id] = r; });
-      qRecs.forEach(function (r) { mergedMap[r.id] = r; });
-      var mergedList = Object.keys(mergedMap).map(function (k) { return mergedMap[k]; });
-      LS.set(_quarantineKey(), {
-        fromDbId: state.dbId || '',
-        fromEpoch: state.epoch || '',
-        toDbId: newDbId || '',
-        toEpoch: newEpoch !== undefined && newEpoch !== null ? String(newEpoch) : '',
-        at: new Date().toISOString(),
-        records: mergedList
-      });
-    }
-    state.outbox = [];
-    state.recs = {};
-    state.rev = 0;
-    Mem.reset();
-    state.lastPushError = '';
-    state.dbId = newDbId || '';
-    state.epoch = newEpoch !== undefined && newEpoch !== null ? String(newEpoch) : '';
-    bumpDataVer();
-    persist();
-    return pullSince(0).then(function (full) {
+    if (!recs.length) return Promise.resolve(true);
+    return _saveQuarantine(recs, state, to).then(function (ok) {
+      if (!ok) return false;
+      var fresh = state.outbox.filter(function (id) { return state.recs[id]; });
+      var same = fresh.length === recs.length && recs.every(function (r) { return state.recs[r.id] && state.recs[r.id].updatedAt === r.updatedAt; });
+      return same ? true : _stashOutbox(to);
+    });
+  }
+
+  function resetAndFullPull(newDbId, newEpoch) {
+    var to = { dbId: newDbId || '', epoch: newEpoch !== undefined && newEpoch !== null ? String(newEpoch) : '' };
+    return _stashOutbox(to).then(function (ok) {
+      if (!ok) {
+        var err = new Error('База на сервере сменилась, а перенести неотправленные правки в карантин не удалось: память браузера ' +
+          'заполнена. Скачайте JSON-снимок в Настройках.');
+        err.status = 400;
+        throw err;
+      }
+      state.outbox = [];
+      state.recs = {};
+      state.rev = 0;
+      Mem.reset();
+      state.lastPushError = '';
+      state.dbId = to.dbId;
+      state.epoch = to.epoch;
+      state.info = Object.assign({}, state.info, { dbId: to.dbId, epoch: to.epoch });
+      bumpDataVer();
+      persist();
+      return pullSince(0);
+    }).then(function (full) {
       applySyncResponse(full, true);
     });
   }
@@ -461,7 +624,6 @@
       return Promise.resolve();
     }
     state.busy = true;
-    adoptPending();
     paintSync();
 
     // Сначала проверяем версию, dbId и epoch сервера — не отправляем outbox в чужую/устаревшую БД
@@ -489,8 +651,9 @@
         state.outbox = cleanOutbox;
         persist();
       }
+      _refreshBorrowed();
       var sending = state.outbox.slice();
-      var sentStamp = {};
+      var sentStamp = {}, sentData = {};
       sending.forEach(function (id) { if (state.recs[id]) sentStamp[id] = state.recs[id].updatedAt; });
       var sanitizedTried = {}, mergedCnt = 0;
 
@@ -502,24 +665,36 @@
         if (!ids.length) return Promise.resolve({ saved: 0, rejected: 0 });
         var recsToSend = ids.map(function (id) { return state.recs[id]; }).filter(Boolean);
         if (!recsToSend.length) return Promise.resolve({ saved: 0, rejected: 0 });
-        var pushBody = { records: recsToSend };
-        if (state.dbId) pushBody.expectedDbId = state.dbId;
-        if (state.epoch) pushBody.expectedEpoch = state.epoch;
-        return api('/api/push', pushBody, 60000).then(function (res) {
+        recsToSend.forEach(function (r) {
+          delete unsent[r.id];
+          if (r.kind !== 'kepler_day') sentData[r.id] = JSON.stringify(r.data);
+        });
+        return api('/api/push', _pushBody(recsToSend), 60000).then(function (res) {
           var savedList = Array.isArray(res.saved) ? res.saved : [];
+          if (_addMergeNotes(savedList)) mergedCnt++;
           savedList.forEach(function (s) {
-            var mine = state.recs[s.id];
-            if (!mine) return;
-            var editedSince = ids.indexOf(s.id) >= 0 && sentStamp[s.id] !== mine.updatedAt;
-            if (!s.data) mine.rev = s.rev;
-            else if (!editedSince) {
-              // Сервер объединил правку с чужой. Новый объект, а не правка старого: на старый может смотреть открытая форма.
-              state.recs[s.id] = { id: mine.id, kind: mine.kind, data: s.data, rev: s.rev, updatedAt: mine.updatedAt, author: mine.author, deleted: false };
+            var mine = state.recs[s.id], sent = ids.indexOf(s.id) >= 0;
+            if (!mine || (!sent && state.outbox.indexOf(s.id) >= 0)) return;      // своя ещё не отправленная правка важнее
+            var editedSince = sent && sentStamp[s.id] !== mine.updatedAt;
+            var started = sentData[s.id], before = s.id === 'settings' ? JSON.stringify(_buildSettings()) : '';
+            mine.rev = s.rev;
+            delete mine.base;
+            ['seenRev', 'orig', 'sent'].forEach(function (k) { delete mine[k]; });
+            if (editedSince && started) mine.orig = JSON.parse(started);
+            if (mine.deleted || (!s.data && !s.deleted)) return;
+            // Сервер объединил правку с чужой. На старый объект может смотреть открытая форма, поэтому показываем новый,
+            // а у старого запоминаем отправленное: следующая правка из формы сравнится с ним и не откатит чужую.
+            if (started) mine.base = JSON.parse(started);
+            if (s.deleted && !editedSince) {
+              delete state.recs[s.id];                                            // свели с другой записью за те же сутки
               mergedCnt++;
             }
-            // Иначе запись успели изменить ещё раз — ревизия остаётся прежней, и сервер объединит её снова.
+            if (!editedSince && s.data) {
+              state.recs[s.id] = { id: mine.id, kind: mine.kind, data: s.data, rev: s.rev, updatedAt: mine.updatedAt, author: mine.author, deleted: false };
+              if (!before || before !== JSON.stringify(_buildSettings())) mergedCnt++; else bumpDataVer();
+            }
           });
-          var confirmed = savedList.map(function (s) { return s.id; });
+          var confirmed = savedList.map(function (s) { return s.id; }).filter(function (id) { return ids.indexOf(id) >= 0; });
           state.outbox = state.outbox.filter(function (id) {
             return confirmed.indexOf(id) < 0 || (state.recs[id] && sentStamp[id] !== state.recs[id].updatedAt);
           });
@@ -561,8 +736,7 @@
               }
             }
             if (!badRec || !state.recs[badId] || sentStamp[badId] === state.recs[badId].updatedAt) {
-              state.outbox = state.outbox.filter(function (id) { return id !== badId; });
-              if (badRec) _recordPushError(badRec, err);
+              if (_recordPushError(badRec, err)) state.outbox = state.outbox.filter(function (id) { return id !== badId; });
               state.lastPushError = (err && err.message) || ('Ошибка (' + ((err && err.status) || '?') + ')');
               persist();
             }
@@ -587,7 +761,20 @@
         }, Promise.resolve({ saved: 0, rejected: 0 }));
       };
 
-      var step = sending.length ? pushAllChunks().then(function (stats) {
+      // Варианты записей из других вкладок: их отправляем первыми, сервер объединит их с нашими.
+      var pushParked = function () {
+        return Mem.listParked().filter(function (e) { return Mem.sameBase(e, state); }).reduce(function (p, e) {
+          return p.then(function () { return api('/api/push', _pushBody([e.rec]), 60000); }).then(function (res) {
+            if (_addMergeNotes(res.saved)) mergedCnt++;
+            LS.remove(e.key);
+          }, function (err) {
+            if (!isRecordRejectErr(err)) throw err;
+            if (_recordPushError(e.rec, err, e.id + '#' + e.rec.updatedAt)) LS.remove(e.key);
+          });
+        }, Promise.resolve());
+      };
+
+      var step = (sending.length || Mem.listParked().length) ? pushParked().then(pushAllChunks).then(function (stats) {
         if (mergedCnt && onRemoteCallback) onRemoteCallback();
         if (stats.rejected > 0) {
           state.online = true;
@@ -609,6 +796,15 @@
             return { aborted: true };
           });
         }
+        if (err && err.status === 426) {
+          // Программу на компьютере фермы обновили: записи ждут в этом устройстве, пока страницу не обновят.
+          return api('/api/info').then(function (i) {
+            state.info = i;
+            state.online = true;
+            if (lastToastedErr !== err.message) { lastToastedErr = err.message; toast(err.message); }
+            return { aborted: true };
+          });
+        }
         throw err;
       }) : Promise.resolve();
 
@@ -624,6 +820,7 @@
             return resetAndFullPull(res.dbId, res.epoch);
           }
           applySyncResponse(res, false);
+          return adoptPending().then(function (added) { if (added) state.syncAgain = true; });
         });
       });
     }).catch(function (err) {
@@ -643,7 +840,7 @@
       paintSync();
       if (state.syncAgain) {
         state.syncAgain = false;
-        sync(opts);
+        return sync(opts);
       }
     });
   }
@@ -651,14 +848,12 @@
   function sendBeaconNow() {
     if (!state.outbox.length || !navigator.sendBeacon) return;
     if (state.info.version && state.info.version !== NEED_SERVER) return;
+    _refreshBorrowed();
     var records = state.outbox.map(function (id) { return state.recs[id]; }).filter(Boolean);
     if (!records.length) return;
+    records.forEach(function (r) { delete unsent[r.id]; });
     try {
-      var payload = { records: records };
-      if (state.dbId) payload.expectedDbId = state.dbId;
-      if (state.epoch) payload.expectedEpoch = state.epoch;
-      var blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-      navigator.sendBeacon('/api/push', blob);
+      navigator.sendBeacon('/api/push', new Blob([JSON.stringify(_pushBody(records))], { type: 'application/json' }));
     } catch (e) { /* игнорируем при уходе со страницы */ }
   }
 
@@ -704,6 +899,12 @@
         if (entry.volumeM3 || entry.maxKg) out.mixerSpecs[String(m)] = entry;
       });
     }
+    out.mixerAliases = {};
+    if (s.mixerAliases && typeof s.mixerAliases === 'object') {
+      Object.keys(s.mixerAliases).forEach(function (k) {
+        if (T.mixerKey(k) && s.mixerAliases[k]) out.mixerAliases[T.mixerKey(k)] = String(s.mixerAliases[k]);
+      });
+    }
     out.keplerGroups = {};
     if (s.keplerGroups && typeof s.keplerGroups === 'object') {
       Object.keys(s.keplerGroups).forEach(function (id) {
@@ -745,9 +946,13 @@
     return out;
   }
 
+  // Из каких настроек получен объект, который правит экран: сервер применит только то, что в нём изменили.
+  var settingsOrigin = root.WeakMap ? new root.WeakMap() : null;
   function settings() {
     if (!memo.settingsJson) memo.settingsJson = JSON.stringify(_buildSettings());
-    return JSON.parse(memo.settingsJson);
+    var st = JSON.parse(memo.settingsJson);
+    if (settingsOrigin) settingsOrigin.set(st, memo.settingsJson);
+    return st;
   }
 
   function _memoList(key, kind, fn) {
@@ -756,7 +961,14 @@
     return memo.lists[key].items.slice();
   }
 
-  function saveSettings(st) { save({ id: 'settings', kind: 'settings', data: st }); }
+  function _settingsRec(st) {
+    var rec = { id: 'settings', kind: 'settings', data: st }, prev = state.recs.settings, json = JSON.stringify(st);
+    if (prev && state.outbox.indexOf('settings') >= 0) _copyBase(prev, rec);
+    else rec.base = JSON.parse((settingsOrigin && settingsOrigin.get(st)) || memo.settingsJson || JSON.stringify(_buildSettings()));
+    if (settingsOrigin) settingsOrigin.set(st, json);
+    return rec;
+  }
+  function saveSettings(st) { save(_settingsRec(st)); }
   // Порядок «от новых к старым» для дат и отметок времени: сравнение строк втрое быстрее localeCompare.
   function newer(a, b) { a = String(a || ''); b = String(b || ''); return a < b ? 1 : (a > b ? -1 : 0); }
   function list(kind) {
@@ -829,13 +1041,13 @@
     });
   }
   function shiftCrew() {
-    if (!memo.shiftCrew) memo.shiftCrew = T.shiftCrewMap(shifts());
+    if (!memo.shiftCrew) memo.shiftCrew = T.shiftCrewMap(shifts(), settings());
     return memo.shiftCrew;
   }
   function shiftOper(date, mixer) { return T.shiftOperFor(shiftCrew(), date, mixer); }
   // items: [{date, mixer, oper}]; пустой oper снимает назначение. Возвращает число изменённых смен.
   function setShifts(items) {
-    var byDate = {}, dirty = {}, changed = 0;
+    var byDate = {}, dirty = {}, changed = 0, st = settings();
     (items || []).forEach(function (it) {
       if (!it || !it.date || !it.mixer) return;
       if (!byDate[it.date]) {
@@ -844,7 +1056,7 @@
       }
       var crew = byDate[it.date], mk = T.mixerKey(it.mixer), op = String(it.oper || '').trim(), prev = '';
       Object.keys(crew).forEach(function (k) {
-        if (T.mixerKey(k) === mk) { prev = crew[k]; delete crew[k]; }
+        if (T.mixerKey(T.localMixer(k, st)) === mk) { prev = crew[k]; delete crew[k]; }
       });
       if (op) crew[String(it.mixer).trim()] = op;
       if (prev !== op) { changed++; dirty[it.date] = true; }
@@ -1119,6 +1331,7 @@
       st.groupTypes[val] = (gt && T.GROUP_TYPE_LABEL[gt]) ? gt : T.groupTypeFor(val, st);
       changed = true;
     }
+    if (key === 'mixers' && st.mixerAliases[T.mixerKey(val)]) { delete st.mixerAliases[T.mixerKey(val)]; changed = true; }
     if (key === 'mixers' && extra) {
       var vol = (typeof extra === 'object') ? extra.volumeM3 : extra;
       var maxKg = (typeof extra === 'object') ? extra.maxKg : null;
@@ -1168,7 +1381,7 @@
     var st = settings(), added = 0, updated = 0, changed = false;
     keplerMixers.forEach(function (km) {
       if (!km || km.archived) return;
-      var name = String(km.name || '').trim();
+      var name = T.localMixer(km.name, st);
       if (!name) return;
       if (st.mixers.indexOf(name) < 0) {
         st.mixers.push(name);
@@ -1189,14 +1402,14 @@
     if (changed) saveSettings(st);
     return { added: added, updated: updated };
   }
-  function _cloneRec(r) {
+  function _cloneRec(r, asIs) {
     return {
       id: r.id,
       kind: r.kind,
       data: JSON.parse(JSON.stringify(r.data || {})),
       deleted: !!r.deleted,
-      updatedAt: new Date().toISOString(),
-      author: state.user || r.author || ''
+      updatedAt: asIs ? (r.updatedAt || '') : new Date().toISOString(),
+      author: (asIs && r.author) || state.user || r.author || ''
     };
   }
   function renameGroup(oldName, newName, newType) {
@@ -1289,7 +1502,7 @@
         });
       });
     }
-    changed.unshift({ id: 'settings', kind: 'settings', data: st, updatedAt: new Date().toISOString(), author: state.user || '' });
+    changed.unshift(_settingsRec(st));
     saveBatch(changed);
     return { ok: true, moved: Math.max(0, changed.length - 1) };
   }
@@ -1315,15 +1528,19 @@
     if (T.isNum(nextMax) && nextMax > 0) nextSpec.maxKg = Math.round(nextMax);
     if (nextSpec.volumeM3 || nextSpec.maxKg) st.mixerSpecs[newN] = nextSpec;
     else delete st.mixerSpecs[newN];
-    var changed = [], oldKey = T.mixerKey(oldN);
+    var changed = [], oldKey = T.mixerKey(oldN), newKey = T.mixerKey(newN);
     if (newN !== oldN) {
-      ['session', 'intake'].forEach(function (k) {
+      // Kepler и дальше будет присылать прежнее название: запоминаем, чей это миксер.
+      Object.keys(st.mixerAliases).forEach(function (k) { if (T.mixerKey(st.mixerAliases[k]) === oldKey) st.mixerAliases[k] = newN; });
+      delete st.mixerAliases[newKey];
+      if (newKey !== oldKey) st.mixerAliases[oldKey] = newN;
+      ['session', 'intake', 'event'].forEach(function (k) {
         list(k).forEach(function (r) {
-          if ((r.data || {}).mixer && T.mixerKey(r.data.mixer) === oldKey) {
-            var c = _cloneRec(r);
-            c.data.mixer = newN;
-            changed.push(c);
-          }
+          var names = String((r.data || {}).mixer || '').split(',');
+          if (!names.some(function (x) { return T.mixerKey(x) === oldKey; })) return;
+          var c = _cloneRec(r);
+          c.data.mixer = names.map(function (x) { return T.mixerKey(x) === oldKey ? newN : x.trim(); }).join(', ');
+          changed.push(c);
         });
       });
       list('shift').forEach(function (r) {
@@ -1335,7 +1552,7 @@
         changed.push(c);
       });
     }
-    changed.unshift({ id: 'settings', kind: 'settings', data: st, updatedAt: new Date().toISOString(), author: state.user || '' });
+    changed.unshift(_settingsRec(st));
     saveBatch(changed);
     return { ok: true, moved: Math.max(0, changed.length - 1) };
   }
@@ -1399,7 +1616,7 @@
         LS.set('tmr.lastFeed', newName);
       }
     }
-    changed.unshift({ id: 'settings', kind: 'settings', data: st, updatedAt: new Date().toISOString(), author: state.user || '' });
+    changed.unshift(_settingsRec(st));
     saveBatch(changed);
     return { ok: true, moved: Math.max(0, changed.length - 1), feed: clean };
   }
@@ -1469,6 +1686,11 @@
     quarantine: quarantine,
     discardQuarantine: discardQuarantine,
     applyQuarantine: applyQuarantine,
+    quarantineEffect: quarantineEffect,
+    recLabel: _recShortLabel,
+    mergeNotes: mergeNotes,
+    clearMergeNotes: clearMergeNotes,
+    startEdit: startEdit,
     pushErrors: pushErrors,
     retryPushError: retryPushError,
     retryPushErrors: retryPushErrors,

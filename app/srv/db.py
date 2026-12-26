@@ -193,27 +193,99 @@ def _same_day_intakes(con, rid, data):
     ).fetchall()
 
 
-def _merge_with_server(con, old, r):
-    """Если запись успели изменить после того, как её открыл клиент, объединить правки по полям."""
-    base_rev = r['baseRev']
-    if base_rev == old['rev'] or r['deleted'] or old['deleted'] or r['kind'] not in merge.MERGE_KINDS:
-        return r['data']
-    if not base_rev:
-        # Без ревизии клиент не видел запись сервера. Для графика смен это обычное дело: id — сама дата.
-        return merge.merge_record('shift', {}, json.loads(old['data']), r['data']) if r['kind'] == 'shift' else r['data']
-    base = con.execute('select data from history where id = ? and rev = ? limit 1', (r['id'], base_rev)).fetchone()
-    if base is None:
-        return r['data']
-    # Страница могла закрыться, не дождавшись ответа, и прислать принятую правку ещё раз — уже после чужих изменений.
-    sent = json.dumps(r['data'], ensure_ascii=False, allow_nan=False)
-    if con.execute('select 1 from history where id = ? and rev > ? and data = ? and deleted = 0 limit 1',
-                   (r['id'], base_rev, sent)).fetchone():
+def _base_data(con, old, r):
+    """Данные, с которых клиент начал правку, или None, если их уже не узнать."""
+    if r['base'] is not None:
+        return r['base']
+    rev = r['baseRev'] or r['seenRev']
+    if not rev:
+        return None
+    if old['rev'] == rev or (not r['baseRev'] and old['rev'] < rev):
         return json.loads(old['data'])
-    merged = merge.merge_record(r['kind'], json.loads(base['data']), json.loads(old['data']), r['data'])
-    try:
-        return validate_record(dict(r, data=merged))['data']
-    except state.HttpError:
+    row = con.execute('select data from history where id = ? and rev %s ? order by rev desc limit 1' % ('=' if r['baseRev'] else '<='),
+                      (old['id'], rev)).fetchone()
+    return json.loads(row['data']) if row is not None else None
+
+
+def _already_applied(con, row, r, since_rev):
+    """Страница могла закрыться, не дождавшись ответа, и прислать принятую правку ещё раз — уже после чужих изменений."""
+    if r['updatedAt']:
+        # Отметка времени ставится при каждом сохранении, поэтому узнаёт правку, даже если её слили с чужой.
+        if row['rev'] > since_rev and row['updated_at'] == r['updatedAt'] and (row['author'] or '') == r['author']:
+            return True
+        return con.execute("select 1 from history where id = ? and rev > ? and updated_at = ? and coalesce(author, '') = ? limit 1",
+                           (row['id'], since_rev, r['updatedAt'], r['author'])).fetchone() is not None
+    if not since_rev:
+        return False
+    sent = json.dumps(r['data'], ensure_ascii=False, allow_nan=False)
+    return con.execute('select 1 from history where id = ? and rev > ? and data = ? and deleted = 0 limit 1',
+                       (row['id'], since_rev, sent)).fetchone() is not None
+
+
+def _utc_now():
+    """Время правки в том же виде, в каком его ставят клиенты."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+
+
+def _lost_answer_base(con, rows, r):
+    """Сервер принял прежнюю правку, а ответ до клиента не дошёл: новую сравниваем с ней, а не с ещё более ранней версией.
+
+    Иначе возврат к исходному значению выглядел бы как «клиент ничего не менял».
+    """
+    for x in reversed(r['sent']):
+        was = {'updatedAt': x['at'], 'author': str(x.get('by') or ''), 'data': x['data']}
+        if x['at'] and any(_already_applied(con, row, was, since) for row, since in rows):
+            return dict(r, base=x['data'])
+    return r
+
+
+def _ru_date(iso):
+    return '.'.join(reversed(str(iso or '').split('-')))
+
+
+def _kg(val):
+    return '%s кг' % (('%g' % round(val, 1)).replace('.', ',')) if isinstance(val, (int, float)) else 'не внесён'
+
+
+def _conflict_note(conflicts, data):
+    c = conflicts[-1]
+    return ('%s, %s: на другом устройстве раздача %s, остаток %s. С вашей правкой это не сходится, сохранены раздача %s и остаток %s — '
+            'проверьте запись.' % (data.get('group'), _ru_date(data.get('date')), _kg(c['fed']).replace('внесён', 'внесена'), _kg(c['ref']),
+                                   _kg(data.get('fed')).replace('внесён', 'внесена'), _kg(data.get('ref'))))
+
+
+def _checked_merge(r, merged):
+    """Слитая запись проходит ту же проверку. Если не прошла, чужие поля добавляются к присланным, пока запись остаётся верной."""
+    def ok(data):
+        try:
+            validate_record(dict(r, data=data))
+            return True
+        except state.HttpError:
+            return False
+    if ok(merged):
+        return merged
+    out = dict(r['data'])
+    linked = merge.FIELD_GROUPS.get(r['kind'], ())
+    parts = list(linked) + [(k,) for k in merged if not any(k in g for g in linked)]
+    for keys in parts:
+        trial = {k: v for k, v in out.items() if k not in keys}
+        trial.update({k: merged[k] for k in keys if k in merged})
+        if trial != out and ok(trial):
+            out = trial
+    return out
+
+
+def _merge_with_server(con, old, r, conflicts):
+    """Если запись успели изменить после того, как её открыл клиент, объединить правки по полям."""
+    if r['deleted'] or r['kind'] not in merge.MERGE_KINDS or (r['base'] is None and r['baseRev'] == old['rev']):
         return r['data']
+    base = _base_data(con, old, r)
+    if base is None:
+        # Клиент не видел запись сервера. Для графика смен (id — сама дата) и настроек это обычное дело.
+        if r['kind'] not in ('shift', 'settings') or r['baseRev'] or old['deleted']:
+            return r['data']
+        base = {}
+    return _checked_merge(r, merge.merge_record(r['kind'], base, json.loads(old['data']), r['data'], conflicts))
 
 
 def restore_record(rid, target_rev=None, author=''):
@@ -243,13 +315,13 @@ def restore_record(rid, target_rev=None, author=''):
             for dup in _same_day_intakes(con, rid, json.loads(data_str)):
                 _to_history(con, dup, now)
                 rev += 1
-                con.execute('update rec set deleted = 1, rev = ?, updated_at = ? where id = ?', (rev, now, dup['id']))
+                con.execute('update rec set deleted = 1, rev = ?, updated_at = ? where id = ?', (rev, _utc_now(), dup['id']))
         if old is not None:
             _to_history(con, old, now)
         rev += 1
         con.execute(
             'insert or replace into rec (id, kind, data, rev, updated_at, author, deleted) values (?,?,?,?,?,?,0)',
-            (rid, kind, data_str, rev, now, next_author),
+            (rid, kind, data_str, rev, _utc_now(), next_author),
         )
         set_server_seq(con, rev)
         new_row = con.execute('select * from rec where id = ?', (rid,)).fetchone()
@@ -276,6 +348,7 @@ def push(records, expected_db_id=None, expected_epoch=None, max_records=None):
     clean = [validate_record(r) for r in records]
     saved = []
     now = datetime.datetime.now().isoformat(timespec='seconds')
+    utc = _utc_now()
     with state.LOCK, db_tx(write=True) as con:
         did = db_id(con)
         ep = db_epoch(con)
@@ -289,7 +362,41 @@ def push(records, expected_db_id=None, expected_epoch=None, max_records=None):
             old = con.execute('select * from rec where id = ?', (rid,)).fetchone()
             if old is not None and old['kind'] != kind:
                 raise state.HttpError('Нельзя менять тип существующей записи (%s)' % rid, 400)
-            data_obj = r['data'] if old is None else _merge_with_server(con, old, r)
+            conflicts, note = [], ''
+            live = None
+            if kind == 'intake' and old is not None and old['deleted'] and not r['deleted']:
+                live = max(_same_day_intakes(con, rid, r['data']), key=lambda x: x['rev'], default=None)
+                was = json.loads(old['data'])
+                if live is None and _same_day_intakes(con, rid, was):
+                    note = ('%s: запись перенесена на %s, но за %s осталась запись, сведённая с другого устройства, — проверьте, '
+                            'не посчитан ли корм дважды.' % (r['data'].get('group'), _ru_date(r['data'].get('date')), _ru_date(was.get('date'))))
+            if r['sent'] and old is not None and not r['deleted'] and kind in merge.MERGE_KINDS:
+                r = _lost_answer_base(con, [(old, r['baseRev'])] + ([(live, 0)] if live is not None else []), r)
+            if old is not None and not r['deleted'] and kind in merge.MERGE_KINDS and _already_applied(con, old, r, r['baseRev']):
+                saved.append({'id': rid, 'rev': old['rev'], 'deleted': True} if old['deleted']
+                             else _saved_item(rid, old['rev'], r, json.loads(old['data'])))
+                continue
+            if live is not None:
+                # Эту запись уже свели с другой за те же сутки: правка относится к той, что осталась.
+                live_data = json.loads(live['data'])
+                if _already_applied(con, live, r, 0):
+                    joined = live_data
+                else:
+                    base = _base_data(con, old, r) or json.loads(old['data'])
+                    joined = _checked_merge(r, merge.merge_record('intake', base, live_data, r['data'], conflicts))
+                live_rev = live['rev']
+                if joined != live_data:
+                    _to_history(con, live, now)
+                    rev += 1
+                    live_rev = rev
+                    con.execute('update rec set data = ?, rev = ?, updated_at = ?, author = ? where id = ?',
+                                (json.dumps(joined, ensure_ascii=False, allow_nan=False), rev, r['updatedAt'] or utc, r['author'], live['id']))
+                saved.append({'id': rid, 'rev': old['rev'], 'deleted': True})
+                saved.append({'id': live['id'], 'rev': live_rev, 'data': joined})
+                if conflicts:
+                    saved[-1]['note'] = _conflict_note(conflicts, joined)
+                continue
+            data_obj = r['data'] if old is None else _merge_with_server(con, old, r, conflicts)
             # Tombstone не должен затирать прежние данные пустым {}, иначе корзина восстановит пустышку
             if r['deleted'] and not data_obj and old is not None:
                 data_str = old['data']
@@ -302,19 +409,21 @@ def push(records, expected_db_id=None, expected_epoch=None, max_records=None):
                 _to_history(con, old, now)
             if kind == 'intake' and not r['deleted']:
                 for dup in _same_day_intakes(con, rid, data_obj):
-                    if old is None:
-                        # Обе записи созданы независимо (телефон без связи и компьютер): не теряем то, что внёс другой.
-                        data_obj = merge.fill_missing_intake(data_obj, json.loads(dup['data']))
-                        data_str = json.dumps(data_obj, ensure_ascii=False, allow_nan=False)
+                    # Обе записи созданы независимо (телефон без связи и компьютер): не теряем то, что внёс другой.
+                    base = r['base'] if old is None else None
+                    data_obj = _checked_merge(r, merge.join_new_intake(base, json.loads(dup['data']), data_obj, conflicts))
+                    data_str = json.dumps(data_obj, ensure_ascii=False, allow_nan=False)
                     _to_history(con, dup, now)
                     rev += 1
                     con.execute('update rec set deleted = 1, rev = ?, updated_at = ?, author = ? where id = ?',
-                                (rev, now, r['author'] or dup['author'] or '', dup['id']))
-                    saved.append({'id': dup['id'], 'rev': rev})
+                                (rev, utc, r['author'] or dup['author'] or '', dup['id']))
+                    saved.append({'id': dup['id'], 'rev': rev, 'deleted': True})
             rev += 1
             con.execute('insert or replace into rec (id, kind, data, rev, updated_at, author, deleted) values (?,?,?,?,?,?,?)',
-                        (rid, kind, data_str, rev, r['updatedAt'] or now, r['author'], 1 if r['deleted'] else 0))
+                        (rid, kind, data_str, rev, r['updatedAt'] or utc, r['author'], 1 if r['deleted'] else 0))
             saved.append(_saved_item(rid, rev, r, data_obj))
+            if conflicts or note:
+                saved[-1]['note'] = _conflict_note(conflicts, data_obj) if conflicts else note
         set_server_seq(con, rev)
         return {'rev': rev, 'dbId': did, 'epoch': ep, 'saved': saved}
 

@@ -3,6 +3,7 @@
 Запуск:  python -X utf8 app/tests/test_server.py
 """
 import base64
+import datetime
 import gzip
 import hashlib
 import io
@@ -94,6 +95,8 @@ class ServerTestBase(unittest.TestCase):
         return json.loads(raw.decode('utf-8'))
 
     def post_json(self, path, obj, headers=None):
+        if path == '/api/push' and isinstance(obj, dict):
+            obj = dict({'client': server.VERSION}, **obj)
         with self.req(path, data=obj, headers=headers) as resp:
             return json.loads(resp.read().decode('utf-8'))
 
@@ -388,9 +391,7 @@ class TestSyncHistoryBackupAndLock(ServerTestBase):
         server.release_db_lock(h3)
 
 
-class TestTwoDevices(ServerTestBase):
-    """Одну и ту же запись правят с двух устройств: ни одна правка не должна пропасть молча."""
-
+class TwoDevicesBase(ServerTestBase):
     INTAKE = {'date': '2026-12-20', 'group': 'Гр 1', 'heads': 100, 'fed': 4000, 'dm': 45}
 
     def push(self, rid, kind, data, rev=None, **extra):
@@ -402,6 +403,10 @@ class TestTwoDevices(ServerTestBase):
 
     def stored(self, rid):
         return next(r for r in self.get_json('/api/sync?since=0')['records'] if r['id'] == rid)
+
+
+class TestTwoDevices(TwoDevicesBase):
+    """Одну и ту же запись правят с двух устройств: ни одна правка не должна пропасть молча."""
 
     def test_v234_different_fields_are_merged(self):
         base = self.push('i1', 'intake', self.INTAKE)['rev']
@@ -497,6 +502,187 @@ class TestTwoDevices(ServerTestBase):
                     self.assertNotIn(a, out, (kind, a, b))
 
 
+class TestTwoDevices235(TwoDevicesBase):
+    """Потери данных, найденные независимой проверкой версии 2.3.4."""
+
+    def alive(self, kind='intake'):
+        return {r['id']: r['data'] for r in self.get_json('/api/sync?since=0')['records'] if r['kind'] == kind and not r['deleted']}
+
+    def test_old_page_is_asked_to_reload(self):
+        for client in (None, '2.3.4'):
+            body = self.assertHttpError(426, self.post_json, '/api/push',
+                                        {'client': client, 'records': [{'id': 'i1', 'kind': 'intake', 'data': self.INTAKE}]})
+            self.assertIn('обновите страницу', body)
+        self.assertEqual(self.alive(), {})
+
+    def test_login_from_new_phone_keeps_settings(self):
+        self.push('settings', 'settings', {'groups': ['Д1', 'Д2'], 'mixers': ['М1'], 'users': ['Зоотехник'], 'p': {'a': 5}})
+        empty = {'groups': [], 'mixers': [], 'users': [], 'p': {'a': 1, 'b': 2}}
+        self.push('settings', 'settings', dict(empty, users=['Новый']), base=empty)
+        got = self.stored('settings')['data']
+        self.assertEqual((got['groups'], got['mixers'], got['p']['a']), (['Д1', 'Д2'], ['М1'], 5))
+        self.assertEqual(sorted(got['users']), ['Зоотехник', 'Новый'])
+
+    def test_edit_of_record_that_was_joined_with_another(self):
+        rev = self.push('pc', 'intake', self.INTAKE)['rev']
+        self.push('phone', 'intake', dict(self.INTAKE, ref=130, comment='телефон'))
+        res = self.post_json('/api/push', {'records': [{'id': 'pc', 'kind': 'intake', 'data': dict(self.INTAKE, fed=4200), 'rev': rev,
+                                                        'updatedAt': '2026-12-20T10:00:00.000Z', 'author': 'ПК'}]})
+        self.assertTrue(next(s for s in res['saved'] if s['id'] == 'pc')['deleted'])
+        live = self.alive()
+        self.assertEqual(list(live), ['phone'])
+        self.assertEqual((live['phone']['fed'], live['phone']['ref'], live['phone']['comment']), (4200, 130, 'телефон'))
+        # Тот же пакет пришёл ещё раз, когда раздачу уже исправили на телефоне.
+        self.push('phone', 'intake', dict(live['phone'], fed=4300), self.stored('phone')['rev'])
+        self.push('pc', 'intake', dict(self.INTAKE, fed=4200), rev, updatedAt='2026-12-20T10:00:00.000Z', author='ПК')
+        self.assertEqual(self.alive()['phone']['fed'], 4300)
+
+    def test_new_record_does_not_take_foreign_batch_weight(self):
+        self.push('pc', 'intake', dict(self.INTAKE, mixer='М1', batchKg=4800, batchCount=2))
+        got = self.push('phone', 'intake', dict(self.INTAKE, batchKg=5000))
+        self.assertEqual((got['data']['mixer'], got['data']['batchKg']), ('М1', 5000))
+        self.assertNotIn('batchCount', got['data'])
+        self.push('pc2', 'intake', dict(self.INTAKE, group='Гр 2', batchKg=4800))
+        self.assertEqual(self.push('phone2', 'intake', dict(self.INTAKE, group='Гр 2'))['data']['batchKg'], 4800)
+
+    def test_untouched_autofilled_row_yields_to_entered_data(self):
+        self.push('pc', 'intake', dict(self.INTAKE, heads=105, headsManual=True, headsSource='manual', fed=4800, dm=48))
+        auto = dict(self.INTAKE, fed=4500, headsSource='snapshot')
+        self.push('phone', 'intake', dict(auto, ref=90), base=auto)
+        got = self.alive()['phone']
+        self.assertEqual((got['heads'], got['headsManual'], got['fed'], got['dm'], got['ref']), (105, True, 4800, 48, 90))
+
+    def test_merge_never_gives_more_refusals_than_feed(self):
+        rev = self.push('i1', 'intake', dict(self.INTAKE, fed=5000, ref=300))['rev']
+        self.push('i1', 'intake', dict(self.INTAKE, fed=250, ref=20, comment='опечатка'), rev)
+        self.push('i1', 'intake', dict(self.INTAKE, fed=5000, ref=350), rev)
+        got = self.stored('i1')['data']
+        self.assertEqual((got['fed'], got['ref'], got['comment']), (5000, 350, 'опечатка'))
+
+    def test_renamed_feed_is_neither_lost_nor_doubled(self):
+        base = {'feeds': [{'name': 'Т1', 'rationDm': 35}, {'name': 'Т2', 'rationDm': 40}]}
+        renamed = {'feeds': [{'name': 'Т1а', 'rationDm': 35}, {'name': 'Т2', 'rationDm': 40}]}
+        edited = {'feeds': [{'name': 'Т1', 'rationDm': 33}, {'name': 'Т2', 'rationDm': 40}, {'name': 'Т3'}]}
+        for first, second in ((renamed, edited), (edited, renamed)):
+            old = self.stored('settings')['rev'] if self.alive('settings') else None
+            rev = self.push('settings', 'settings', base, old)['rev']
+            self.push('settings', 'settings', first, rev)
+            self.push('settings', 'settings', second, rev)
+            feeds = self.stored('settings')['data']['feeds']
+            self.assertEqual([(f['name'], f.get('rationDm')) for f in feeds], [('Т1а', 33), ('Т2', 40), ('Т3', None)])
+
+    def test_mixer_written_in_two_ways_is_one_shift(self):
+        self.push('shift_2026-12-20', 'shift', {'date': '2026-12-20', 'crew': {'миксер  1': 'Иван', 'Миксер 2': 'Олег'}})
+        self.push('shift_2026-12-20', 'shift', {'date': '2026-12-20', 'crew': {'Миксер 1': 'Пётр'}})
+        self.assertEqual(self.alive('shift')['shift_2026-12-20']['crew'], {'Миксер 1': 'Пётр', 'Миксер 2': 'Олег'})
+
+    def test_return_to_previous_value_is_not_a_repeat(self):
+        at = '2026-12-20T10:00:0%d.000Z'
+        rev = self.push('i1', 'intake', dict(self.INTAKE, ref=100), updatedAt=at % 0, author='А')['rev']
+        self.push('i1', 'intake', dict(self.INTAKE, ref=200), rev, updatedAt=at % 1, author='А')
+        last = self.push('i1', 'intake', dict(self.INTAKE, ref=300), self.stored('i1')['rev'], updatedAt=at % 2, author='А')['rev']
+        self.push('i1', 'intake', dict(self.INTAKE, ref=200), rev, updatedAt=at % 3, author='Б')
+        self.assertEqual(self.stored('i1')['data']['ref'], 200)
+        # А вот правка, которую сервер уже принимал, второй раз не применяется — даже слитая с чужой или первая для записи.
+        self.push('i1', 'intake', dict(self.INTAKE, ref=300), rev, updatedAt=at % 2, author='А')
+        self.push('i1', 'intake', dict(self.INTAKE, ref=100), updatedAt=at % 0, author='А')
+        self.assertEqual(self.stored('i1')['data']['ref'], 200)
+        self.assertGreater(self.stored('i1')['rev'], last)
+
+    def test_lost_answer_then_return_to_previous_value(self):
+        """Правку приняли, ответ не дошёл, пользователь вернул прежнее значение: должно остаться прежнее."""
+        at = '2026-12-20T10:0%d:00.000Z'
+        st = {'groups': ['Д1'], 'p': {'a': 1}}
+        for kind, was, new in (('intake', self.INTAKE, dict(self.INTAKE, fed=4600)), ('settings', st, {'groups': ['Д1', 'Д2'], 'p': {'a': 2}})):
+            for base in (None, was):
+                rid = 'settings' if kind == 'settings' else 'i%d' % bool(base)
+                was = dict(was, group=rid) if kind == 'intake' else was
+                new = dict(new, group=rid) if kind == 'intake' else new
+                rev = self.push(rid, kind, was, *([self.stored(rid)['rev']] if base and kind == 'settings' else []))['rev']
+                extra = {'base': was} if base else {}
+                self.push(rid, kind, new, rev, updatedAt=at % 1, author='А', **extra)
+                self.push(rid, kind, was, rev, updatedAt=at % 2, author='А', sent=[{'at': at % 1, 'by': 'А', 'data': new}], **extra)
+                self.assertEqual(self.stored(rid)['data'], was)
+
+    def test_lost_answer_of_new_record_joined_with_another(self):
+        auto = dict(self.INTAKE)
+        self.push('pc', 'intake', dict(self.INTAKE, comment='ПК'))
+        self.push('phone', 'intake', dict(auto, fed=4600), base=auto, updatedAt='2026-12-20T10:01:00.000Z', author='Т')
+        self.push('phone', 'intake', auto, base=auto, updatedAt='2026-12-20T10:02:00.000Z', author='Т',
+                  sent=[{'at': '2026-12-20T10:01:00.000Z', 'by': 'Т', 'data': dict(auto, fed=4600)}])
+        got = self.alive()['phone']
+        self.assertEqual((got['fed'], got['comment']), (4000, 'ПК'))
+
+    def test_unanswered_edit_that_never_arrived_changes_nothing(self):
+        rev = self.push('i1', 'intake', self.INTAKE)['rev']
+        self.push('i1', 'intake', dict(self.INTAKE, fed=5000), rev)
+        for sent in ([{'at': '2026-12-20T10:01:00.000Z', 'by': 'А', 'data': dict(self.INTAKE, fed=4600)}], 'мусор', [1], [{'at': 1}]):
+            self.push('i1', 'intake', dict(self.INTAKE, comment='x'), rev, sent=sent, updatedAt='2026-12-20T10:02:00.000Z', author='А')
+            self.assertEqual(self.stored('i1')['data']['fed'], 5000)
+
+    def test_dropped_feed_is_reported(self):
+        rev = self.push('i1', 'intake', dict(self.INTAKE, fed=5000, ref=300))['rev']
+        self.push('i1', 'intake', dict(self.INTAKE, fed=1000, ref=300), rev)
+        note = self.push('i1', 'intake', dict(self.INTAKE, fed=5000, ref=1200), rev)['note']
+        for part in ('Гр 1, 20.12.2026', 'раздача 1000 кг', 'остаток 1200 кг', 'проверьте'):
+            self.assertIn(part, note)
+        self.assertNotIn('note', self.push('i1', 'intake', dict(self.INTAKE, fed=5000, ref=1200, milk=30), self.stored('i1')['rev']))
+        # Обе записи новые: остаток с телефона больше раздачи, внесённой на компьютере.
+        self.push('pc', 'intake', dict(self.INTAKE, group='Гр 2', fed=900))
+        got = self.push('phone', 'intake', dict(self.INTAKE, group='Гр 2', fed=4000, ref=1000), base=dict(self.INTAKE, group='Гр 2'))
+        self.assertIn('раздача 900 кг', got['note'])
+
+    def test_joined_record_moved_to_another_day_is_reported(self):
+        rev = self.push('pc', 'intake', self.INTAKE)['rev']
+        self.push('phone', 'intake', dict(self.INTAKE, ref=130))
+        got = self.push('pc', 'intake', dict(self.INTAKE, date='2026-12-19'), rev, updatedAt='2026-12-20T10:00:00.000Z', author='ПК')
+        self.assertIn('перенесена на 19.12.2026, но за 20.12.2026 осталась', got['note'])
+        self.assertEqual(sorted(d['date'] for d in self.alive().values()), ['2026-12-19', '2026-12-20'])
+
+    def test_server_stamps_are_utc_like_client_ones(self):
+        self.push('pc', 'intake', self.INTAKE)
+        self.push('phone', 'intake', dict(self.INTAKE, ref=130))
+        self.post_json('/api/restore', {'id': 'pc'})
+        for rid in ('pc', 'phone'):
+            at = self.stored(rid)['updatedAt']
+            self.assertRegex(at, r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z$')
+            age = datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(at.replace('Z', '+00:00'))
+            self.assertLess(abs(age.total_seconds()), 60)
+
+    def test_edit_without_revision_from_old_queue(self):
+        seen = self.push('i1', 'intake', dict(self.INTAKE, ref=100))['rev']
+        self.push('w1', 'walk', {'date': '2026-12-20', 'group': 'Гр 1', 'chewing': 60, 'resting': 40})
+        self.push('i1', 'intake', dict(self.INTAKE, ref=100, comment='с компьютера'), seen)
+        got = self.push('i1', 'intake', dict(self.INTAKE, ref=150), seenRev=seen)
+        self.assertEqual((got['data']['ref'], got['data']['comment']), (150, 'с компьютера'))
+
+    def test_invalid_merge_keeps_what_it_can(self):
+        base = {'groups': ['a'], 'opers': ['Иван']}
+        rev = self.push('settings', 'settings', base)['rev']
+        self.push('settings', 'settings', {'groups': ['a'] + ['x%d' % i for i in range(300)], 'opers': ['Иван', 'Олег']}, rev)
+        self.push('settings', 'settings', dict(base, groups=['a'] + ['y%d' % i for i in range(300)]), rev)
+        got = self.stored('settings')['data']
+        self.assertEqual((len(got['groups']), got['opers']), (301, ['Иван', 'Олег']))
+
+    def test_mixer_aliases_are_checked_and_used_in_excel(self):
+        self.assertHttpError(422, self.push, 'settings', 'settings', {'mixerAliases': {'м1': 5}})
+        self.push('settings', 'settings', {'mixers': ['Большой', 'М2'], 'mixerAliases': {'миксер 1': 'Большой'}})
+        self.push('shift_2026-12-20', 'shift', {'date': '2026-12-20', 'crew': {'Большой': 'Иван', 'М2': 'Иван'}})
+        self.push('shift_2026-12-21', 'shift', {'date': '2026-12-21', 'crew': {'Большой': 'Иван', 'М2': 'Олег'}})
+        for day in ('20', '21'):
+            self.push('kp_2026-12-' + day, 'kepler_day', {'date': '2026-12-' + day, 'tier': 'A', 'groups': [], 'batches': [
+                {'pid': 'p1', 'mx': 'Миксер  1', 'op': 'Оператор', 'loadKg': 100, 'unlKg': 100, 'grps': []},
+                {'pid': 'p2', 'mx': 'Миксер 1, М2', 'op': 'Оператор', 'loadKg': 100, 'unlKg': 100, 'grps': []}]})
+        import io
+        import openpyxl
+        raw, _ = self.get_bytes('/api/export.xlsx')
+        cells = [[c.value for c in row] for ws in openpyxl.load_workbook(io.BytesIO(raw), data_only=False) for row in ws.iter_rows()]
+        rows = [r for r in cells if 'p1' in r or 'p2' in r]
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(sum('Иван' in r for r in rows), 3, 'двойной замес 21-го — без графика: на миксерах были разные люди')
+        self.assertTrue(all('Большой' in r or 'Большой, М2' in r for r in rows))
+
+
 class TestAssetsAndConnections(ServerTestBase):
     def test_v234_assets_are_cached_until_changed(self):
         import re
@@ -515,12 +701,15 @@ class TestAssetsAndConnections(ServerTestBase):
         state.CONFIG['kepler'] = {'url': 'https://farm.gstar.su', 'token': 'demo-key-1234567890'}
         with self.assertRaises(state.HttpError) as ctx:
             kepler.configure_kepler('https://other.example')
+        with self.assertRaises(state.HttpError):
+            kepler.configure_kepler('http://farm.gstar.su')            # тот же сервер, но без шифрования
         self.assertEqual(ctx.exception.status, 422)
         self.assertEqual(state.CONFIG['kepler']['url'], 'https://farm.gstar.su')
 
         same = urllib.request.Request('https://farm.gstar.su/a', headers={'Authorization': 'Bearer x'})
         redirect = kepler._SameHostRedirect()
-        for target, kept in (('https://farm.gstar.su/b', True), ('https://other.example/b', False)):
+        for target, kept in (('https://farm.gstar.su/b', True), ('https://other.example/b', False),
+                             ('http://farm.gstar.su/b', False)):
             new = redirect.redirect_request(same, None, 302, 'Found', {}, target)
             self.assertEqual(new.has_header('Authorization'), kept, target)
 

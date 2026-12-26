@@ -296,10 +296,22 @@
     }
 
     var qObj = S.quarantine ? S.quarantine() : null;
+    var qEffect = {
+      merge: 'уйдёт только изменённое', 'new': 'новая запись', 'delete': 'запись будет удалена',
+      replace: 'заменит запись целиком — проверьте, не меняли ли её в базе'
+    };
     var quarantineHtml = qObj ? ('<div class="card" id="quarantine-banner" style="border-left:6px solid var(--bad);margin-bottom:14px">' +
       '<h2>Локальные правки в карантине <span class="tag bad">' + qObj.records.length + '</span></h2>' +
       '<p class="small" style="margin:6px 0 10px">Серверная база данных была восстановлена или изменена (' + esc(shortDate(String(qObj.at || '').slice(0, 10))) + '). ' +
       'Чтобы не затереть восстановленную базу автоматически, несинхронизированные локальные записи (' + qObj.records.length + ' шт.) помещены в карантин.</p>' +
+      '<div class="hist-list" style="margin-bottom:10px">' + qObj.records.slice(-20).reverse().map(function (r) {
+        var eff = S.quarantineEffect(r), at = r.updatedAt ? new Date(r.updatedAt) : null;
+        return '<div class="hist-item"><div style="min-width:0;flex:1 1 200px"><strong>' + esc(S.recLabel(r)) + '</strong>' +
+          '<small style="display:block;overflow-wrap:anywhere"' + (eff === 'replace' || eff === 'delete' ? ' class="t-bad"' : '') + '>' +
+          esc([r.author, at && !isNaN(at) ? at.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '', qEffect[eff]]
+            .filter(Boolean).join(' · ')) + '</small></div></div>';
+      }).join('') + '</div>' +
+      (qObj.records.length > 20 ? '<p class="small muted" style="margin:0 0 10px">И ещё более ранних: ' + (qObj.records.length - 20) + '.</p>' : '') +
       '<div class="actions">' +
         '<button type="button" class="btn btn-sm btn-primary" id="q-apply-btn">Применить поверх текущей базы</button>' +
         '<button type="button" class="btn btn-sm btn-danger" id="q-discard-btn">Отбросить устаревшие правки</button>' +
@@ -739,8 +751,8 @@
           try {
             var j = JSON.parse(rd.result); if (j.app !== 'tmr-sieve' || !Array.isArray(j.records)) throw new Error();
             if (!confirm('Загрузить ' + j.records.length + ' записей из копии? Записи с теми же номерами будут заменены.')) return;
-            // Номера ревизий из копии относятся к прошлому: без них загруженное заменяет записи, а не сливается с ними.
-            S.saveBatch(j.records.map(function (r) { return r ? Object.assign({}, r, { rev: 0 }) : r; }));
+            // Ревизии и время правок из копии относятся к прошлому: без них загруженное заменяет записи, а не сливается с ними.
+            S.saveBatch(j.records.map(function (r) { return r ? { id: r.id, kind: r.kind, data: r.data, deleted: r.deleted, author: r.author } : r; }));
             S.toast('Копия загружена');
             viewSettings();
           } catch (err) { S.toast('Это не файл копии приложения'); }

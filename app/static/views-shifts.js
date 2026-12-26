@@ -18,7 +18,7 @@
   }
 
   // Работа миксеров по дням: {дата: {ключ миксера: {name, groups, oper}}} — из ведомости, просевов и Kepler.
-  function mixerWork() {
+  function mixerWork(st) {
     var map = {};
     var put = function (date, mixer, group, oper) {
       String(mixer || '').split(',').forEach(function (m) {
@@ -36,7 +36,7 @@
     });
     S.keplerDays().forEach(function (r) {
       (r.data.batches || []).forEach(function (b) {
-        (b.grps && b.grps.length ? b.grps : [{}]).forEach(function (g) { put(r.data.date, b.mx, g.g || g.kn, b.opSrc === 'shift' ? '' : b.op); });
+        (b.grps && b.grps.length ? b.grps : [{}]).forEach(function (g) { put(r.data.date, T.localMixer(b.mx, st), g.g || g.kn, b.opSrc === 'shift' ? '' : b.op); });
       });
     });
     return map;
@@ -48,14 +48,17 @@
   }
 
   function viewShifts() {
-    var st = S.settings(), vEl = C.getView(), crew = S.shiftCrew(), work = mixerWork(), today = todayIso();
+    var st = S.settings(), vEl = C.getView(), crew = S.shiftCrew(), work = mixerWork(st), today = todayIso();
     if (!month) month = today.slice(0, 7);
     var days = C.monthDays(month);
 
     // Показываем миксеры, которые работали или стоят в графике; остальные — по кнопке.
     var seen = {}, extra = [];
     Object.keys(work).forEach(function (d) { Object.keys(work[d]).forEach(function (k) { seen[k] = work[d][k].name; }); });
-    Object.keys(crew).forEach(function (d) { Object.keys(crew[d]).forEach(function (k) { if (!seen[k]) seen[k] = ''; }); });
+    // Миксер могли убрать из справочника, но его смены остаются в графике.
+    S.shifts().forEach(function (r) {
+      Object.keys(r.data.crew || {}).forEach(function (m) { var nm = T.localMixer(m, st), k = T.mixerKey(nm); if (k && !seen[k]) seen[k] = nm; });
+    });
     var known = st.mixers.map(T.mixerKey);
     Object.keys(seen).forEach(function (k) { if (known.indexOf(k) < 0 && seen[k]) extra.push(seen[k]); });
     var everyMixer = st.mixers.concat(extra);
@@ -92,9 +95,9 @@
     for (var i = 0; i < C.weekdayIdx(days[0]); i++) lead += '<div class="sh-day is-empty" aria-hidden="true"></div>';
     var gridHtml = days.map(cellHtml).join('');
 
-    if (!fill) fill = { mixer: '', first: '', second: '', from: '', to: '', run: 0, over: false };
+    if (!fill) fill = { mixer: '', first: '', second: '', from: '', to: '', run: 0, over: false, cont: true, month: '' };
     if (mixers.indexOf(fill.mixer) < 0) fill.mixer = mixers[0] || '';
-    if (!fill.from || fill.from.slice(0, 7) !== month) { fill.from = days[0]; fill.to = days[days.length - 1]; }
+    if (fill.month !== month) { fill.month = month; fill.from = days[0]; fill.to = days[days.length - 1]; }
 
     var opers = operSet.sort(function (a, b) { return a.localeCompare(b, 'ru'); });
     var statHtml = opers.length ? '<div class="tbl-wrap"><table><thead><tr><th class="l">Механизатор</th>' + mixers.map(function (m) { return '<th>' + esc(m) + '</th>'; }).join('') + '<th>Всего смен</th></tr></thead><tbody>' +
@@ -111,6 +114,7 @@
       '<label class="field"><span>С</span><input type="date" id="sf-from" value="' + esc(fill.from) + '"></label>' +
       '<label class="field"><span>По</span><input type="date" id="sf-to" value="' + esc(fill.to) + '"></label></div>' +
       '<div class="actions" style="margin-top:12px"><label class="mark' + (fill.over ? ' is-on' : '') + '"><input type="checkbox" id="sf-over"' + (fill.over ? ' checked' : '') + '> Заменить уже расставленные</label>' +
+      (fill.run ? '<label class="mark' + (fill.cont ? ' is-on' : '') + '"><input type="checkbox" id="sf-cont"' + (fill.cont ? ' checked' : '') + '> Продолжить прежнее чередование</label>' : '') +
       '<button type="button" class="btn btn-primary" id="sf-go">Заполнить</button>' +
       (undo ? '<button type="button" class="btn" id="sf-undo">Отменить заполнение</button>' : '') + '</div></div>';
 
@@ -157,19 +161,24 @@
       $('#sf-from').onchange = function (e) { fill.from = e.target.value; };
       $('#sf-to').onchange = function (e) { fill.to = e.target.value; };
       $('#sf-over').onchange = function (e) { fill.over = e.target.checked; e.target.parentNode.classList.toggle('is-on', fill.over); };
+      if ($('#sf-cont')) $('#sf-cont').onchange = function (e) { fill.cont = e.target.checked; e.target.parentNode.classList.toggle('is-on', fill.cont); };
       $('#sf-go').onclick = function () {
         if (!fill.first) { S.toast('Выберите механизатора'); $('#sf-first').focus(); return; }
         if (!fill.from || !fill.to || fill.to < fill.from) { S.toast('Проверьте даты: «по» не раньше «с»'); $('#sf-from').focus(); return; }
         if (T.dayNum(fill.to) - T.dayNum(fill.from) > 366) { S.toast('За один раз можно заполнить не больше года'); return; }
         if (fill.run && fill.second === fill.first) { S.toast('Сменщик и первый — один и тот же человек'); return; }
         var cur = S.shiftCrew(), k = T.mixerKey(fill.mixer);
-        var items = T.shiftPattern(fill.from, fill.to, fill.first, fill.second, fill.run)
+        var own = {};
+        Object.keys(cur).forEach(function (d) { own[d] = cur[d][k] || ''; });
+        var phase = fill.cont ? T.shiftPhase(own, fill.from, fill.first, fill.second, fill.run) : 0;
+        var items = T.shiftPattern(fill.from, fill.to, fill.first, fill.second, fill.run, phase)
           .map(function (x) { return { date: x.date, mixer: fill.mixer, oper: x.oper, prev: (cur[x.date] || {})[k] || '' }; })
           .filter(function (x) { return x.prev !== x.oper && (fill.over || !x.prev); });
-        if (!items.length) { S.toast('Свободных смен в этом периоде нет'); return; }
+        if (!items.length) { S.toast(fill.over ? 'График уже такой' : 'Свободных смен в этом периоде нет'); return; }
         S.setShifts(items);
         undo = items.map(function (x) { return { date: x.date, mixer: x.mixer, oper: x.prev }; });
-        S.toast('Расставлено смен: ' + items.length);
+        var gone = items.filter(function (x) { return !x.oper; }).length;
+        S.toast('Расставлено смен: ' + (items.length - gone) + (gone ? ' · освобождено: ' + gone : ''));
         repaint('#sf-undo');
       };
       if ($('#sf-undo')) $('#sf-undo').onclick = function () {

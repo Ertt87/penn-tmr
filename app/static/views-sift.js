@@ -43,6 +43,7 @@
       vEl.innerHTML = '<div class="empty"><b>Замес не найден</b>Возможно, его удалили на другом устройстве.<br><br><a class="btn" href="#/history">К истории</a></div>';
       return;
     }
+    S.startEdit(rec);
     var s = rec.data, st = S.settings();
     var dmTouched = Boolean(!S.state.draft || S.state.draft.id !== id) && T.isNum(s.dm);
     var commit = function () {

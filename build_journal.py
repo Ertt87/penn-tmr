@@ -471,7 +471,11 @@ class FastWorksheet(Worksheet):
     def _prepare_formula(self, formula, expand_future_functions=False):
         if self.use_future_functions or expand_future_functions or _DYNAMIC_FUNC_RE.search(formula):
             return super()._prepare_formula(formula, expand_future_functions)
-        return formula.removeprefix('{').removeprefix('=').removesuffix('}')
+        # Срезы, а не removeprefix: программа запускается и на Python 3.8.
+        for prefix in ('{', '='):
+            if formula.startswith(prefix):
+                formula = formula[1:]
+        return formula[:-1] if formula.endswith('}') else formula
 
 
 def build(path, demo=False, src=None):
@@ -962,8 +966,11 @@ def build(path, demo=False, src=None):
         f['asfed'] = (f'=IF(AND({V}=1,ISNUMBER({Fr})),({D_}-{Fr})/{C},"")', c1)
         f['dmi'] = (f'=IF(AND({V}=1,ISNUMBER({Fr})),{dmi_expr},"")',
                     F(bold=True, num_format='0.0', align='center', **CALC))
-        f['avg7'] = (f'=IF(ISNUMBER({K}),AVERAGEIFS(${pk_}${I0}:${pk_}${I1},${pg_}${I0}:${pg_}${I1},{B},'
-                     f'${pd_}${I0}:${pd_}${I1},">="&({A}-6),${pd_}${I0}:${pd_}${I1},"<="&{A}),"")', c1)
+        # Как на экране: семь предыдущих суток; пока их меньше двух — вместе с текущими.
+        grp = f'${pg_}${I0}:${pg_}${I1},{B},${pd_}${I0}:${pd_}${I1}'
+        f['avg7'] = (f'=IF(ISNUMBER({K}),IF(COUNTIFS({grp},">="&({A}-7),${pd_}${I0}:${pd_}${I1},"<"&{A},${pk_}${I0}:${pk_}${I1},">=0")>1,'
+                     f'AVERAGEIFS(${pk_}${I0}:${pk_}${I1},{grp},">="&({A}-7),${pd_}${I0}:${pd_}${I1},"<"&{A}),'
+                     f'AVERAGEIFS(${pk_}${I0}:${pk_}${I1},{grp},">="&({A}-6),${pd_}${I0}:${pd_}${I1},"<="&{A})),"")', c1)
         f['dev'] = (f'=IF(AND(ISNUMBER({K}),ISNUMBER({px("avg7", r)})),IF({px("avg7", r)}>0,({K}/{px("avg7", r)}-1)*100,""),"")', pdev)
         f['verdict'] = (f'=IF(NOT(ISNUMBER({Hp})),"",IF({Hp}<{REF_MIN},"Мало остатков",IF({Hp}>{REF_MAX},"Много остатков","В норме")))', ct)
         f['check'] = (
@@ -2117,7 +2124,7 @@ def build(path, demo=False, src=None):
         (tx, '2. Потребление СВ на голову = (роздано × СВ корма − остатки × СВ остатков) : голов. Если СВ остатков не измеряли, '
              'оно принимается равным СВ корма; остатки обычно суше, поэтому потребление тогда слегка завышено.'),
         (tx, '3. Без массы остатков потребление не считается — показывается только розданное СВ на голову. Остатков нет — впишите 0.'),
-        (tx, '4. «Среднее за 7 дней» и «Отклонение» показывают, насколько сегодняшнее потребление группы отличается от её обычного. '
+        (tx, '4. «Среднее за 7 дней» — по семи предыдущим суткам; «Отклонение» показывает, насколько сегодняшнее потребление группы отличается от него. '
              'Остаток сравнивается с целью из «Настроек» (1–3 % от раздачи).'),
         (tx, '5. Если за дату и группу замеса есть строка на листе «Потребление», в отчёте по замесу появится потребление СВ и peNDF в кг на голову.'),
         (None, ''),

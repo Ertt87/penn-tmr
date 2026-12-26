@@ -93,6 +93,7 @@
       feeds: [],
       groupTypes: {},
       mixerSpecs: {},
+      mixerAliases: {},
       keplerGroups: {},
       groups: [], mixers: [], opers: [], users: []
     };
@@ -142,9 +143,8 @@
   }
 
   function mixerSpecFor(mixer, st) {
-    var specs = st && st.mixerSpecs;
-    if (!specs || !mixer || !specs[mixer]) return { volumeM3: null, maxKg: null };
-    var raw = specs[mixer];
+    var specs = st && st.mixerSpecs, raw = (specs && mixer) ? (specs[mixer] || specs[localMixer(mixer, st)]) : null;
+    if (!raw) return { volumeM3: null, maxKg: null };
     if (typeof raw === 'number') {
       return { volumeM3: (isNum(raw) && raw > 0) ? raw : null, maxKg: null };
     }
@@ -593,7 +593,7 @@
       if (Array.isArray(it.processIds)) {
         it.processIds.forEach(function (pid) { if (pid && ag.processIds.indexOf(pid) < 0) ag.processIds.push(pid); });
       }
-      if (it.mixer) ag.fallbackMixers.push(it.mixer);
+      if (it.mixer) ag.fallbackMixers.push(localMixer(it.mixer, curSt));
       if (isNum(it.mixerFillPct)) ag.fallbackFills.push(it.mixerFillPct);
       if (isNum(it.batchKg)) ag.fallbackBatchKgs.push(it.batchKg);
     });
@@ -740,7 +740,8 @@
       var bObjs = ag.processIds.map(function (pid) { return batchMap[pid]; }).filter(Boolean);
       var mNames = [], fills = [], bkgs = [];
       bObjs.forEach(function (bo) {
-        if (bo.mixerName && mNames.indexOf(bo.mixerName) < 0) mNames.push(bo.mixerName);
+        var bName = localMixer(bo.mixerName, curSt);
+        if (bName && mNames.indexOf(bName) < 0) mNames.push(bName);
         if (isNum(bo.batchKg) && bo.batchKg > 0) bkgs.push(bo.batchKg);
         var fPct = bo.fillPct;
         if (!isNum(fPct) && bo.mixerName && isNum(bo.batchKg) && bo.batchKg > 0) {
@@ -1218,6 +1219,173 @@
       }
     });
     return out;
+  }
+
+  /* Почему потребление на голову отличается от обычного. calcs — результаты intakeAll по одной группе.
+     Обычный уровень — среднее за 7 предыдущих суток. Разница раскладывается на раздачу на голову, остаток на голову
+     и СВ корма: каждый из прошлых дней сравнивается с сегодняшним, вклады усредняются по всем порядкам замены
+     и по дням, поэтому их сумма всегда равна показанному отклонению.
+     Порог скачка: 8 %, а у группы с большим разбросом — удвоенная обычная разница между соседними днями за две недели.
+     Знак (mark) ставится в первый день отклонения. Пока оно держится, новый знак появляется, только если отклонение
+     усилилось против дня последнего знака ещё больше чем на порог, в процентных пунктах (deeper — что было в тот день);
+     marks — все дни со знаками этого отклонения, since — его первый день.
+     После просадки среднее за 7 дней занижено, и обычный день похож на скачок вверх (после подъёма — наоборот). Такой день
+     сравнивается с обычным уровнем до просадки: медианой дней до её начала, не старше двух недель. Если он в пределах
+     порога, это возврат к обычному (back), а не скачок. Но когда дни просадки составляют больше половины базы, они уже
+     стали новым уровнем, и возврат — настоящий скачок. */
+  var JUMP_PCT = 8, JUMP_SAME_PCT = 3;
+  var JUMP_ORDERS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+  function intakeJumps(calcs, opts) {
+    var o = opts || {}, asfed = o.metric === 'asfed', key = asfed ? 'asfed' : 'dmi', byDay = {};
+    (calcs || []).forEach(function (c) {
+      var d = c && c.valid && c.row ? dayNum(c.row.date) : NaN;
+      if (isNum(d)) byDay[d] = c;
+    });
+    // Все дни с раздачей — для поголовья; дни с посчитанным потреблением — для уровня.
+    var all = Object.keys(byDay).map(Number).sort(function (a, b) { return a - b; }).map(function (d, i) {
+      var c = byDay[d], r = c.row;
+      return { i: i, day: d, row: r, v: isNum(c[key]) && !(o.skipZeros && r.ref === 0) ? c[key] : null,
+        f: [r.fed / r.heads, { kg: isNum(r.ref) ? r.ref / r.heads : 0, dm: isNum(r.refdm) ? r.refdm : null }, r.dm] };
+    });
+    var days = all.filter(function (x) { return x.v !== null; });
+    var val = function (f) { return asfed ? f[0] - f[1].kg : (f[0] * f[2] - f[1].kg * (f[1].dm === null ? f[2] : f[1].dm)) / 100; };
+    var avg = function (arr, get) { return arr.reduce(function (s, x) { return s + get(x); }, 0) / arr.length; };
+    var split = function (from, to) {
+      var out = [0, 0, 0];
+      JUMP_ORDERS.forEach(function (ord) {
+        var cur = from.slice(), was = val(cur);
+        ord.forEach(function (k) {
+          cur[k] = to[k];
+          var now = val(cur);
+          out[k] += (now - was) / JUMP_ORDERS.length;
+          was = now;
+        });
+      });
+      return out;
+    };
+    var headsShift = function (x, from, feedPart) {
+      if (!from || !(from.heads > 0) || !(from.fed > 0)) return null;
+      var dh = x.row.heads / from.heads - 1, df = x.row.fed / from.fed - 1;
+      if (Math.abs(dh) < 0.08 - 1e-9 || Math.abs(df) >= Math.abs(dh) * 0.5 || dh * feedPart >= 0) return null;
+      return { from: from.heads, to: x.row.heads, fedPct: df * 100, vs: from.vs };
+    };
+    var judge = function (x, prev, base, thr) {
+      var r = { base: null, diff: null, pct: null, parts: null, feedPct: null, fedPct: null, was: null, kind: '', headsShift: null, jump: false };
+      if (base.length < 2) return r;
+      r.base = avg(base, function (b) { return b.v; });
+      if (!(r.base > 0)) return r;
+      r.diff = x.v - r.base;
+      r.pct = (x.v / r.base - 1) * 100;
+      var sum = [0, 0, 0];
+      base.forEach(function (b) { split(b.f, x.f).forEach(function (p, k) { sum[k] += p / base.length; }); });
+      r.parts = { feed: sum[0], appetite: sum[1], calc: asfed ? 0 : sum[2] };
+      var usual = { heads: avg(base, function (b) { return b.row.heads; }), fed: avg(base, function (b) { return b.row.fed; }), vs: 'base' };
+      r.was = { feed: avg(base, function (b) { return b.f[0]; }), ref: avg(base, function (b) { return b.f[1].kg; }), dm: avg(base, function (b) { return b.f[2]; }) };
+      r.feedPct = (x.f[0] / r.was.feed - 1) * 100;
+      r.fedPct = (x.row.fed / usual.fed - 1) * 100;
+      var dir = r.diff < 0 ? -1 : 1, best = 0;
+      ['feed', 'appetite', 'calc'].forEach(function (k) { if (r.parts[k] * dir > best + 1e-9) { best = r.parts[k] * dir; r.kind = k; } });
+      if (r.kind === 'feed') {
+        r.headsShift = headsShift(x, prev, r.parts.feed) || headsShift(x, usual, r.parts.feed);
+        if (r.headsShift) r.kind = 'heads';
+      }
+      r.jump = Boolean(r.kind) && Math.abs(r.pct) > thr;
+      return r;
+    };
+    var run = null, past = null;       // отклонение, которое держится сейчас, и последнее закончившееся
+    // Вернулся ли показатель к уровню до закончившегося отклонения; null — нет или судить не по чему.
+    var backTo = function (x, near, base, thr) {
+      var before = near.filter(function (b) { return b.i < past.from; });
+      var level = before.length < 2 ? null : medianNum(before.map(function (b) { return b.v; }));
+      if (!(level > 0)) return null;
+      // Дни отклонения: пока оно держалось и позже, если показатель так и не вернулся, а просто стал привычным.
+      var off = base.filter(function (b) {
+        return b.i >= past.from && (b.i <= past.to || (b.v / level - 1) * 100 * past.dir > thr / 2);
+      }).length;
+      if (!off || off * 2 > base.length || Math.abs(x.v / level - 1) * 100 > thr + 1e-9) return null;
+      return { since: past.date, dir: past.dir, level: level };
+    };
+    return days.map(function (x, i) {
+      var near = days.slice(Math.max(0, i - 14), i).filter(function (b) { return b.day >= x.day - 14; }), steps = [];
+      for (var k = 1; k < near.length; k++) if (near[k - 1].v > 0) steps.push(Math.abs(near[k].v / near[k - 1].v - 1) * 100);
+      var thr = Math.max(JUMP_PCT, 2 * (medianNum(steps) || 0));
+      var base = near.filter(function (b) { return b.day >= x.day - 7; }), p = x.i ? all[x.i - 1] : null;
+      var prev = p && p.day >= x.day - 7 ? { heads: p.row.heads, fed: p.row.fed, vs: 'prev' } : null;
+      var r = judge(x, prev, base, thr), dir = r.pct < 0 ? -1 : 1;
+      r.date = x.row.date; r.value = x.v; r.now = { feed: x.f[0], ref: x.f[1].kg, dm: x.f[2] }; r.days = base.length; r.thr = thr; r.doubt = '';
+      if (r.jump) {
+        var sure = base.filter(function (b) { return b.row.ref !== 0; });
+        if (r.kind === 'appetite' && x.row.ref === 0) r.doubt = 'today';
+        else if (sure.length < base.length) {
+          var r2 = judge(x, prev, sure, thr);
+          if (!r2.jump || r2.kind !== r.kind || r2.pct * r.pct < 0) r.doubt = 'base';
+        }
+      }
+      // Пока отклонение той же стороны не вернулось хотя бы к половине порога, это всё ещё тот же скачок.
+      if (run && (r.pct === null || run.dir !== dir || Math.abs(r.pct) <= thr / 2)) { past = run; run = null; }
+      r.back = r.jump && !run && past && past.dir !== dir ? backTo(x, near, base, thr) : null;
+      if (r.back) { r.jump = false; r.doubt = ''; }
+      r.since = run ? run.date : '';
+      r.deeper = r.jump && run && Math.abs(r.pct) > Math.abs(run.last.pct) + thr ? run.last : null;
+      r.mark = r.jump && (!run || Boolean(r.deeper));
+      if (r.mark) {
+        if (!run) run = { dir: dir, date: r.date, from: x.i, marks: [] };
+        run.last = { date: r.date, pct: r.pct };
+        run.marks.push(r.date);
+      }
+      if (run) run.to = x.i;
+      r.marks = run ? run.marks.slice() : [];
+      return r;
+    });
+  }
+
+  // Вывод о скачке одной фразой.
+  function jumpText(j) {
+    if (!j || !j.jump) return '';
+    var up = j.pct > 0, f = j.feedPct;
+    if (j.kind === 'calc') return 'Сдвинулся расчёт: СВ в ведомости ' + (up ? 'повысили' : 'понизили');
+    // Всего корма могли раздать и больше, но на голову вышло меньше — тогда так и пишем.
+    if (j.kind === 'feed') return (j.fedPct * j.pct > 0 ? 'Раздали ' : 'На голову раздали ') + (up ? 'больше' : 'меньше') + ' обычного';
+    if (j.kind === 'heads') {
+      var h = j.headsShift, more = h.to > h.from;
+      return 'Голов стало ' + (more ? 'больше' : 'меньше') + ', а корма ' + (Math.abs(h.fedPct) <= JUMP_SAME_PCT ? 'столько же'
+        : (more ? (h.fedPct > 0 ? 'прибавили мало' : 'дали меньше') : (h.fedPct > 0 ? 'дали больше' : 'убавили мало')));
+    }
+    if (Math.abs(f) <= JUMP_SAME_PCT) return 'Раздали как обычно, а съели ' + (up ? 'больше' : 'меньше');
+    if (up) return f > 0 ? 'Остаток меньше обычного, и раздали больше' : 'Раздали меньше обычного, а съели больше';
+    return f > 0 ? 'Раздали больше обычного, а съели меньше' : 'Остаток больше обычного, и раздали меньше';
+  }
+
+  // Округлить вклады так, чтобы на экране они складывались ровно в показанное отклонение.
+  function roundParts(parts, total, dec) {
+    var q = Math.pow(10, dec), want = Math.round(total * q), raw = parts.map(function (p) { return p * q; }), out = raw.map(Math.floor);
+    var left = want - out.reduce(function (a, b) { return a + b; }, 0);
+    var order = raw.map(function (x, i) { return i; }).sort(function (a, b) { return (raw[b] - out[b]) - (raw[a] - out[a]); });
+    for (var i = 0; left !== 0 && i < 20; i++) { var s = left > 0 ? 1 : -1; out[order[s > 0 ? i % order.length : order.length - 1 - i % order.length]] += s; left -= s; }
+    return out.map(function (x) { return x / q; });
+  }
+
+  /* Что дала правка СВ корма в ведомости, а что — количество съеденного корма. Каждый аргумент — [было, стало]:
+     СВ в ведомости (%), съедено корма и съедено СВ (кг на голову). Вклады в сумме дают изменение съеденного СВ.
+     Пустая строка — СВ корма почти не менялось или его правка на съеденное СВ не повлияла. */
+  var DM_SHIFT_PP = 1, FEED_SAME_PCT = 1;
+  function dmShiftText(dm, asfed, dmi) {
+    var ok = [dm, asfed, dmi].every(function (p) { return p && p[0] > 0 && p[1] > 0; });
+    if (!ok || Math.abs(dm[1] - dm[0]) < DM_SHIFT_PP) return '';
+    var dec = dmi[0] < 10 ? 2 : 1, q = Math.pow(10, dec), up = dm[1] > dm[0];
+    var n = function (v, d) { return v.toFixed(d).replace('.', ','); };
+    var total = (Math.round(dmi[1] * q) - Math.round(dmi[0] * q)) / q;
+    var s0 = dmi[0] / asfed[0], s1 = dmi[1] / asfed[1];                       // СВ в съеденном корме
+    var parts = roundParts([(s1 - s0) * (asfed[0] + asfed[1]) / 2, (asfed[1] - asfed[0]) * (s0 + s1) / 2], total, dec);
+    if (parts[0] === 0 || parts[0] > 0 !== up) return '';
+    var feedPct = (asfed[1] / asfed[0] - 1) * 100, more = feedPct > 0, same = Math.abs(feedPct) < FEED_SAME_PCT || parts[1] === 0;
+    var pct = (dmi[1] / dmi[0] - 1) * 100;
+    return 'СВ корма в ведомости ' + (up ? 'повысили' : 'понизили') + ' с ' + n(dm[0], 1) + ' до ' + n(dm[1], 1) + ' %: от этого съеденное СВ по расчёту ' +
+      (up ? 'выросло' : 'снизилось') + ' на ' + n(Math.abs(parts[0]), dec) + ' кг на голову. ' +
+      (same ? 'Самого корма съели почти столько же: ' + n(asfed[1], 1) + ' кг, было ' + n(asfed[0], 1) + ' кг' + (parts[1] ? ' (' + (parts[1] > 0 ? '+' : '−') + n(Math.abs(parts[1]), dec) + ' кг СВ).' : '.')
+        : 'Самого корма съели ' + (more ? 'больше' : 'меньше') + ', ' + n(asfed[1], 1) + ' кг вместо ' + n(asfed[0], 1) + ' кг: это ' + (more ? 'прибавило' : 'убавило') + ' ' + n(Math.abs(parts[1]), dec) + ' кг СВ.') +
+      ' Итог: съеденное СВ ' + (total ? (total > 0 ? 'выросло' : 'снизилось') + ' с ' : 'почти не изменилось: было ') + n(dmi[0], dec) + (total ? ' до ' : ', стало ') + n(dmi[1], dec) + ' кг' +
+      (total ? ' (' + (total > 0 ? '+' : '−') + n(Math.abs(pct), 1) + ' %)' : '') + '.';
   }
 
   function ruDate(iso) {
@@ -2459,7 +2627,7 @@
     var siftOpsByMixer = {};
     (sessionsForDate || []).forEach(function (s) {
       var mx = String((s && s.mixer) || '').trim(), op = String((s && s.oper) || '').trim();
-      if (mx && op && !siftOpsByMixer[mx]) siftOpsByMixer[mx] = op;
+      if (mx && op && !siftOpsByMixer[mixerKey(mx)]) siftOpsByMixer[mixerKey(mx)] = op;
     });
     var resolveLocal = function (gid, kn) {
       var rec = kgMap[String(gid)];
@@ -2498,10 +2666,10 @@
       groupsOut.push(ge);
     });
     var batchesOut = (unloadsRes.batches || []).slice(0, 120).map(function (b) {
-      var mx = String(b.mixerName || '');
+      var mx = localMixer(b.mixerName, cfg);
       var op = String(b.operator || '').trim();
       var opSrc = op ? 'kepler' : '';
-      if (!op && siftOpsByMixer[mx]) { op = siftOpsByMixer[mx]; opSrc = 'sift'; }
+      if (!op && siftOpsByMixer[mixerKey(mx)]) { op = siftOpsByMixer[mixerKey(mx)]; opSrc = 'sift'; }
       else if (!op && shiftOp) { op = shiftOp; opSrc = 'shift'; }
       var grpsOut = (b.groupDeliveries || []).slice(0, 20).map(function (dl) {
         var gid = String(dl.groupId || ''), kn = String(dl.keplerName || '');
@@ -2545,14 +2713,22 @@
   // ---------- график смен ----------
   // Одна смена в сутки на миксере: запись shift = {date, crew: {миксер: механизатор}}.
   function mixerKey(name) { return String(name || '').trim().toLowerCase().replace(/\s+/g, ' '); }
-  function shiftCrewMap(shiftsRaw) {
+  // Название миксера в программе. Kepler присылает своё и после того, как миксер здесь переименовали.
+  function localMixer(name, st) {
+    var al = (st && st.mixerAliases) || {};
+    return String(name || '').split(',').map(function (x) {
+      var k = mixerKey(x);
+      return Object.prototype.hasOwnProperty.call(al, k) ? al[k] : x.trim();
+    }).filter(Boolean).join(', ');
+  }
+  function shiftCrewMap(shiftsRaw, st) {
     var map = {};
     (shiftsRaw || []).forEach(function (r) {
       var d = (r && r.data) ? r.data : r;
       if (!d || !d.date || !d.crew || typeof d.crew !== 'object') return;
       Object.keys(d.crew).forEach(function (mx) {
-        var op = String(d.crew[mx] || '').trim(), mk = mixerKey(mx);
-        if (!op || !mk) return;
+        var op = String(d.crew[mx] || '').trim(), mk = mixerKey(localMixer(mx, st));
+        if (!op || !mk || (mk !== mixerKey(mx) && map[d.date] && map[d.date][mk])) return;
         if (!map[d.date]) map[d.date] = {};
         map[d.date][mk] = op;
       });
@@ -2568,15 +2744,27 @@
     var op = day[names[0]] || '';
     return op && names.every(function (n) { return day[n] === op; }) ? op : '';
   }
-  // Заполнение графика по схеме: run смен подряд работает первый, затем столько же — сменщик (или никто).
-  function shiftPattern(fromIso, toIso, first, second, run) {
+  // Сколько смен схемы уже отработано к дню fromIso — чтобы продолжить чередование, а не начать его заново.
+  // days = {дата: механизатор} этого миксера.
+  function shiftPhase(days, fromIso, first, second, run) {
+    var a = dayNum(fromIso), n = isNum(run) && run > 0 ? Math.round(run) : 0;
+    if (!isNum(a) || !n || !first) return 0;
+    var at = function (d) { return String(days[isoFromDayNum(d)] || ''); };
+    var last = at(a - 1), k = 1;
+    if (last !== first && last !== (second || '')) return 0;
+    while (k <= n && at(a - 1 - k) === last) k++;
+    if (last === first) return Math.min(k, n);
+    if (!last && (k > n || at(a - 1 - k) !== first)) return 0;           // пустые дни — не выходные по схеме, а конец графика
+    return k >= n ? 0 : n + k;
+  }
+  // Заполнение графика по схеме: run смен подряд работает первый, затем столько же — сменщик (или никто: oper = '').
+  function shiftPattern(fromIso, toIso, first, second, run, phase) {
     var a = dayNum(fromIso), b = dayNum(toIso), out = [];
     if (!isNum(a) || !isNum(b) || b < a || !first) return out;
     var n = isNum(run) && run > 0 ? Math.round(run) : 0;
     for (var d = a; d <= b; d++) {
-      var isFirst = !n || Math.floor((d - a) / n) % 2 === 0;
-      var who = isFirst ? first : (second || '');
-      if (who) out.push({ date: isoFromDayNum(d), oper: who });
+      var isFirst = !n || Math.floor((d - a + (phase || 0)) / n) % 2 === 0;
+      out.push({ date: isoFromDayNum(d), oper: isFirst ? first : (second || '') });
     }
     return out;
   }
@@ -2585,7 +2773,7 @@
     var cfg = st || defaults();
     var o = opts || {};
     var daysN = (o.days === 7 || o.days === 30) ? o.days : 14;
-    var crewMap = shiftCrewMap(o.shifts);
+    var crewMap = shiftCrewMap(o.shifts, cfg);
     var kgMap = cfg.keplerGroups || {};
     var fSched = cfg.feedingSchedule || {};
     var keplerList = (keplerDaysRaw || []).map(function (r) { return (r && r.data) ? r.data : r; }).filter(function (d) { return d && d.date; });
@@ -2611,7 +2799,7 @@
       var sc = sessionCalc(s, cfg);
       if (sc.n <= 0) return;
       if (s.mixer) {
-        var km = s.date + '|' + s.mixer;
+        var km = s.date + '|' + mixerKey(s.mixer);
         if (!siftByDM[km]) siftByDM[km] = [];
         siftByDM[km].push({ s: s, c: sc });
       }
@@ -2697,10 +2885,10 @@
       });
 
       (kd.batches || []).forEach(function (b) {
-        var mx = String(b.mx || 'Миксер').trim();
+        var mx = localMixer(b.mx, cfg) || 'Миксер';
         var op = String(b.op || '').trim();
         var opSrc = b.opSrc || (op ? 'kepler' : '');
-        var dmHits = siftByDM[dIso + '|' + mx] || [];
+        var dmHits = siftByDM[dIso + '|' + mixerKey(mx)] || [];
         var planOp = shiftOperFor(crewMap, dIso, mx);
         if (planOp) { op = planOp; opSrc = 'plan'; }
         if (!op && dmHits.length && dmHits[0].s.oper) { op = dmHits[0].s.oper; opSrc = 'sift'; }
@@ -2826,10 +3014,10 @@
         var keyFB = rw.date + '|' + rw.mixer + '|' + rw.group;
         if (seenFB[keyFB]) return;
         seenFB[keyFB] = true;
-        var dmH = siftByDG[rw.date + '|' + rw.group] || siftByDM[rw.date + '|' + rw.mixer] || [];
+        var dmH = siftByDG[rw.date + '|' + rw.group] || siftByDM[rw.date + '|' + mixerKey(rw.mixer)] || [];
         var planOpFb = shiftOperFor(crewMap, rw.date, rw.mixer);
         var siftOpFb = '';
-        (siftByDM[rw.date + '|' + rw.mixer] || []).forEach(function (x) { if (!siftOpFb && x.s.oper) siftOpFb = x.s.oper; });
+        (siftByDM[rw.date + '|' + mixerKey(rw.mixer)] || []).forEach(function (x) { if (!siftOpFb && x.s.oper) siftOpFb = x.s.oper; });
         // «Koblik 18, Хозяин 18» и «Хозяин 18, Koblik 18» — одна и та же пара миксеров.
         var mxFb = String(rw.mixer).split(',').map(function (x) { return x.trim(); }).filter(Boolean).sort().join(', ');
         var grpSift = dmH[0] && (!dmH[0].s.mixer || mixerKey(dmH[0].s.mixer) === mixerKey(rw.mixer)) ? dmH[0].s.oper : '';
@@ -2889,10 +3077,10 @@
     };
 
     batches.forEach(function (b) {
-      updBoard(boardOper, b.oper || '—', b);
       updBoard(boardMixer, b.mixer || '—', b);
       // «Смена 05» — подпись по дате, а не человек: в сравнении людей это «не указан».
       var known = b.opSrc === 'date' ? Object.assign({}, b, { oper: '—' }) : b;
+      updBoard(boardOper, known.oper || '—', known);
       updBoard(boardCrew, (b.mixer || '—') + '|' + (known.oper || '—'), known);
       updBoard(boardShift, b.date + '|' + (b.mixer || '—'), known);
     });
@@ -3575,7 +3763,7 @@
     parseHmMin: parseHmMin, fmtHmMin: fmtHmMin, isoFromDayNum: isoFromDayNum, dateListEndingAt: dateListEndingAt,
     medianNum: medianNum, clusterUnloadSlots: clusterUnloadSlots, matchScheduleSlots: matchScheduleSlots,
     sanitizeKeplerDayData: sanitizeKeplerDayData, buildKeplerDayData: buildKeplerDayData, analyzeKeplerPeriod: analyzeKeplerPeriod,
-    mixerKey: mixerKey, shiftCrewMap: shiftCrewMap, shiftOperFor: shiftOperFor, shiftPattern: shiftPattern,
+    mixerKey: mixerKey, shiftCrewMap: shiftCrewMap, localMixer: localMixer, shiftOperFor: shiftOperFor, shiftPattern: shiftPattern, shiftPhase: shiftPhase,
     diagnoseFarm: diagnoseFarm, buildMorningBriefing: buildMorningBriefing,
     GROUP_TYPES: GROUP_TYPES, GROUP_TYPE_LABEL: GROUP_TYPE_LABEL,
     GROUP_TMR_NORMS: GROUP_TMR_NORMS, HEIFER_TMR_NORMS: HEIFER_TMR_NORMS, tmrProfileFor: tmrProfileFor,
@@ -3597,6 +3785,6 @@
     parseSumInput: parseSumInput, sanitizeIntakeMixerFields: sanitizeIntakeMixerFields,
     intakeDefaultStage: intakeDefaultStage, intakeCalc: intakeCalc, feStatus: feStatus,
     intakeDataQuality: intakeDataQuality, weightedIntakeStats: weightedIntakeStats, dmiDayTrendStatus: dmiDayTrendStatus,
-    intakeAll: intakeAll, summaryText: summaryText, ruDate: ruDate, dayNum: dayNum
+    intakeAll: intakeAll, intakeJumps: intakeJumps, jumpText: jumpText, roundParts: roundParts, dmShiftText: dmShiftText, summaryText: summaryText, ruDate: ruDate, dayNum: dayNum
   };
 });

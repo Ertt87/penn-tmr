@@ -309,6 +309,11 @@ class Handler(BaseHTTPRequestHandler):
             self.check_request_security(is_write=True)
             body = self.read_json()
             if url.path == '/api/push':
+                if body.get('client') != state.VERSION:
+                    # Код 426 старые страницы понимают как общую ошибку: записи остаются у них в очереди. Время в тексте меняется,
+                    # поэтому подсказка у них всплывает раз в минуту, а не один раз: своей надписи «Обновите страницу» там не появится.
+                    raise state.HttpError('Программа на компьютере фермы обновлена до v%s — обновите страницу. '
+                                          'Записи сохранены в этом устройстве (%s).' % (state.VERSION, datetime.datetime.now().strftime('%H:%M')), 426)
                 recs = body.get('records')
                 if recs is None:
                     recs = []

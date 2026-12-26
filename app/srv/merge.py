@@ -48,10 +48,18 @@ def _names(lst):
     return None
 
 
+def _original_names(nb, names):
+    """Имена, под которыми элементы были в base: переименованный элемент стоит на том же месте под новым именем."""
+    if len(nb) != len(names):
+        return names
+    return [b if n != b and b not in names and n not in nb else n for b, n in zip(nb, names)]
+
+
 def _merge_lists(base, theirs, mine):
     nb, nt, nm = _names(base), _names(theirs), _names(mine)
     if nb is None or nt is None or nm is None or len(set(nt)) != len(nt) or len(set(nm)) != len(nm):
         return mine
+    nt, nm = _original_names(nb, nt), _original_names(nb, nm)
     b_by, t_by = dict(zip(nb, base)), dict(zip(nt, theirs))
     out = []
     for name, val in zip(nm, mine):
@@ -61,7 +69,8 @@ def _merge_lists(base, theirs, mine):
             out.append(val)                                    # добавлен или изменён здесь; удалённое там не возвращаем
     known = set(nm) | set(nb)
     out.extend(val for name, val in zip(nt, theirs) if name not in known)
-    return out
+    names = _names(out)
+    return out if len(set(names)) == len(names) else [v for i, v in enumerate(out) if names[i] not in names[:i]]
 
 
 def _merge_value(base, theirs, mine):
@@ -92,29 +101,97 @@ def _merge_dicts(base, theirs, mine, groups=()):
     return out
 
 
-def merge_record(kind, base, theirs, mine):
-    """Объединить правки двух устройств. Возвращает theirs, если клиент ничего не менял."""
-    if kind not in MERGE_KINDS or same(mine, base) or same(mine, theirs):
-        return theirs if kind in MERGE_KINDS else mine
-    return _merge_dicts(base, theirs, mine, FIELD_GROUPS.get(kind, ()))
+def name_key(name):
+    """Название без учёта регистра и лишних пробелов — как mixerKey в core.js."""
+    return ' '.join(str(name or '').lower().split())
 
 
-def fill_missing_intake(mine, other):
+def _align_crew(data, mine):
+    """Один и тот же миксер могли записать по-разному («миксер 1» и «Миксер 1») — берём написание из mine."""
+    crew = data.get('crew')
+    if not isinstance(crew, dict) or not isinstance(mine.get('crew'), dict):
+        return data
+    spelling = {name_key(k): k for k in mine['crew']}
+    return dict(data, crew={spelling.get(name_key(k), k): v for k, v in crew.items()})
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _impossible_intake(d):
+    """Остатков больше, чем роздано (по массе или по сухому веществу)."""
+    fed, ref, dm = d.get('fed'), d.get('ref'), d.get('dm')
+    if not _is_num(fed) or not _is_num(ref):
+        return False
+    refdm = d.get('refdm') if _is_num(d.get('refdm')) else dm
+    return ref > fed or (_is_num(dm) and fed * dm < ref * refdm)
+
+
+def merge_record(kind, base, theirs, mine, conflicts=None):
+    """Объединить правки двух устройств. Возвращает theirs, если клиент ничего не менял.
+
+    В conflicts попадают раздача и остаток с другого устройства, если их пришлось отбросить.
+    """
+    if kind not in MERGE_KINDS:
+        return mine
+    if kind == 'shift':
+        base, theirs = _align_crew(base, mine), _align_crew(theirs, mine)
+    if same(mine, base) or same(mine, theirs):
+        return theirs
+    out = _merge_dicts(base, theirs, mine, FIELD_GROUPS.get(kind, ()))
+    if kind == 'intake' and _impossible_intake(out) and not _impossible_intake(mine):
+        # Раздачу исправили на одном устройстве, остаток на другом, и вместе они не сходятся: берём пару из присланного.
+        if conflicts is not None:
+            conflicts.append({'fed': theirs.get('fed'), 'ref': theirs.get('ref')})
+        for k in FIELD_GROUPS['intake'][1] + FIELD_GROUPS['intake'][3] + ('dm', 'refdm'):
+            out.pop(k, None)
+            if k in mine:
+                out[k] = mine[k]
+    return out
+
+
+def fill_missing_intake(mine, other, conflicts=None):
     """Две записи за одни сутки по одной группе созданы независимо: пустые поля новой заполнить из прежней."""
     out = dict(mine)
     groups = FIELD_GROUPS['intake']
     grouped = {k for keys in groups for k in keys}
+    filled = lambda d, k: _norm(d.get(k)) is not None                         # noqa: E731
     for keys in groups:
-        carried = mine.get('headsSource') == 'prev' and keys[0] == 'heads'   # поголовье просто перенесено с прошлого дня
-        if _norm(other.get(keys[0])) is None and not (keys[0] == 'ref' and other.get('refNone')):
-            continue
-        mine_empty = all(_norm(mine.get(k)) is None for k in keys[:1]) and not (keys[0] == 'ref' and mine.get('refNone'))
-        if mine_empty or (carried and other.get('headsSource') != 'prev'):
+        main = keys[0]
+        if main == 'mixer':
+            # Масса замеса имеет смысл и без названия миксера: внесённую не меняем на чужую.
+            if any(filled(mine, k) for k in keys):
+                if not filled(mine, main) and filled(other, main):
+                    out[main] = other[main]
+                continue
+            take = any(filled(other, k) for k in keys)
+        else:
+            carried = main == 'heads' and mine.get('headsSource') == 'prev'   # поголовье просто перенесено с прошлого дня
+            mine_empty = not filled(mine, main) and not (main == 'ref' and mine.get('refNone'))
+            has_other = filled(other, main) or (main == 'ref' and bool(other.get('refNone')))
+            take = has_other and (mine_empty or (carried and other.get('headsSource') != 'prev'))
+        if take:
             for k in keys:
                 out.pop(k, None)
                 if k in other:
                     out[k] = other[k]
     for k, v in other.items():
-        if k not in grouped and _norm(out.get(k)) is None and _norm(v) is not None:
+        if k not in grouped and not filled(out, k) and _norm(v) is not None:
             out[k] = v
+    if _impossible_intake(out) and not _impossible_intake(mine):
+        if conflicts is not None:
+            conflicts.append({'fed': other.get('fed'), 'ref': other.get('ref')})
+        for k in ('ref', 'refNone', 'refdm'):
+            out.pop(k, None)
+            if k in mine:
+                out[k] = mine[k]
     return out
+
+
+def join_new_intake(base, other, mine, conflicts=None):
+    """Новая запись за сутки, по которым уже есть другая. base — то, что форма подставила сама (раздачи Kepler,
+    вчерашние поголовье и СВ): эти поля пользователь не вносил, и они уступают внесённому на другом устройстве."""
+    if not base:
+        return fill_missing_intake(mine, other, conflicts)
+    return fill_missing_intake(merge_record('intake', base, other, mine, conflicts), mine, conflicts)

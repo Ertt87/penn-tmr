@@ -103,7 +103,7 @@ jobs:
                   assert r.headers.get("X-Content-Type-Options") == "nosniff"
               req = urllib.request.Request(
                   base + "/api/push",
-                  data=json.dumps({"records": [
+                  data=json.dumps({"client": expected_ver, "records": [
                       {"id": "ci1", "kind": "session", "data": {"date": "2026-11-28", "group": "Г1", "samples": [{"type": "fresh", "point": 1, "w": [25, 210, 70, 180]}]}},
                       {"id": "cidm1", "kind": "dm", "data": {"date": "2026-11-28", "feed": "Траншея 1", "crop": "Кукурузный силос", "storage": "bunker", "method": "dry", "reps": [{"tare": 0, "wet": 100, "dry": 33.5}], "dm": 33.5, "rationDm": 35.0}},
                       {"id": "ciw1", "kind": "walk", "data": {"date": "2026-11-28", "group": "Г1", "stage": "lact", "chewing": 21, "resting": 9, "scores": [0, 2, 14, 4, 0]}},

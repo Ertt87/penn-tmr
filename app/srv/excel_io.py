@@ -7,7 +7,7 @@ import os
 import sys
 import tempfile
 
-from srv import backups, db, state
+from srv import backups, db, merge, state
 from srv.validator import _is_num
 
 MARKS = [('grainWhole', 'целое зерно'), ('grainCracked', 'дроблёное зерно'), ('longFiber', 'длинное волокно'),
@@ -353,11 +353,24 @@ def export_source(filters=None):
     kepler_out = []
     if 'kepler' in sections:
         # Механизатор из графика смен важнее того, что записано в замесе.
+        aliases = {}
+        for r_st in db.all_records('settings'):
+            aliases = (r_st.get('data') or {}).get('mixerAliases') or {}
         crew_by_key = {}
         for r_sh in db.all_records('shift'):
             sh = r_sh.get('data') or {}
             for mx_name, op_name in (sh.get('crew') or {}).items():
-                crew_by_key[(sh.get('date'), ' '.join(str(mx_name).lower().split()))] = str(op_name)
+                crew_by_key[(sh.get('date'), merge.name_key(mx_name))] = str(op_name)
+
+        def mixer_name(raw):
+            # Kepler продолжает присылать прежнее название миксера, переименованного в программе.
+            return ', '.join(str(aliases.get(merge.name_key(x)) or x.strip()) for x in str(raw or '').split(',') if x.strip())
+
+        def shift_oper(date_iso, mixer):
+            # Замес на двух миксерах относим к человеку, только если на обоих работал он.
+            opers = [crew_by_key.get((date_iso, merge.name_key(x)), '') for x in mixer.split(',')]
+            return opers[0] if len(set(opers)) == 1 else ''
+
         for d in sorted((r['data'] for r in db.all_records('kepler_day')), key=lambda d: (d.get('date') or '')):
             if not d.get('date') or not in_date(d.get('date')):
                 continue
@@ -365,6 +378,7 @@ def export_source(filters=None):
             tier = str(d.get('tier') or 'A')
             for b in (d.get('batches') or []):
                 grps = b.get('grps') or []
+                mixer = mixer_name(b.get('mx'))
                 g_names = ', '.join(str(x.get('g') or x.get('kn') or '') for x in grps if x.get('g') or x.get('kn'))
                 load_kg = b.get('loadKg') or 0
                 unl_kg = b.get('unlKg') or 0
@@ -373,8 +387,8 @@ def export_source(filters=None):
                     'date': d_obj,
                     'pid': str(b.get('pid') or ''),
                     'tier': tier,
-                    'mixer': str(b.get('mx') or ''),
-                    'oper': crew_by_key.get((d['date'], ' '.join(str(b.get('mx') or '').lower().split()))) or str(b.get('op') or ''),
+                    'mixer': mixer,
+                    'oper': shift_oper(d['date'], mixer) or str(b.get('op') or ''),
                     'groups': g_names,
                     'load_kg': load_kg,
                     'unl_kg': unl_kg,

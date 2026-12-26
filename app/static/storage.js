@@ -2,15 +2,18 @@
  *
  * В localStorage помещается около 5 млн символов — этого хватает меньше чем на год записей фермы, поэтому копия базы
  * живёт в IndexedDB. Неотправленная правка пишется в localStorage сразу и отдельным ключом tmr.p.<id>: она не пропадёт,
- * если вкладку закрыть в ту же секунду, и вторая вкладка её не затрёт. Без IndexedDB всё хранится в localStorage. */
+ * если вкладку закрыть в ту же секунду. Если ту же запись правит вторая вкладка, её вариант откладывается в ключ
+ * tmr.q.<id>.<время> и отправляется отдельно. Без IndexedDB всё хранится в localStorage. */
 (function (root) {
   'use strict';
-  var DB_NAME = 'tmr', OPEN_TIMEOUT = 2500, READ_TIMEOUT = 15000, PENDING = 'tmr.p.';
+  var DB_NAME = 'tmr', OPEN_TIMEOUT = 2500, READ_TIMEOUT = 15000, PENDING = 'tmr.p.', PARKED = 'tmr.q.';
   var CACHE_KEYS = ['tmr.recs', 'tmr.outbox', 'tmr.rev'];
 
   var db = null;
   var written = {};          // что уже лежит в IndexedDB: id → признаки записанной версии
   var ownPending = {};       // какие ключи tmr.p.* записала или подхватила эта вкладка: id → метка версии
+  var borrowed = {};         // правки, прочитанные из памяти браузера: их могла сделать другая, ещё открытая вкладка
+  var pendingOk = true, cacheRecent = Infinity;
   var useIdb = false, reopening = false, writing = false, writeAgain = false, rewriteAll = false, legacyLeft = false;
   var source = null, onState = function () {}, waiters = [];
 
@@ -20,22 +23,51 @@
     remove: function (k) { try { localStorage.removeItem(k); } catch (e) { /* хранилище закрыто настройками браузера */ } }
   };
 
-  function stamp(r) { return (r.updatedAt || '') + '@' + (r.rev || 0); }
+  function stamp(r, dbId, epoch) { return (r.updatedAt || '') + '@' + (r.rev || 0) + '@' + (dbId || '') + '@' + (epoch || ''); }
 
-  function listPending() {
-    var out = [], keys = [], i;
+  // Правка хранится вместе с базой, к которой относится: _db и _ep на сервер не уходят.
+  function readEntry(key) {
+    var raw = LS.get(key, null);
+    if (!raw || !raw.id || !raw.kind) return null;
+    var e = { key: key, id: raw.id, dbId: raw._db || '', epoch: raw._ep || '' };
+    delete raw._db;
+    delete raw._ep;
+    e.rec = raw;
+    e.stamp = stamp(raw, e.dbId, e.epoch);
+    return e;
+  }
+  function writeEntry(key, r, dbId, epoch) {
+    var raw = Object.assign({}, r, { _db: dbId || '', _ep: epoch || '' });
+    if (LS.set(key, raw)) return true;
+    if (!raw.sent && !raw.orig) return false;
+    // Места мало: сама правка важнее сведений о том, с чего она началась.
+    delete raw.sent;
+    delete raw.orig;
+    return LS.set(key, raw);
+  }
+  function sameBase(e, state) {
+    return (!e.dbId || !state.dbId || e.dbId === state.dbId) && (!e.epoch || !state.epoch || String(e.epoch) === String(state.epoch));
+  }
+
+  function listKeys(prefix) {
+    var keys = [], i;
     try {
       for (i = 0; i < localStorage.length; i++) {
         var k = localStorage.key(i);
-        if (k && k.indexOf(PENDING) === 0) keys.push(k);
+        if (k && k.indexOf(prefix) === 0) keys.push(k);
       }
-    } catch (e) { return out; }
-    keys.forEach(function (key) {
-      var r = LS.get(key, null);
-      if (r && r.id && r.kind && PENDING + r.id === key) out.push(r);
-    });
-    return out;
+    } catch (e) { return []; }
+    return keys;
   }
+  function listPending() {
+    return listKeys(PENDING).map(readEntry).filter(function (e) { return e && PENDING + e.id === e.key; });
+  }
+  function listParked() {
+    return listKeys(PARKED).map(readEntry).filter(Boolean).sort(function (a, b) {
+      return String(a.rec.updatedAt || '') < String(b.rec.updatedAt || '') ? -1 : 1;
+    });
+  }
+  function park(r, dbId, epoch) { return writeEntry(PARKED + r.id + '.' + (r.updatedAt || ''), r, dbId, epoch); }
 
   // Ключи tmr.p.* приводятся в соответствие с очередью. false — часть правок не поместилась в localStorage.
   function savePending(state) {
@@ -44,17 +76,42 @@
       var r = state.recs[id];
       if (!r) return;
       queued[id] = true;
-      if (ownPending[id] === stamp(r)) return;
-      if (LS.set(PENDING + id, r)) ownPending[id] = stamp(r);
-      else ok = false;
+      var mark = stamp(r, state.dbId, state.epoch);
+      if (ownPending[id] === mark) return;
+      var there = readEntry(PENDING + id);
+      // Ту же запись успела изменить другая вкладка: её вариант отправится отдельно, а сервер объединит оба.
+      if (there && there.stamp !== ownPending[id] && there.stamp !== mark && !park(there.rec, there.dbId, there.epoch)) { ok = false; return; }
+      if (writeEntry(PENDING + id, r, state.dbId, state.epoch)) {
+        ownPending[id] = mark;
+        if (borrowed[id] && there && there.rec.updatedAt === r.updatedAt) borrowed[id] = mark; else delete borrowed[id];
+      } else ok = false;
     });
     Object.keys(ownPending).forEach(function (id) {
       if (queued[id]) return;
-      var cur = LS.get(PENDING + id, null);
-      if (!cur || stamp(cur) === ownPending[id]) LS.remove(PENDING + id);   // более новую правку другой вкладки не трогаем
+      var cur = readEntry(PENDING + id);
+      if (!cur || cur.stamp === ownPending[id]) LS.remove(PENDING + id);   // более новую правку другой вкладки не трогаем
       delete ownPending[id];
+      delete borrowed[id];
     });
     return ok;
+  }
+
+  function adopt(e) { ownPending[e.id] = e.stamp; borrowed[e.id] = e.stamp; }
+
+  // Перед отправкой: правку, прочитанную из памяти браузера, её вкладка могла уже отправить или изменить.
+  // Возвращает {id: свежая запись или null, если отправлять больше нечего}.
+  function refreshBorrowed(state) {
+    var out = {};
+    Object.keys(borrowed).forEach(function (id) {
+      var r = state.recs[id];
+      if (state.outbox.indexOf(id) < 0 || !r) { delete borrowed[id]; return; }
+      var cur = readEntry(PENDING + id);
+      if (cur && cur.stamp === ownPending[id]) return;
+      if (cur && !sameBase(cur, state)) return;
+      out[id] = cur ? cur.rec : null;
+      if (cur) adopt(cur); else { delete borrowed[id]; delete ownPending[id]; }
+    });
+    return out;
   }
 
   function openDb() {
@@ -81,11 +138,12 @@
 
   function readDb(conn) {
     return new Promise(function (resolve, reject) {
-      var out = { rows: [], meta: null }, tx = conn.transaction(['recs', 'meta'], 'readonly');
+      var out = { rows: [], meta: null, quarantine: null }, tx = conn.transaction(['recs', 'meta'], 'readonly');
       var timer = setTimeout(function () { reject(new Error('IndexedDB не отвечает')); }, READ_TIMEOUT);
-      var rq = tx.objectStore('recs').getAll(), mq = tx.objectStore('meta').get('state');
+      var rq = tx.objectStore('recs').getAll(), mq = tx.objectStore('meta').get('state'), qq = tx.objectStore('meta').get('quarantine');
       rq.onsuccess = function () { out.rows = rq.result || []; };
       mq.onsuccess = function () { out.meta = mq.result || null; };
+      qq.onsuccess = function () { out.quarantine = (qq.result || {}).q || null; };
       tx.oncomplete = function () { clearTimeout(timer); resolve(out); };
       tx.onerror = tx.onabort = function () { clearTimeout(timer); reject(tx.error || new Error('IndexedDB: чтение прервано')); };
     });
@@ -121,7 +179,8 @@
     };
     var hasLegacy = Boolean(legacy.recs || (legacy.outbox && legacy.outbox.length));
     var legacyRecs = legacy.recs || {};
-    var out = { mode: 'ls', recs: legacyRecs, outbox: [], rev: legacy.recs ? legacy.rev : 0, dbId: legacy.dbId, epoch: legacy.epoch };
+    var out = { mode: 'ls', recs: legacyRecs, outbox: [], rev: legacy.recs ? legacy.rev : 0,
+      dbId: legacy.dbId, epoch: legacy.epoch, quarantine: null };
 
     var takePending = function (r) {
       var cur = out.recs[r.id];
@@ -130,10 +189,17 @@
       if (out.outbox.indexOf(r.id) < 0) out.outbox.push(r.id);
     };
     var finish = function () {
-      (Array.isArray(legacy.outbox) ? legacy.outbox : []).forEach(function (id) { if (legacyRecs[id]) takePending(legacyRecs[id]); });
-      listPending().forEach(function (r) {
+      (Array.isArray(legacy.outbox) ? legacy.outbox : []).forEach(function (id) {
+        var r = legacyRecs[id];
+        if (!r) return;
+        // Версия 2.3.2 не запоминала, с какой ревизии начали правку, — только до какой ревизии видела базу.
+        if (!(r.rev > 0) && legacy.rev > 0) r.seenRev = legacy.rev;
         takePending(r);
-        ownPending[r.id] = stamp(r);
+      });
+      listPending().forEach(function (e) {
+        if (!sameBase(e, out)) return;                                  // правка другой базы: в очередь её нельзя
+        takePending(e.rec);
+        adopt(e);
       });
       return out;
     };
@@ -145,6 +211,7 @@
         useIdb = true;
         out.mode = 'idb';
         legacyLeft = hasLegacy;
+        out.quarantine = stored.quarantine;
         if (stored.meta) {
           out.recs = {};
           out.rev = stored.meta.rev || 0;
@@ -216,34 +283,69 @@
   }
   function finishWrite(ok) {
     writing = false;
-    onState(ok);
+    onState(ok && pendingOk);
     if (writeAgain && ok) { writeAgain = false; writeDb(); return; }
     writeAgain = false;
     waiters.splice(0).forEach(function (fn) { fn(ok); });
   }
 
   function saveCacheToLocalStorage(state) {
-    var recs = {};
+    var recs = {}, rest = [];
     Object.keys(state.recs).forEach(function (id) {
-      var r = state.recs[id];
-      if (r && (!r.deleted || state.outbox.indexOf(id) >= 0)) recs[id] = r;
+      var r = state.recs[id], mine = state.outbox.indexOf(id) >= 0;
+      if (!r || (r.deleted && !mine)) return;
+      if (id === 'settings' || mine) recs[id] = r; else rest.push(r);
     });
-    if (LS.set('tmr.recs', recs) && LS.set('tmr.rev', state.rev) && LS.set('tmr.outbox', state.outbox)) return true;
-    // Не поместилось. Копию базы можно скачать снова, а неотправленные правки — нет: освобождаем место им.
+    if (rest.length > cacheRecent) {
+      rest.sort(function (a, b) { return String((a.data || {}).date || '') < String((b.data || {}).date || '') ? 1 : -1; });
+      rest = rest.slice(0, cacheRecent);
+    }
+    rest.forEach(function (r) { recs[r.id] = r; });
+    var whole = cacheRecent === Infinity;
+    // Ревизия 0 — копия неполная: при первой же связи база скачается заново.
+    if (LS.set('tmr.recs', recs) && LS.set('tmr.rev', whole ? state.rev : 0) && LS.set('tmr.outbox', state.outbox)) return whole;
     CACHE_KEYS.forEach(LS.remove);
-    return false;
+    if (cacheRecent <= 0) return false;
+    // Не поместилось: оставляем настройки и самые свежие записи, чтобы программа открывалась и без связи.
+    cacheRecent = cacheRecent > 1000 ? 1000 : (cacheRecent > 60 ? Math.floor(cacheRecent / 4) : 0);
+    return saveCacheToLocalStorage(state);
   }
 
-  // Сохранить состояние. Неотправленные правки пишутся сразу, копия базы — в фоне.
+  // Сохранить состояние. Неотправленные правки пишутся сразу, копия базы — в фоне. true — все правки уже в памяти.
   function persist(state) {
     LS.set('tmr.dbId', state.dbId);
     LS.set('tmr.epoch', state.epoch);
-    var pendingOk = savePending(state);
-    if (useIdb) { writeDb(); return true; }
+    pendingOk = savePending(state);
+    if (useIdb) {
+      if (!pendingOk) onState(false);
+      writeDb();
+      return pendingOk;
+    }
+    if (!pendingOk) {
+      // Копию базы можно скачать снова, а неотправленные правки — нет: освобождаем место им.
+      CACHE_KEYS.forEach(LS.remove);
+      pendingOk = savePending(state);
+    }
     var cacheOk = saveCacheToLocalStorage(state);
-    if (!pendingOk) pendingOk = savePending(state);
     onState(cacheOk && pendingOk);
     return pendingOk;
+  }
+
+  // Карантину может не хватить места в localStorage — тогда он ложится в IndexedDB. q = null — удалить.
+  function putBigQuarantine(q) {
+    if (!useIdb) return Promise.resolve(false);
+    return (db ? Promise.resolve(db) : openDb()).then(function (conn) {
+      if (!conn) return false;
+      if (!db) attach(conn);
+      return new Promise(function (resolve) {
+        try {
+          var tx = conn.transaction(['meta'], 'readwrite'), meta = tx.objectStore('meta');
+          if (q) meta.put({ k: 'quarantine', q: q }); else meta.delete('quarantine');
+          tx.oncomplete = function () { resolve(true); };
+          tx.onabort = tx.onerror = function () { resolve(false); };
+        } catch (e) { resolve(false); }
+      });
+    });
   }
 
   root.TMRStorage = {
@@ -251,7 +353,14 @@
     open: open,
     persist: persist,
     listPending: listPending,
-    adopt: function (r) { ownPending[r.id] = stamp(r); },
+    listParked: listParked,
+    park: park,
+    adopt: adopt,
+    sameBase: sameBase,
+    refreshBorrowed: refreshBorrowed,
+    freeCache: function () { CACHE_KEYS.forEach(LS.remove); },
+    releasePending: function (ids) { ids.forEach(function (id) { LS.remove(PENDING + id); delete ownPending[id]; delete borrowed[id]; }); },
+    putBigQuarantine: putBigQuarantine,
     // Копия базы больше не продолжает прежнюю (другая база или откат): при следующей записи переписать её целиком.
     reset: function () { rewriteAll = true; },
     init: function (getState, stateListener) { source = getState; onState = stateListener; },

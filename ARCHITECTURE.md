@@ -1,6 +1,6 @@
-# Архитектура системы «Анализ кормления» (v2.1.2)
+# Архитектура системы «Анализ кормления» (v2.3.5)
 
-Техническое описание архитектуры приложения для разработчиков и сопровождения. Документ отражает фактическое устройство кодовой базы версии **2.1.2**.
+Техническое описание архитектуры приложения для разработчиков и сопровождения. Документ отражает фактическое устройство кодовой базы версии **2.3.5**.
 
 ---
 
@@ -12,9 +12,9 @@
 
 1. **Zero-dependency runtime.** Сервер написан целиком на стандартной библиотеке Python 3.8+ (`http.server`, `sqlite3`, `urllib`, `ctypes`, `threading`) без сторонних фреймворков. Фронтенд написан на чистом ES5-совместимом JavaScript, HTML5 и инлайновом SVG без сборщиков (`webpack`/`vite`), Node-рантайма на сервере или UI-фреймворков. Единственные внешние Python-пакеты — вендоренный `xlsxwriter` в `app/vendor/` (для генерации Excel) и `openpyxl` (включается в `TMR.exe` для `--import`).
 2. **Offline-first на клиенте + Single Source of Truth на сервере.** Полевые замеры вносятся со смартфонов в коровнике/на траншеях, где Wi-Fi может пропадать. Открытая вкладка браузера хранит полную локальную реплику базы в `IndexedDB` и очередь исходящих изменений (`outbox`) в `localStorage`, а серверный SQLite (`data/tmr.sqlite`) выступает центральной точкой консолидации и аудита.
-3. **Изоморфное расчётное ядро (`UMD`).** Вся зоотехническая математика (ситовой анализ, `Dgm`/`Sgm`, `CV`, `pef`/`peNDF`, индекс сортировки, возрастные нормы молодняка, вместимость миксеров, `groupInsights`) вынесена в чистый модуль [app/static/core.js](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/static/core.js) без привязки к DOM и сети. Он одинаково исполняется в браузере и в Node.js-тестах ([app/tests/core.test.js](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/tests/core.test.js)), где сверяется с эталонными формулами книги Excel.
-4. **Document-over-SQLite с ревизионной историей.** Предметные записи хранятся как JSON-документы (`rec.data`) в универсальной таблице `rec` без жёстких миграций колонок при добавлении новых полей форм. Структурная целостность обеспечивается строгой валидацией на границе API в [app/server.py](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/server.py), а любая перезапись сохраняет предыдущую ревизию в таблице `history`.
-5. **Single-file Windows distribution.** Для развёртывания на фермах без установки Python проект собирается скриптом [build_exe.py](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/build_exe.py) в один исполняемый файл `dist/TMR.exe` (`PyInstaller --onefile --noconsole`) с нативным системным треем Win32 ([app/tray.py](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/tray.py)).
+3. **Изоморфное расчётное ядро (`UMD`).** Вся зоотехническая математика (ситовой анализ, `Dgm`/`Sgm`, `CV`, `pef`/`peNDF`, индекс сортировки, возрастные нормы молодняка, вместимость миксеров, `groupInsights`) вынесена в чистый модуль [app/static/core.js](app/static/core.js) без привязки к DOM и сети. Он одинаково исполняется в браузере и в Node.js-тестах ([app/tests/core.test.js](app/tests/core.test.js)), где сверяется с эталонными формулами книги Excel.
+4. **Document-over-SQLite с ревизионной историей.** Предметные записи хранятся как JSON-документы (`rec.data`) в универсальной таблице `rec` без жёстких миграций колонок при добавлении новых полей форм. Структурная целостность обеспечивается строгой валидацией на границе API в [app/server.py](app/server.py), а любая перезапись сохраняет предыдущую ревизию в таблице `history`.
+5. **Single-file Windows distribution.** Для развёртывания на фермах без установки Python проект собирается скриптом [build_exe.py](build_exe.py) в один исполняемый файл `dist/TMR.exe` (`PyInstaller --onefile --noconsole`) с нативным системным треем Win32 ([app/tray.py](app/tray.py)).
 
 ---
 
@@ -65,22 +65,22 @@ flowchart TD
 
 | Компонент / файл | Размер (строк) | Слой | Ответственность |
 |---|---:|---|---|
-| [app/server.py](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/server.py) + `app/srv/*` | ~180 + ~2 500 | Backend / Host | Точка входа (`server.py` с прозрачным прокси `_ServerModule` в `srv.state`) и пакет подсистем: `state.py` (пути/конфиг), `validator.py`, `db.py` (SQLite/синк/история), `backups.py`, `excel_io.py`, `kepler.py`, `telegram.py`, `win_net.py`, `http_api.py` |
-| [app/tray.py](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/tray.py) | ~430 | Windows UI | Оконный цикл Win32 (`WNDCLASSEXW`, `Shell_NotifyIconW`), контекстное меню трея (локальный адрес, все LAN-адреса, предупреждение о VPN, папка данных, лог, выход), копирование URL в буфер обмена без зависимостей |
-| [build_journal.py](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/build_journal.py) / [app/build_journal.py](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/build_journal.py) | ~2 210 | Reporting / Import | Генерация многолистовой книги Excel (`xlsxwriter`) с живыми формулами Excel и поддержкой до 120 групп; копия в `app/` упаковывается в `TMR.exe` (идентичность контролируется тестом) |
-| [build_exe.py](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/build_exe.py) | ~90 | Build | Сборка `dist/TMR.exe` в изолированном venv (`PyInstaller 6.22.3`, `openpyxl 3.1.5`, `--collect-submodules srv`), генерация `.ico`, исключение ненужных модулей |
-| [app/static/index.html](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/static/index.html) | ~61 | Frontend Shell | Каркас SPA, боковая и нижняя навигация, подстановка хэшей файлов сервером, последовательное подключение всех модулей |
-| [app/static/core.js](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/static/core.js) | ~1 390 | Domain Core | Пространство `window.TMR` (UMD): справочники норм, ситовые расчёты, `Dgm`/`Sgm`, плотность миксеров, `HEIFER_TMR_NORMS`, `dmCalc`, `intakeCalc`, `walkCalc`, `manureCalc`, `groupInsights`, сопоставление групп Kepler |
-| [app/static/charts.js](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/static/charts.js) | ~250 | Presentation (SVG) | Пространство `window.Charts`: генерация адаптивных SVG-графиков трендов с целевыми коридорами и разрывами `null` |
-| [app/static/storage.js](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/static/storage.js) | ~290 | Browser Storage | Пространство `window.TMRStorage` (v2.3.4): копия базы в `IndexedDB`, неотправленные правки отдельными ключами `tmr.p.<id>` в `localStorage`, перенос прежней памяти, запасной режим без `IndexedDB` |
-| [app/static/store.js](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/static/store.js) | ~880 | State & Sync | Пространство `window.Store`: записи в памяти, очередь `outbox`, расчёты с пересчётом только затронутого раздела, `sync()` / `syncSoon()`, `resetAndFullPull()`, нормализация `settings`, каскадное переименование групп/ям/миксеров, обёртки API бэкапов и Kepler |
-| [app/static/ui.js](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/static/ui.js) | ~170 | UI Primitives | Пространство `window.UI`: селекторы `$`/`$$`, XSS-безопасный `esc()`, генерация тегов `tag()`, форматирование дат и подсказок графиков |
+| [app/server.py](app/server.py) + `app/srv/*` | ~180 + ~2 500 | Backend / Host | Точка входа (`server.py` с прозрачным прокси `_ServerModule` в `srv.state`) и пакет подсистем: `state.py` (пути/конфиг), `validator.py`, `db.py` (SQLite/синк/история), `backups.py`, `excel_io.py`, `kepler.py`, `telegram.py`, `win_net.py`, `http_api.py` |
+| [app/tray.py](app/tray.py) | ~430 | Windows UI | Оконный цикл Win32 (`WNDCLASSEXW`, `Shell_NotifyIconW`), контекстное меню трея (локальный адрес, все LAN-адреса, предупреждение о VPN, папка данных, лог, выход), копирование URL в буфер обмена без зависимостей |
+| [build_journal.py](build_journal.py) / [app/build_journal.py](app/build_journal.py) | ~2 210 | Reporting / Import | Генерация многолистовой книги Excel (`xlsxwriter`) с живыми формулами Excel и поддержкой до 120 групп; копия в `app/` упаковывается в `TMR.exe` (идентичность контролируется тестом) |
+| [build_exe.py](build_exe.py) | ~90 | Build | Сборка `dist/TMR.exe` в изолированном venv (`PyInstaller 6.22.3`, `openpyxl 3.1.5`, `--collect-submodules srv`), генерация `.ico`, исключение ненужных модулей |
+| [app/static/index.html](app/static/index.html) | ~61 | Frontend Shell | Каркас SPA, боковая и нижняя навигация, подстановка хэшей файлов сервером, последовательное подключение всех модулей |
+| [app/static/core.js](app/static/core.js) | ~1 390 | Domain Core | Пространство `window.TMR` (UMD): справочники норм, ситовые расчёты, `Dgm`/`Sgm`, плотность миксеров, `HEIFER_TMR_NORMS`, `dmCalc`, `intakeCalc`, `walkCalc`, `manureCalc`, `groupInsights`, сопоставление групп Kepler |
+| [app/static/charts.js](app/static/charts.js) | ~250 | Presentation (SVG) | Пространство `window.Charts`: генерация адаптивных SVG-графиков трендов с целевыми коридорами и разрывами `null` |
+| [app/static/storage.js](app/static/storage.js) | ~290 | Browser Storage | Пространство `window.TMRStorage` (v2.3.4): копия базы в `IndexedDB`, неотправленные правки отдельными ключами `tmr.p.<id>` в `localStorage` (с базой, к которой они относятся), варианты других вкладок `tmr.q.<id>.<время>`, перенос прежней памяти, запасной режим без `IndexedDB` |
+| [app/static/store.js](app/static/store.js) | ~880 | State & Sync | Пространство `window.Store`: записи в памяти, очередь `outbox`, расчёты с пересчётом только затронутого раздела, `sync()` / `syncSoon()`, `resetAndFullPull()`, нормализация `settings`, каскадное переименование групп/ям/миксеров, обёртки API бэкапов и Kepler |
+| [app/static/ui.js](app/static/ui.js) | ~170 | UI Primitives | Пространство `window.UI`: селекторы `$`/`$$`, XSS-безопасный `esc()`, генерация тегов `tag()`, форматирование дат и подсказок графиков |
 | `app/static/views-*.js` (12 модулей) | ~9 700 | Views / Controllers | Пространство `window.Views`: общий контекст `views-common.js` (`V._`) + модули экранов (`views-home.js`, `views-sift.js`, `views-analytics.js`, `views-compare.js` (сравнение групп), `views-shifts.js` (график смен), `views-diag.js`, `views-intake.js`, `views-dm.js`, `views-walk.js`, `views-settings.js`, `views-help.js`) |
-| [app/static/app.js](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/static/app.js) | ~240 | Router & Lifecycle | Hash-маршрутизатор (`#/...`), `flushEdit()` при смене маршрута, отложенная перерисовка `pendingRemoteRender` при вводе, запуск первичной синхронизации и фонового поллинга |
-| [app/static/style.css](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/static/style.css) | ~470 | Styles | Адаптивная сетка (боковая панель ≥ 900 px / нижняя панель < 900 px), `overscroll-behavior-y: contain` для защиты от pull-to-refresh |
-| [app/tests/core.test.js](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/tests/core.test.js) | ~770 | Unit / Golden Tests | 38 тестов Node.js (`node --test`): сверка расчётов с Excel, пробы Oelberg & Stone, нормы молодняка, плотность миксеров, `dmCalc`, `walkCalc`, Kepler-матчинг |
-| [app/tests/store.test.js](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/tests/store.test.js) | ~370 | Storage & Sync Tests | 15 тестов Node.js с поддельным браузером: перенос памяти, закрытие вкладки без связи, две вкладки, переполнение, слияние, зависший сервер, смена базы |
-| [app/tests/test_server.py](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/tests/test_server.py) | ~810 | Integration Tests | 17 `unittest`-тестов: синк/конфликты, история/корзина, бэкапы/восстановление, Excel экспорт/импорт, заглушки Telegram и Kepler, CSRF/Host/CSP безопасность |
+| [app/static/app.js](app/static/app.js) | ~240 | Router & Lifecycle | Hash-маршрутизатор (`#/...`), `flushEdit()` при смене маршрута, отложенная перерисовка `pendingRemoteRender` при вводе, запуск первичной синхронизации и фонового поллинга |
+| [app/static/style.css](app/static/style.css) | ~470 | Styles | Адаптивная сетка (боковая панель ≥ 900 px / нижняя панель < 900 px), `overscroll-behavior-y: contain` для защиты от pull-to-refresh |
+| [app/tests/core.test.js](app/tests/core.test.js) | ~770 | Unit / Golden Tests | 55 тестов Node.js (`node --test`): сверка расчётов с Excel, пробы Oelberg & Stone, нормы молодняка, плотность миксеров, `dmCalc`, `walkCalc`, Kepler-матчинг |
+| [app/tests/store.test.js](app/tests/store.test.js) | ~370 | Storage & Sync Tests | 36 тестов Node.js с поддельным браузером: перенос памяти, закрытие вкладки без связи, две вкладки, переполнение, слияние, зависший сервер, смена базы |
+| [app/tests/test_server.py](app/tests/test_server.py) | ~810 | Integration Tests | 58 `unittest`-тестов: синк/конфликты, история/корзина, бэкапы/восстановление, Excel экспорт/импорт, заглушки Telegram и Kepler, CSRF/Host/CSP безопасность |
 
 ---
 
@@ -163,7 +163,7 @@ sequenceDiagram
     UI->>Store: "save(rec) / saveBatch(recs)"
     Store->>Store: "Сразу tmr.p.<id> в localStorage; в фоне — IndexedDB"
     Store->>Store: "syncSoon() (debounce 700 ms)"
-    Store->>API: "POST /api/push {records с rev, dbId, epoch}"
+    Store->>API: "POST /api/push {client, records с rev и base, expectedDbId, expectedEpoch}"
     API->>DB: "BEGIN IMMEDIATE: проверка dbId/epoch"
     API->>DB: "rev устарел — слияние по полям; старая версия -> history; новая -> rec (rev = ++server_seq)"
     DB-->>API: "new rev"
@@ -177,20 +177,26 @@ sequenceDiagram
 
 ### Обработка конфликтов и откатов базы
 
-- **Конкурентная правка (трёхстороннее слияние, `v2.3.4`, [app/srv/merge.py](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/srv/merge.py)):** запись уходит с `rev`, с которой форму открыли. Если на сервере уже новее, сравниваются три версии — исходная (из `history`), серверная и присланная: поле, которое клиент не менял, остаётся серверным. Связанные поля (`FIELD_GROUPS`: поголовье и его источник, раздача, миксер, остатки) берутся целиком из одной версии, списки справочников объединяются по именам. Одно и то же поле изменили оба — остаётся присланное последним, вытесненная версия лежит в `history` с `replaced_at`, её можно вернуть. Повторно присланная уже принятая правка ничего не меняет. Две независимо созданные ведомости за одни сутки по группе сводятся в одну. `kepler_day` не сливается — это снимок целиком.
+- **Конкурентная правка (трёхстороннее слияние, `v2.3.4`, [app/srv/merge.py](app/srv/merge.py)):** запись уходит с `rev`, с которой форму открыли. Если на сервере уже новее, сравниваются три версии — исходная (из `history`), серверная и присланная: поле, которое клиент не менял, остаётся серверным. Связанные поля (`FIELD_GROUPS`: поголовье и его источник, раздача, миксер, остатки) берутся целиком из одной версии, списки справочников объединяются по именам. Одно и то же поле изменили оба — остаётся присланное последним, вытесненная версия лежит в `history` с `replaced_at`, её можно вернуть. Повторно присланная уже принятая правка узнаётся по `updatedAt` и `author` и ничего не меняет. Две независимо созданные ведомости за одни сутки по группе сводятся в одну; правка удалённой при этом записи применяется к оставшейся (`v2.3.5`). `kepler_day` не сливается — это снимок целиком.
+- **С чего начали правку (`base`, `v2.3.5`):** если сервер не может узнать исходную версию по `rev`, клиент присылает её сам: настройки (в том числе с устройства, которое их ещё не видело), поля новой ведомости, подставленные программой, а не человеком, и отправленное раньше — для формы, открытой во время слияния. `seenRev` ставится правкам, перенесённым из очереди 2.3.2.
+- **Потерянный ответ (`sent`, `v2.3.5`):** если новая правка сделана поверх ещё не подтверждённой, клиент прикладывает прежние варианты (`at`, `by`, `data`; первый и последние 11). Сервер находит последний принятый и сравнивает с ним: возврат к исходному значению не принимается за «ничего не менял».
+- **Предупреждения о слиянии (`saved[].note`, `v2.3.5`):** если раздача и остаток двух устройств не сходятся или запись перенесли на другую дату, а сведённая осталась, сервер возвращает текст; клиент показывает его и хранит в `tmr.mergeNotes` до кнопки «Понятно» в «Потреблении».
+- **Проверка слияния:** слитая запись проходит обычную валидацию; если не прошла, чужие поля добавляются по одному, пока запись верна. Если вместе остатков вышло больше, чем роздано, раздача и остаток берутся из присланной правки.
+- **Две вкладки:** правку, прочитанную из памяти браузера, вкладка перед отправкой сверяет с `tmr.p.<id>`; если ту же запись правят обе вкладки, вариант первой ложится в `tmr.q.*` и уходит отдельным запросом раньше.
 - **Защита неотправленных правок:** `applySyncResponse()` никогда не перезаписывает запись, чей `id` ещё находится в локальном `state.outbox`.
 - **Защита от рассинхронизации после восстановления бэкапа (`dbId` / `epoch`):**
-  - клиент передаёт в `/api/push` известные ему `dbId` и `epoch`; при несовпадении сервер отвечает `409 Conflict`;
-  - в этом случае (или при смене `dbId`/`epoch` в ответе `/api/sync`) клиент вызывает `resetAndFullPull()` — очищает локальный кэш `recs`, сбрасывает `rev = 0`, **сохраняет неотправленный `outbox`** и заново вытягивает актуальное состояние базы.
+  - клиент передаёт в `/api/push` известные ему `expectedDbId` и `expectedEpoch`; при несовпадении сервер отвечает `409 Conflict`;
+  - в этом случае (или при смене `dbId`/`epoch` в ответе `/api/sync`) клиент вызывает `resetAndFullPull()`: **сначала** переносит неотправленные правки в карантин (`localStorage`, при нехватке места — `IndexedDB`), и только потом очищает копию базы и скачивает её заново. Если карантин негде хранить, очередь остаётся на месте, а пользователь видит ошибку. Каждая версия записи хранится в карантине отдельно. Вместе с ней хранится `base` — данные, с которых началась правка (до карантина — `orig`, на сервер не уходит), поэтому «Применить» меняет только исправленные поля.
 
 ### Офлайн-поведение и защита от устаревшего кэша
 
 - **Автономность открытой вкладки в поле:** при потере Wi-Fi правка сразу пишется в `localStorage` отдельным ключом `tmr.p.<id>` (не пропадает при закрытии вкладки, вторая вкладка её не затирает), копия базы — в `IndexedDB`, одной транзакцией с номером последней ревизии. Правки закрытой вкладки отправляет любая открытая. Очередь уходит пакетами по 200 записей (предел сервера `MAX_RECORDS_PER_PUSH = 2000`) при возврате в сеть: раз в 20 с и по событию `online`. Запрос без ответа прерывается через 30 с (обмен — до 60–180 с, Kepler и обновление — дольше), и синхронизация продолжается.
 - **Защита незавершённого обхода группы (`v2.1.1`):** в экране `viewWalk` каждый клик по счётчику жвачки или баллов навоза сохраняет незавершённую форму в `localStorage` под ключом `tmr.walkDraft` с отметкой времени; при случайной перезагрузке или пробуждении вкладки появляется баннер восстановления. Дополнительно в `style.css` выставлено `overscroll-behavior-y: contain`, отключающее случайный pull-to-refresh на мобильных экранах.
-- **Ограничение plain HTTP для Service Worker:** файл [app/static/sw.js](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/static/sw.js) присутствует, но современные мобильные браузеры регистрируют Service Worker только на `https://` или `localhost`. При заходе с телефона по LAN IP (`http://192.168.x.x:8090`) SW неактивен, поэтому закрытие вкладки в коровнике без сети не позволит открыть страницу заново — эту роль закрывает сохранение уже открытой вкладки и `tmr.walkDraft`.
+- **Ограничение plain HTTP для Service Worker:** файл [app/static/sw.js](app/static/sw.js) присутствует, но современные мобильные браузеры регистрируют Service Worker только на `https://` или `localhost`. При заходе с телефона по LAN IP (`http://192.168.x.x:8090`) SW неактивен, поэтому закрытие вкладки в коровнике без сети не позволит открыть страницу заново — эту роль закрывает сохранение уже открытой вкладки и `tmr.walkDraft`.
 - **Контроль версий статики и сервера (`v2.1+`):**
   - `index.html` отдаётся с `Cache-Control: no-store`; сервер вписывает в него хэши содержимого (`app.js?v=<sha256>`), и такие файлы браузер хранит год (`immutable`), а без верного хэша — `no-store`;
-  - `Store` сверяет `NEED_SERVER` с `/api/info.version` и при расхождении переводит индикатор статуса в предупреждение «Перезапустите приложение».
+  - `Store` сверяет `NEED_SERVER` с `/api/info.version` и при расхождении переводит индикатор статуса в предупреждение «Перезапустите приложение»;
+  - `/api/push` принимает записи только от страницы той же версии (`client`), иначе отвечает `426`; записи остаются в очереди устройства до обновления страницы (`v2.3.5`).
 
 ---
 
@@ -202,7 +208,7 @@ sequenceDiagram
 |---|---|---|
 | `GET /api/info` | Метаданные сервера и сетевые адреса | `?refresh=1` — перечитать Win32-адаптеры; отдаёт `version`, `telegram`, `kepler`, `dbId`, `epoch`, `port`, `addrs[]`, `vpn` |
 | `GET /api/sync` | Инкрементальная загрузка изменений | `?since=<int>` (`rev`) → `{records, rev, dbId, epoch}` |
-| `POST /api/push` | Пакетная отправка локальных записей | `{records[≤2000], dbId, epoch}` → `{ok, rev, dbId, epoch}` или `409` |
+| `POST /api/push` | Пакетная отправка локальных записей | `{client, records[≤2000]: {id, kind, data, rev?, base?, seenRev?, sent?, …}, expectedDbId, expectedEpoch}` → `{rev, dbId, epoch, saved[]}`, `409` (другая база) или `426` (страница другой версии) |
 | `GET /api/history` | Архив прошлых ревизий документа | `?id=<rid>` → список версий из `history` |
 | `GET /api/trash` | Мягко удалённые записи (`deleted = 1`) | — |
 | `POST /api/restore` | Откат версии или восстановление из корзины | `{id, rev?, author?}` |
@@ -231,7 +237,7 @@ sequenceDiagram
 
 ### Модульный конвейер в браузере
 
-Скрипты загружаются в [index.html](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/static/index.html) строго в порядке зависимостей через IIFE и глобальные пространства имён:
+Скрипты загружаются в [index.html](app/static/index.html) строго в порядке зависимостей через IIFE и глобальные пространства имён:
 
 ```text
 core.js (TMR) ──▶ charts.js (Charts) ──▶ store.js (Store) ──▶ ui.js (UI) ──▶ views-common.js + views-*.js (Views) ──▶ app.js (Router)
@@ -253,7 +259,7 @@ core.js (TMR) ──▶ charts.js (Charts) ──▶ store.js (Store) ──▶ 
 
 - Вся работа с настройками проходит через `settings()` (слияние `TMR.defaults()` с сохранённой записью `settings` и нормализацией старых форматов).
 - Безопасное переименование (`renameGroup`, `renameFeed`, `renameMixer`) проходит по всем историческим записям всех затронутых типов (`session`, `intake`, `dm`, `walk`, `manure`, а также `groupTypes`, `keplerGroups`, `mixerSpecs`) и фиксируется атомарной пачкой через `saveBatch()`, сохраняя полную целостность ссылок и прошлых версий в серверной `history`.
-- Маршрутизатор [app/static/app.js](file:///c:/Users/EVG/Documents/Ai/Penn_gemini/app/static/app.js) перед сменой экрана вызывает `V.flushEdit()` для досохранения незавершённых форм просева и ставит флаг защиты `pendingRemoteRender`: если фоновый `sync()` принёс обновления с другого устройства, пока пользователь печатает в форме, интерфейс не сбрасывает фокус и поля ввода, а перерисовывается после выхода из формы.
+- Маршрутизатор [app/static/app.js](app/static/app.js) перед сменой экрана вызывает `V.flushEdit()` для досохранения незавершённых форм просева и ставит флаг защиты `pendingRemoteRender`: если фоновый `sync()` принёс обновления с другого устройства, пока пользователь печатает в форме, интерфейс не сбрасывает фокус и поля ввода, а перерисовывается после выхода из формы.
 
 ---
 
@@ -310,10 +316,10 @@ core.js (TMR) ──▶ charts.js (Charts) ──▶ store.js (Store) ──▶ 
 
 Пирамида проверки перед выпуском каждой версии:
 
-1. **Модульные и Golden-master тесты ядра (`node --test app/tests/core.test.js app/tests/store.test.js`, 69 тестов):**
+1. **Модульные и Golden-master тесты ядра (`node --test app/tests/core.test.js app/tests/store.test.js`, 91 тест):**
    - посимвольная сверка расчётов JS-ядра с формулами книги Excel на 15 замесах и 122 строках потребления;
    - проверка эталонов Penn State, Oelberg & Stone (2014), возрастных норм молодняка, вместимости миксеров, `dmCalc`, `walkCalc`, `groupInsights` и сопоставления групп Kepler.
-2. **Серверные интеграционные тесты (`python -X utf8 app/tests/test_server.py`, 40 тестов):**
+2. **Серверные интеграционные тесты (`python -X utf8 app/tests/test_server.py`, 58 тестов):**
    - подъем реального HTTP-сервера с изолированной SQLite-базой и локальными заглушками Telegram/Kepler;
    - проверка delta-синка, конфликтов `epoch`/`dbId`, истории и корзины, ротации и восстановления бэкапов, фильтрации и сборки Excel, идемпотентности `--import`, идентичности `build_journal.py`, а также CSRF/Host/XSS/JSON-инъекций.
 3. **Сквозная браузерная проверка (Desktop + Mobile `320×700`):**

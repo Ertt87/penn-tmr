@@ -217,36 +217,57 @@
     listenPop();
   };
 
-  C.openGroupFilterPop = function (btn, allGroups, curSelOrNull, st, onChange) {
+  // Экран перерисовали, а окно осталось открытым: привязать его к новой кнопке.
+  C.reanchorPop = function (btn) {
+    if (!btn || !gPopEl || gPopEl.hidden) return;
+    gPopAnchor = btn;
+    btn.setAttribute('aria-expanded', 'true');
+    C.positionFloatPop(gPopEl, btn);
+  };
+
+  /* o (необязательно): title; sets: [{label, groups}] — готовые наборы вместо типов групп; mark(g) — значок у выбранной группы;
+     none(g) — подпись вместо типа; extra: {title, items: [{id, label, mark, on}], onToggle(id)} — дополнительные переключатели. */
+  C.openGroupFilterPop = function (btn, allGroups, curSelOrNull, st, onChange, o) {
     if (!openPopAt(btn)) return;
+    o = o || {};
+    var sets = o.sets || T.GROUP_TYPES.map(function (gt) {
+      return { label: gt[1], groups: allGroups.filter(function (g) { return T.groupTypeFor(g, st) === gt[0]; }) };
+    });
     var curSel = Array.isArray(curSelOrNull) ? curSelOrNull.slice() : null;
 
     var paintPop = function () {
-      var typePills = T.GROUP_TYPES.map(function (gt) {
-        var sub = allGroups.filter(function (g) { return T.groupTypeFor(g, st) === gt[0]; });
-        if (!sub.length) return '';
-        var on = Array.isArray(curSel) && C.sameSet(curSel, sub);
-        return '<button type="button" class="link-pill' + (on ? ' is-on' : '') + '" data-cgp-gt="' + gt[0] + '">' + esc(gt[1]) + ' (' + sub.length + ')</button>';
+      // Поиск, прокрутка и фокус переживают перерисовку списка.
+      var oldQ = $('#cgp-q', gPopEl), q0 = oldQ ? oldQ.value : '', oldList = $('.col-flt-list', gPopEl), top0 = oldList ? oldList.scrollTop : 0;
+      var act = document.activeElement, focusSel = '';
+      if (act && gPopEl.contains(act)) ['cgpval', 'cgpGt', 'cgpExtra'].forEach(function (k) {
+        if (act.dataset[k] !== undefined) focusSel = '[data-' + k.replace(/[A-Z]/g, function (x) { return '-' + x.toLowerCase(); }) + '="' + act.dataset[k].replace(/["\\]/g, '\\$&') + '"]';
+      });
+      var typePills = sets.map(function (x, i) {
+        if (!x.groups.length) return '';
+        var on = Array.isArray(curSel) && C.sameSet(curSel, x.groups);
+        return '<button type="button" class="link-pill' + (on ? ' is-on' : '') + '" data-cgp-gt="' + i + '">' + esc(x.label) + ' (' + x.groups.length + ')</button>';
       }).join('');
-      gPopEl.innerHTML = '<div class="col-flt-head"><b>Фильтр: Группы</b><span class="small muted">' + (Array.isArray(curSel) ? (curSel.length + '/' + allGroups.length) : 'все') + '</span></div>' +
+      var extraHtml = o.extra ? '<div class="cgp-extra"><span class="small muted">' + esc(o.extra.title) + '</span>' + o.extra.items.map(function (x) {
+        return '<button type="button" class="link-pill' + (x.on ? ' is-on' : '') + '" data-cgp-extra="' + esc(x.id) + '" aria-pressed="' + Boolean(x.on) + '">' + (x.mark || '') + esc(x.label) + '</button>';
+      }).join('') + '</div>' : '';
+      gPopEl.innerHTML = '<div class="col-flt-head"><b>' + esc(o.title || 'Фильтр: Группы') + '</b><span class="small muted">' + (Array.isArray(curSel) ? (curSel.length + '/' + allGroups.length) : 'все') + '</span></div>' +
         '<div class="home-grp-tools">' +
         '<button type="button" class="link-pill' + (!Array.isArray(curSel) ? ' is-on' : '') + '" data-cgp-gt="__all">Все (' + allGroups.length + ')</button>' +
-        '<button type="button" class="link-pill" data-cgp-gt="__none">Снять все</button>' + typePills + '</div>' +
+        '<button type="button" class="link-pill" data-cgp-gt="__none">Снять все</button>' + typePills + '</div>' + extraHtml +
         (allGroups.length > 8 ? '<input type="text" class="inline-search" id="cgp-q" placeholder="Поиск группы…" autocomplete="off" style="margin:6px 0 4px">' : '') +
         '<div class="home-grp-list col-flt-list">' + (allGroups.length ? allGroups.map(function (g) {
           var chk = !Array.isArray(curSel) || curSel.indexOf(g) >= 0;
-          var gLbl = T.GROUP_TYPE_LABEL[T.groupTypeFor(g, st)] || 'Дойные';
+          var gLbl = (o.none && o.none(g)) || T.GROUP_TYPE_LABEL[T.groupTypeFor(g, st)] || 'Дойные';
           return '<label class="home-grp-item" data-cgplbl="' + esc(g.toLowerCase()) + '"><input type="checkbox" data-cgpval="' + esc(g) + '"' + (chk ? ' checked' : '') + '>' +
-            '<span class="home-grp-name">' + esc(g) + '</span><span class="muted small">' + esc(gLbl) + '</span></label>';
+            (o.mark ? o.mark(g) : '') + '<span class="home-grp-name">' + esc(g) + '</span><span class="muted small">' + esc(gLbl) + '</span></label>';
         }).join('') : '<p class="small muted" style="margin:6px 0">Групп пока нет</p>') + '</div>' +
         '<div class="col-flt-foot"><button type="button" class="link-pill" id="cgp-clr">Показать все</button><button type="button" class="btn btn-sm btn-primary" id="cgp-done">Готово</button></div>';
 
       $$('[data-cgp-gt]', gPopEl).forEach(function (b) {
         b.onclick = function () {
           var gt = b.dataset.cgpGt;
-          curSel = gt === '__all' ? null : (gt === '__none' ? [] : allGroups.filter(function (g) { return T.groupTypeFor(g, st) === gt; }));
-          paintPop();
-          if (onChange) onChange(curSel);
+          curSel = gt === '__all' ? null : (gt === '__none' ? [] : sets[+gt].groups.slice());
+          changed();
         };
       });
       $$('[data-cgpval]', gPopEl).forEach(function (cb) {
@@ -256,26 +277,36 @@
           if (cb.checked && idx < 0) base.push(v);
           else if (!cb.checked && idx >= 0) base.splice(idx, 1);
           curSel = (base.length === allGroups.length && C.sameSet(base, allGroups)) ? null : base;
-          paintPop();
-          if (onChange) onChange(curSel);
+          changed();
         };
       });
+      $$('[data-cgp-extra]', gPopEl).forEach(function (b) {
+        b.onclick = function () { o.extra.onToggle(b.dataset.cgpExtra); paintPop(); };
+      });
       if ($('#cgp-q', gPopEl)) {
-        $('#cgp-q', gPopEl).oninput = function (e) {
-          var q = e.target.value.trim().toLowerCase();
+        var search = function () {
+          var q = $('#cgp-q', gPopEl).value.trim().toLowerCase();
           $$('.home-grp-item[data-cgplbl]', gPopEl).forEach(function (lbl) {
             lbl.hidden = Boolean(q && (lbl.dataset.cgplbl || '').indexOf(q) < 0);
           });
         };
+        $('#cgp-q', gPopEl).oninput = search;
+        $('#cgp-q', gPopEl).value = q0;
+        if (q0) search();
       }
       if ($('#cgp-clr', gPopEl)) {
-        $('#cgp-clr', gPopEl).onclick = function () { curSel = null; paintPop(); if (onChange) onChange(null); };
+        $('#cgp-clr', gPopEl).onclick = function () { curSel = null; changed(); };
       }
       if ($('#cgp-done', gPopEl)) {
         $('#cgp-done', gPopEl).onclick = C.closeGroupFilterPop;
       }
-      C.positionFloatPop(gPopEl, btn);
+      C.positionFloatPop(gPopEl, gPopAnchor);
+      if ($('.col-flt-list', gPopEl)) $('.col-flt-list', gPopEl).scrollTop = top0;
+      var back = focusSel && $(focusSel, gPopEl);
+      if (back) back.focus({ preventScroll: true });
     };
+    // Сначала экран: от него зависят значки групп в списке.
+    var changed = function () { if (onChange) onChange(curSel); paintPop(); };
 
     paintPop();
     listenPop();

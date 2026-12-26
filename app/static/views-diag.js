@@ -373,7 +373,7 @@
       { h: fb ? 'Групп' : 'Замесов', t: fb ? 'Строк ведомости: группа за сутки' : 'Число замесов', f: function (r) { return '<td>' + r.n + '</td>'; }, has: true },
       { h: 'Роздано, т', f: function (r) { return '<td>' + T.fix(r.kg / 1000, 1) + '</td>'; }, has: true },
       { h: 'Ср. загрузка', t: 'Средний % загрузки миксера', k: 'avgFill', f: function (r) {
-        var lv = T.isNum(r.avgFill) ? T.mixerFillStatus(r.avgFill, st).level : '';
+        var lv = (T.mixerFillStatus(r.avgFill, st) || {}).level || '';
         return '<td class="' + (lv === 'good' ? '' : lv) + '">' + (T.isNum(r.avgFill) ? r.avgFill + '\u00A0%' : '—') + '</td>';
       } },
       { h: 'В норме 40–85\u00A0%', t: 'Доля замесов с загрузкой миксера 40–85 %', k: 'fillPct', f: function (r) { return pctCell(r.fillPct); } },
@@ -453,7 +453,7 @@
       '<div class="actions" style="justify-content:space-between;flex-wrap:wrap">' +
         '<div class="actions">' +
           '<select id="k-oper" aria-label="Механизатор" style="width:auto;min-height:38px;height:38px"><option value="all">Все механизаторы (' + opers.length + ')</option>' + opers.map(function (op) {
-            return '<option value="' + esc(op) + '"' + (kOper === op ? ' selected' : '') + '>' + esc(op) + '</option>';
+            return '<option value="' + esc(op) + '"' + (kOper === op ? ' selected' : '') + '>' + esc(op === '—' ? 'Не указан' : op) + '</option>';
           }).join('') + '</select>' +
           '<select id="k-mixer" aria-label="Миксер" style="width:auto;min-height:38px;height:38px"><option value="all">Все миксеры (' + mixers.length + ')</option>' + mixers.map(function (mx) {
             return '<option value="' + esc(mx) + '"' + (kMixer === mx ? ' selected' : '') + '>' + esc(mx) + '</option>';

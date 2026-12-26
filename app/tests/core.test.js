@@ -83,7 +83,8 @@ test(`потребление демо-книги совпадает с Excel (${
     const e = fx.intake[i].expected, tag = `${c.row.date} ${c.row.group}`;
     near(c.feddm, e.feddm, tag + ' роздано СВ');
     near(c.refpct, e.refpct, tag + ' остаток %'); near(c.asfed, e.asfed, tag + ' съедено'); near(c.dmi, e.dmi, tag + ' СВ на голову');
-    near(c.avg7, e.avg7, tag + ' среднее 7 дн.'); near(c.dev, e.dev, tag + ' отклонение');
+    // В книге то же среднее, что показывает экран: семь предыдущих суток, а пока их меньше двух — вместе с текущими.
+    near(c.prevCnt >= 2 ? c.prevAvg7 : c.avg7, e.avg7, tag + ' среднее 7 дн.'); near(c.effDev, e.dev, tag + ' отклонение');
     assert.strictEqual(c.verdict || null, e.verdict, tag + ' оценка остатков');
     assert.strictEqual(c.check, e.check, tag + ' проверка');
   });
@@ -1687,10 +1688,41 @@ test('v2.3.3 график смен: разбор записей, пары мик
 
   const two = T.shiftPattern('2026-12-30', '2027-01-03', 'А', 'Б', 2);
   assert.deepStrictEqual(two.map(x => x.date.slice(5) + x.oper), ['12-30А', '12-31А', '01-01Б', '01-02Б', '01-03А']);
-  assert.deepStrictEqual(T.shiftPattern('2026-12-01', '2026-12-04', 'А', '', 1).map(x => x.date), ['2026-12-01', '2026-12-03']);
+  assert.deepStrictEqual(T.shiftPattern('2026-12-01', '2026-12-04', 'А', '', 1).map(x => x.oper), ['А', '', 'А', ''], 'день без сменщика остаётся пустым, а не прежним');
   assert.strictEqual(T.shiftPattern('2026-12-01', '2026-12-04', 'А', 'Б', 0).filter(x => x.oper === 'А').length, 4);
   assert.deepStrictEqual(T.shiftPattern('2026-12-04', '2026-12-01', 'А', 'Б', 1), []);
   assert.deepStrictEqual(T.shiftPattern('2026-12-01', '2026-12-04', '', 'Б', 1), []);
+
+  // Следующий месяц продолжает чередование, а не начинает его заново.
+  const next = (days, second, run) => T.shiftPattern('2027-01-01', '2027-01-04', 'А', second, run, T.shiftPhase(days, '2027-01-01', 'А', second, run)).map(x => x.oper || '-').join('');
+  assert.strictEqual(next({ '2026-12-31': 'А' }, 'Б', 2), 'АББА');
+  assert.strictEqual(next({ '2026-12-31': 'А', '2026-12-30': 'А' }, 'Б', 2), 'ББАА');
+  assert.strictEqual(next({ '2026-12-31': 'Б', '2026-12-30': 'А' }, 'Б', 2), 'БААБ');
+  assert.strictEqual(next({ '2026-12-31': 'Б', '2026-12-30': 'Б' }, 'Б', 2), 'ААББ');
+  assert.strictEqual(next({ '2026-12-30': 'А' }, '', 1), 'А-А-');
+  assert.strictEqual(next({ '2026-12-31': 'А' }, '', 1), '-А-А');
+  assert.strictEqual(next({ '2026-12-20': 'А' }, '', 2), 'АА--', 'старый график давно кончился');
+  assert.strictEqual(next({ '2026-12-31': 'В' }, 'Б', 2), 'ААББ');
+  assert.strictEqual(next({}, 'Б', 0), 'АААА');
+});
+
+test('v2.3.5 переименованный миксер узнаётся по прежнему названию из Kepler', () => {
+  const st = Object.assign(T.defaults(), { mixers: ['Большой', 'М2'], mixerAliases: { 'миксер 1': 'Большой' }, mixerSpecs: { 'Большой': { volumeM3: 20, maxKg: 7000 } } });
+  assert.strictEqual(T.localMixer('Миксер  1, М2', st), 'Большой, М2');
+  assert.strictEqual(T.localMixer('', st), '');
+  assert.strictEqual(T.mixerSpecFor('Миксер 1', st).maxKg, 7000);
+  const crew = T.shiftCrewMap([{ date: '2026-12-20', crew: { 'миксер 1': 'Старый', 'Большой': 'Иван' } }, { date: '2026-12-21', crew: { 'Миксер 1': 'Пётр' } }], st);
+  assert.strictEqual(T.shiftOperFor(crew, '2026-12-20', 'Большой'), 'Иван');
+  assert.strictEqual(T.shiftOperFor(crew, '2026-12-21', 'Большой'), 'Пётр');
+  const day = { date: '2026-12-20', tier: 'A', groups: [], batches: [{ pid: 'p', mx: 'Миксер 1', op: '', fill: 60, loadKg: 1000, unlKg: 1000, grps: [] }] };
+  const ks = T.analyzeKeplerPeriod([day], [], [], st, { days: 7, shifts: [{ date: '2026-12-20', crew: { 'Большой': 'Иван' } }] });
+  assert.deepStrictEqual(ks.boardCrew.map(r => [r.mixer, r.oper]), [['Большой', 'Иван']]);
+  // Просев записан с другим написанием названия — человек всё равно находится.
+  const sift = { date: '2026-12-20', kind: 'TMR', mixer: 'большой', oper: 'Олег', samples: [{ type: 'fresh', point: 1, w: [25, 210, 70, 180] }] };
+  assert.strictEqual(T.analyzeKeplerPeriod([day], [sift], [], st, { days: 7 }).boardOper[0].key, 'Олег');
+  // «Смена 20» — подпись по дате: в списке механизаторов это один пункт «не указан».
+  assert.deepStrictEqual(T.analyzeKeplerPeriod([day, Object.assign({}, day, { date: '2026-12-19' })], [], [], st, { days: 7 }).boardOper.map(r => r.key), ['—']);
+  assert.strictEqual(T.mixerFillStatus(0, st), null);
 });
 
 test('v2.3.3 analyzeKeplerPeriod: механизатор из графика важнее Kepler и просева, разбор по сменам', () => {
@@ -1738,4 +1770,188 @@ test('v2.3.3 остатки «не взвешивали»: потреблени�
   // Просто пустое поле — это ещё не «не взвешивали», а 0 по-прежнему значит «съели всё».
   assert.ok(T.intakeDataQuality(base, st).reasons.includes('не внесены остатки'));
   near(T.intakeCalc(Object.assign({ ref: 0 }, base), st).dmi, 23, 'СВ на голову при нуле');
+});
+
+// ---------- причины скачка потребления ----------
+// Группа 100 голов: каждый день 5000 кг, остаток 200 кг, СВ 45 %. patch меняет отдельные дни по номеру.
+const herd = (n, patch = {}) => T.intakeAll(Array.from({ length: n }, (_, i) => Object.assign(
+  { date: T.isoFromDayNum(T.dayNum('2026-12-01') + i), group: 'Гр 1', heads: 100, fed: 5000, ref: 200, dm: 45 }, patch[i] || {})), st);
+const jumps = (n, patch, opts) => T.intakeJumps(herd(n, patch), opts);
+const marked = js => js.filter(j => j.mark);
+
+test('скачок: раздали меньше при том же поголовье', () => {
+  const [j, ...rest] = marked(jumps(8, { 7: { fed: 4000 } }));
+  assert.strictEqual(rest.length, 0);
+  assert.deepStrictEqual([j.date, j.kind, j.doubt], ['2026-12-08', 'feed', '']);
+  assert.strictEqual(T.jumpText(j), 'Раздали меньше обычного');
+  near(j.base, 21.6, 'обычный уровень');
+  near(j.parts.feed, -4.5, 'вклад раздачи');
+  assert.strictEqual(T.jumpText(marked(jumps(8, { 7: { fed: 6000 } }))[0]), 'Раздали больше обычного');
+  // Голов прибавили больше, чем корма: всего раздали больше, на голову — меньше.
+  assert.strictEqual(T.jumpText(marked(jumps(8, { 7: { heads: 130, fed: 5900 } }))[0]), 'На голову раздали меньше обычного');
+});
+
+test('скачок: остаток вырос при той же раздаче', () => {
+  const j = marked(jumps(8, { 7: { ref: 1200 } }))[0];
+  assert.deepStrictEqual([j.kind, j.doubt, T.jumpText(j)], ['appetite', '', 'Раздали как обычно, а съели меньше']);
+  // Раздача тоже упала — «как обычно» писать нельзя.
+  const both = marked(jumps(8, { 7: { ref: 1400, fed: 4500 } }))[0];
+  assert.strictEqual(both.kind, 'appetite');
+  assert.strictEqual(T.jumpText(both), 'Остаток больше обычного, и раздали меньше');
+});
+
+test('скачок: голов стало больше, а корма столько же; поровну — скачка нет', () => {
+  const j = marked(jumps(8, { 7: { heads: 120 } }))[0];
+  assert.deepStrictEqual([j.kind, T.jumpText(j)], ['heads', 'Голов стало больше, а корма столько же']);
+  assert.deepStrictEqual([j.headsShift.from, j.headsShift.to, j.headsShift.vs], [100, 120, 'prev']);
+  assert.strictEqual(T.jumpText(marked(jumps(8, { 7: { heads: 80 } }))[0]), 'Голов стало меньше, а корма столько же');
+  assert.strictEqual(marked(jumps(8, { 7: { heads: 120, fed: 6000, ref: 240 } })).length, 0);
+});
+
+test('скачок: изменили СВ корма — сдвинулся расчёт, у показателя «корм на голову» его нет', () => {
+  const up = marked(jumps(8, { 7: { dm: 50 } }))[0], down = marked(jumps(8, { 7: { dm: 40 } }))[0];
+  assert.deepStrictEqual([up.kind, T.jumpText(up)], ['calc', 'Сдвинулся расчёт: СВ в ведомости повысили']);
+  assert.strictEqual(T.jumpText(down), 'Сдвинулся расчёт: СВ в ведомости понизили');
+  assert.strictEqual(marked(jumps(8, { 7: { dm: 50 } }, { metric: 'asfed' })).length, 0);
+});
+
+test('скачок: главная причина — того же знака, что и отклонение', () => {
+  // СВ подняли (+), остаток вырос (−): итог вниз, значит причина — остаток.
+  const j = marked(jumps(8, { 7: { dm: 50, ref: 1500 } }))[0];
+  assert.ok(j.diff < 0 && j.parts.calc > 0);
+  assert.strictEqual(j.kind, 'appetite');
+});
+
+test('скачок на нулевом остатке — сомнительный', () => {
+  const wet = {};
+  for (let i = 0; i < 7; i++) wet[i] = { ref: 900 };
+  const j = marked(jumps(8, Object.assign({ 7: { ref: 0 } }, wet)))[0];
+  assert.deepStrictEqual([j.kind, j.doubt], ['appetite', 'today']);
+  assert.strictEqual(marked(jumps(8, Object.assign({ 7: { ref: 0 } }, wet), { skipZeros: true })).length, 0);
+  // Остаток сегодня 0, но дело в раздаче — вывод на нуле не держится.
+  assert.strictEqual(marked(jumps(8, { 7: { ref: 0, fed: 6000 } }))[0].doubt, '');
+});
+
+test('нули в базе сравнения: без них скачка нет — отметка сомнительная', () => {
+  const patch = { 7: { ref: 700 } };
+  for (let i = 0; i < 7; i++) patch[i] = { ref: i < 5 ? 0 : 700 };
+  const all = jumps(8, patch);
+  assert.deepStrictEqual(marked(all).map(j => [j.date, j.kind, j.doubt]), [['2026-12-06', 'appetite', 'base']]);
+  assert.strictEqual(marked(jumps(8, patch, { skipZeros: true })).length, 0);
+  // Нули есть, но вывод от них не зависит.
+  assert.strictEqual(marked(jumps(8, { 2: { ref: 0 }, 7: { fed: 3500 } })).pop().doubt, '');
+});
+
+test('скачок держится несколько дней — один знак; после возврата — новый', () => {
+  const low = { fed: 4200 }, js = jumps(12, { 7: low, 8: low, 9: low });
+  assert.deepStrictEqual(marked(js).filter(j => j.pct < 0).map(j => j.date), ['2026-12-08']);
+  assert.strictEqual(js[8].since, '2026-12-08');
+  const again = marked(jumps(14, { 7: low, 12: low })).filter(j => j.pct < 0).map(j => j.date);
+  assert.deepStrictEqual(again, ['2026-12-08', '2026-12-13']);
+});
+
+test('скачок: меньше двух предыдущих дней — отметок нет; «не взвешивали» не считается', () => {
+  assert.strictEqual(marked(jumps(2, { 1: { fed: 2500 } })).length, 0);
+  assert.strictEqual(marked(jumps(3, { 2: { fed: 2500 } })).length, 1);
+  assert.strictEqual(marked(jumps(3, { 0: { ref: null, refNone: true }, 2: { fed: 2500 } })).length, 0);
+  assert.strictEqual(jumps(3, { 1: { ref: null, refNone: true } }).length, 2);
+});
+
+test('скачок: у группы с большим разбросом порог выше 8 %', () => {
+  const wavy = {};
+  for (let i = 0; i < 10; i++) wavy[i] = { fed: i % 2 ? 5300 : 4700 };
+  const calm = jumps(11, { 10: { fed: 5600 } }).pop(), noisy = jumps(11, Object.assign({ 10: { fed: 5600 } }, wavy)).pop();
+  assert.deepStrictEqual([calm.thr, calm.mark], [8, true]);
+  assert.ok(noisy.thr > 20 && !noisy.jump);
+});
+
+test('скачок: сумма вкладов сходится с отклонением при любых изменениях', () => {
+  const patch = { 1: { refdm: 60 }, 2: { heads: 140, fed: 6100 }, 3: { ref: 0, dm: 38 }, 4: { ref: 2000, refdm: 52 }, 5: { dm: 51, heads: 70 }, 6: { fed: 2900, ref: 10 }, 7: { heads: 111, fed: 4321, ref: 777, dm: 47.5, refdm: 55 } };
+  ['dmi', 'asfed'].forEach(metric => {
+    const js = jumps(8, patch, { metric }).filter(j => j.parts), src = herd(8, patch);
+    assert.strictEqual(js.length, 6);
+    js.forEach(j => {
+      near(j.parts.feed + j.parts.appetite + j.parts.calc, j.diff, metric + ' ' + j.date);
+      if (metric === 'dmi') near(j.base, src.find(c => c.row.date === j.date).prevAvg7, 'база та же, что в «Потреблении»');
+      else assert.strictEqual(j.parts.calc, 0);
+    });
+  });
+});
+
+// Несколько дней подряд с одной правкой: spell(7, 3, …) — дни 7, 8 и 9.
+const spell = (from, n, patch) => Object.fromEntries(Array.from({ length: n }, (_, k) => [from + k, patch]));
+const dates = js => js.map(j => j.date);
+
+test('скачок усилился: второй знак в этот день, со своей причиной', () => {
+  const js = jumps(11, { 7: { fed: 4400 }, 8: { fed: 4400, ref: 1300 }, 9: { fed: 4400, ref: 1300 } });
+  assert.deepStrictEqual(marked(js).map(j => [j.date, j.kind]), [['2026-12-08', 'feed'], ['2026-12-09', 'appetite']]);
+  assert.strictEqual(js[7].deeper, null);
+  assert.strictEqual(js[8].deeper.date, '2026-12-08');
+  near(js[8].deeper.pct, js[7].pct, 'с чем сравнили');
+  assert.ok(Math.abs(js[8].pct) > Math.abs(js[7].pct) + js[8].thr);
+  assert.strictEqual(js[8].since, '2026-12-08');
+  near(js[8].parts.feed + js[8].parts.appetite + js[8].parts.calc, js[8].diff, 'сумма вкладов');
+  // Следующий день не глубже — знака нет, но известно, где стоят знаки.
+  assert.deepStrictEqual([js[9].mark, js[9].marks], [false, ['2026-12-08', '2026-12-09']]);
+  // Стало хуже, но меньше чем на порог, — знак остаётся один.
+  assert.deepStrictEqual(dates(marked(jumps(9, { 7: { fed: 4400 }, 8: { fed: 4200 } }))), ['2026-12-08']);
+  // То же вверх.
+  assert.deepStrictEqual(dates(marked(jumps(9, { 7: { fed: 5600 }, 8: { fed: 6400 } }))), ['2026-12-08', '2026-12-09']);
+});
+
+test('скачок: возврат к обычному после просадки или подъёма — не скачок', () => {
+  const dip = jumps(12, spell(7, 3, { fed: 3800 })), up = jumps(12, spell(7, 3, { fed: 6300 }));
+  assert.deepStrictEqual(dates(marked(dip)), ['2026-12-08']);
+  assert.deepStrictEqual([dip[10].jump, dip[10].mark, dip[10].doubt], [false, false, '']);
+  assert.deepStrictEqual([dip[10].back.since, dip[10].back.dir], ['2026-12-08', -1]);
+  near(dip[10].back.level, 21.6, 'обычный уровень до просадки');
+  assert.ok(dip[10].pct > dip[10].thr, 'по среднему за 7 дней это выглядело бы скачком');
+  assert.deepStrictEqual(dates(marked(up)), ['2026-12-08']);
+  assert.strictEqual(up[10].back.dir, 1);
+  // День с пропуском внутри просадки расчёт не ломает.
+  const gap = jumps(12, Object.assign(spell(7, 3, { fed: 3800 }), { 8: { fed: 3800, ref: null } }));
+  assert.deepStrictEqual(dates(marked(gap)), ['2026-12-08']);
+});
+
+test('скачок: после просадки показатель ушёл выше прежнего — это скачок', () => {
+  const js = jumps(11, Object.assign(spell(7, 3, { fed: 3800 }), { 10: { fed: 6200 } }));
+  assert.deepStrictEqual(marked(js).map(j => [j.date, j.pct > 0]), [['2026-12-08', false], ['2026-12-11', true]]);
+  assert.strictEqual(js[10].back, null);
+});
+
+test('скачок: просадка стала новым уровнем — возврат отмечен как скачок', () => {
+  // Четыре дня из семи в базе — уже большинство; длинная просадка — тем более, хотя её отклонение давно «закончилось».
+  [4, 6, 9, 13].forEach(n => {
+    const js = jumps(7 + n + 1, spell(7, n, { fed: 3800 })), last = js[js.length - 1];
+    assert.deepStrictEqual([last.mark, last.back, last.pct > 0], [true, null, true], n + ' дн.');
+  });
+});
+
+test('скачок: до просадки меньше двух дней — сравнить не с чем, знак остаётся', () => {
+  const js = T.intakeJumps(herd(6, { 0: { ref: null }, 1: { ref: null }, 4: { fed: 3000 } }), {});
+  assert.deepStrictEqual(dates(marked(js)), ['2026-12-05']);
+  assert.ok(js.every(j => j.back === null || j.back.level > 0));
+});
+
+test('правка СВ корма и количество корма названы отдельно, каждый со своим знаком', () => {
+  // [СВ в ведомости], [съели корма], [съели СВ]
+  const say = (dm, asfed) => T.dmShiftText(dm, asfed, [dm[0] * asfed[0] / 100, dm[1] * asfed[1] / 100]);
+  assert.strictEqual(say([40.7, 43.7], [45.1, 39.4]),
+    'СВ корма в ведомости повысили с 40,7 до 43,7 %: от этого съеденное СВ по расчёту выросло на 1,2 кг на голову. ' +
+    'Самого корма съели меньше, 39,4 кг вместо 45,1 кг: это убавило 2,4 кг СВ. Итог: съеденное СВ снизилось с 18,4 до 17,2 кг (−6,2 %).');
+  assert.match(say([40, 43], [40, 44]), /повысили .*выросло на 1,3 кг.*съели больше.*прибавило 1,6 кг СВ\. Итог: съеденное СВ выросло с 16,0 до 18,9 кг \(\+18,3 %\)/);
+  assert.match(say([43, 40], [44, 40]), /понизили .*снизилось на 1,3 кг.*съели меньше.*убавило 1,6 кг СВ\. Итог: съеденное СВ снизилось/);
+  assert.match(say([43, 40], [40, 46]), /понизили .*снизилось на 1,3 кг.*съели больше.*прибавило 2,5 кг СВ\. Итог: съеденное СВ выросло/);
+  assert.match(say([40, 43], [45, 45.1]), /выросло на 1,4 кг на голову\. Самого корма съели почти столько же: 45,1 кг, было 45,0 кг\. Итог: съеденное СВ выросло/);
+  // Вклады погасили друг друга.
+  assert.match(say([40, 44], [44, 40]), /выросло на 1,7 кг.*убавило 1,7 кг СВ\. Итог: съеденное СВ почти не изменилось: было 17,6, стало 17,6 кг\.$/);
+  // Молодняк ест мало — с сотыми.
+  assert.match(say([40, 42], [12, 11]), /на 0,23 кг на голову.*убавило 0,41 кг СВ/);
+});
+
+test('правка СВ корма: без заметной правки или данных подсказки нет', () => {
+  assert.strictEqual(T.dmShiftText([40, 40.9], [45, 40], [18, 16.4]), '');
+  assert.strictEqual(T.dmShiftText([40, null], [45, 40], [18, 16.4]), '');
+  // В ведомости СВ выросло, а в съеденном корме нет (правка пришлась на дни без остатков) — причину не выдумываем.
+  assert.strictEqual(T.dmShiftText([40, 42], [45, 40], [18, 16]), '');
 });

@@ -184,6 +184,14 @@ def validate_record(r):
     base_rev = r.get('baseRev', r.get('rev'))
     if isinstance(base_rev, bool) or not isinstance(base_rev, int) or base_rev < 0:
         base_rev = 0
+    base = r.get('base')
+    sent = r.get('sent')
+    if not isinstance(sent, list) or len(sent) > 20 or any(
+            not isinstance(x, dict) or not isinstance(x.get('at'), str) or not isinstance(x.get('data'), dict) for x in sent):
+        sent = []
+    seen_rev = r.get('seenRev')
+    if isinstance(seen_rev, bool) or not isinstance(seen_rev, int) or seen_rev < 0:
+        seen_rev = 0
     author = r.get('author')
     if author is not None and (not isinstance(author, str) or len(author) > 200):
         raise state.HttpError('Некорректное поле author', 400)
@@ -350,6 +358,11 @@ def validate_record(r):
                         _check_num(mv.get('maxKg'), 'макс. загрузка миксера %s' % mk, gt=0, hi=100000)
                     else:
                         _check_num(mv, 'объём миксера %s' % mk, gt=0, hi=200)
+            aliases = data.get('mixerAliases')
+            if aliases is not None:
+                if not isinstance(aliases, dict) or len(aliases) > 500 or any(
+                        not isinstance(x, str) or len(x) > 200 for kv in aliases.items() for x in kv):
+                    raise state.HttpError('Некорректный список прежних названий миксеров', 422)
             feeds = data.get('feeds')
             if feeds is not None:
                 if not isinstance(feeds, list) or len(feeds) > 200:
@@ -411,5 +424,8 @@ def validate_record(r):
         'deleted': deleted,
         'author': author or '',
         'updatedAt': updated_at or '',
-        'baseRev': base_rev,
+        'baseRev': base_rev,                                   # ревизия, с которой начали правку
+        'seenRev': seen_rev,                                   # до какой ревизии клиент видел базу, если baseRev неизвестна
+        'sent': sent,                                          # прежние правки, на отправку которых не пришёл ответ
+        'base': base if isinstance(base, dict) else None,      # с каких данных начали правку, если на сервере их нет
     }

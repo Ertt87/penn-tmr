@@ -86,10 +86,13 @@ function makeServer() {
       return reply({ version: s.version, dbId: s.dbId, epoch: s.epoch, rev: s.rev, records: [...s.recs.values()].filter((r) => r.rev > since) });
     }
     const body = JSON.parse(opts.body);
+    if (body.client !== s.version) return reply({ error: 'обновите страницу' }, 426);
     s.pushes.push(body.records);
-    if (body.expectedDbId && body.expectedDbId !== s.dbId) return reply({ error: 'другая база' }, 409);
-    const saved = body.records.map((r) => {
+    if (s.reject) return reply({ error: s.reject }, 422);
+    if ((body.expectedDbId && body.expectedDbId !== s.dbId) || (body.expectedEpoch && body.expectedEpoch !== s.epoch)) return reply({ error: 'другая база' }, 409);
+    const saved = body.records.flatMap((r) => {
       const over = s.onPush && s.onPush(r);
+      if (Array.isArray(over)) return over;                   // готовый ответ сервера
       if (over) { const rev = s.put(Object.assign({}, r, { data: over })); return { id: r.id, rev, data: over }; }
       return { id: r.id, rev: s.put(r) };
     });
@@ -360,4 +363,346 @@ test('после сохранения пересчитываются тольк�
   await S.sync();
   assert.strictEqual(S.intakes().length, 3, 'записи с другого устройства попадают в расчёт');
   assert.strictEqual(S.intakeFor('2026-12-21', 'Гр 1').dmi, 25);
+});
+
+// ---------- 2.3.5: потери правок, найденные независимой проверкой
+const RESTORE = (srv, epoch) => { srv.epoch = epoch; };
+const seed = async (p, srv, rec) => { srv.put(rec); const S = await openTab(p, srv); await S.sync(); await S.flushStorage(); return S; };
+
+test('настройки уходят вместе с тем, с чего начали правку', async () => {
+  const p = profileOf(), srv = makeServer();
+  srv.down = true;
+  const S = await openTab(p, srv);
+  S.ensureInList('users', 'Новый');                         // вход с нового телефона: общих настроек он ещё не видел
+  S.ensureInList('opers', 'Олег');
+  srv.down = false;
+  await S.sync();
+  const sent = srv.pushes[0][0];
+  assert.deepStrictEqual([sent.data.users, sent.data.opers], [['Новый'], ['Олег']]);
+  assert.deepStrictEqual([sent.base.users, sent.base.opers], [[], []], 'начало — настройки до первой правки, а не до второй');
+  assert.strictEqual(sent.rev, undefined);
+
+  const st = S.settings();                                  // экран открыт, а настройки тем временем изменили с другого устройства
+  srv.put({ id: 'settings', kind: 'settings', data: Object.assign({}, sent.data, { groups: ['Чужая'] }) });
+  await S.sync();
+  st.users.push('Второй');
+  S.saveSettings(st);
+  await S.sync();
+  assert.deepStrictEqual(srv.pushes[1][0].base.groups, [], 'чужая группа не должна выглядеть удалённой');
+  assert.strictEqual(S.state.recs.settings.base, undefined);
+});
+
+test('форма после слияния не откатывает чужое при повторном сохранении', async () => {
+  const p = profileOf(), srv = makeServer(), S = await seed(p, srv, walk('w'));
+  srv.onPush = (r) => Object.assign({}, r.data, { comment: 'чужое' });
+  const form = Object.assign(walk('w', { chewing: 55 }), { rev: 1 });
+  S.save(form);
+  await S.sync();
+  form.data.resting = 10;
+  S.save(form);
+  await S.sync();
+  assert.deepStrictEqual(srv.pushes[1][0].base, walk('w', { chewing: 55 }).data);
+  assert.strictEqual(srv.pushes[1][0].data.resting, 10);
+});
+
+test('запись, сведённую сервером с другой за те же сутки, клиент заменяет оставшейся', async () => {
+  const p = profileOf(), srv = makeServer();
+  srv.put(walk('live'));
+  const S = await seed(p, srv, walk('dup'));
+  srv.onPush = () => [{ id: 'dup', rev: 9, deleted: true }, { id: 'live', rev: 10, data: walk('live', { chewing: 11 }).data }];
+  S.save(walk('dup', { chewing: 11 }));
+  await S.sync();
+  assert.strictEqual(S.state.recs.dup, undefined);
+  assert.strictEqual(S.state.recs.live.data.chewing, 11);
+  assert.strictEqual(S.state.outbox.length, 0);
+});
+
+test('вторая вкладка не отправляет копию правки, которую первая уже исправила и отправила', async () => {
+  const p = profileOf(), srv = makeServer();
+  srv.put(walk('w'));
+  const A = await openTab(p, srv);
+  await A.sync();
+  srv.down = true;
+  A.save(walk('w', { chewing: 1 }));
+  const B = await openTab(p, srv);
+  assert.deepStrictEqual(clone(B.state.outbox), ['w']);
+  await tick(3);
+  A.save(walk('w', { chewing: 2 }));
+  srv.down = false;
+  await A.sync();
+  await B.sync();
+  assert.deepStrictEqual(srv.pushes.flat().map((r) => r.data.chewing), [2]);
+  assert.strictEqual(B.state.recs.w.data.chewing, 2);
+  assert.strictEqual(B.state.outbox.length, 0);
+});
+
+test('одну запись правят в двух вкладках без связи — доходят обе правки', async () => {
+  const p = profileOf(), srv = makeServer(), A = await seed(p, srv, walk('w'));
+  const B = await openTab(p, srv);
+  srv.down = true;
+  A.save(walk('w', { chewing: 1 }));
+  await tick(3);
+  B.save(walk('w', { resting: 2 }));
+  const C = await openTab(p, srv);                          // обе вкладки закрыты
+  srv.down = false;
+  await C.sync();
+  const sent = srv.pushes.flat();
+  assert.deepStrictEqual(sent.map((r) => [r.data.chewing, r.data.resting, r.rev]), [[1, 40, 1], [60, 2, 1]]);
+  assert.ok(sent.every((r) => !('_db' in r)), 'служебные поля на сервер не уходят');
+  assert.deepStrictEqual(p.ls.keys().filter((k) => /^tmr\.[pq]\./.test(k)), []);
+});
+
+test('правка прежней базы попадает в карантин, а не в новую базу', async () => {
+  const p = profileOf(), srv = makeServer(), old = await seed(p, srv, walk('w'));
+  srv.down = true;
+  old.save(walk('lost'));
+  await old.flushStorage();
+  const key = p.ls.getItem('tmr.p.lost');
+  Object.assign(srv, { down: false, dbId: 'db2', epoch: '7' });
+  const S = await openTab(p, srv);
+  await S.sync();
+  S.discardQuarantine();
+  p.ls.setItem('tmr.p.lost', key);                          // её дописала вкладка, которая ещё не знает о новой базе
+  const next = await openTab(p, srv);
+  await next.sync();
+  assert.ok(!srv.recs.has('lost'));
+  assert.deepStrictEqual(clone(next.quarantine().records.map((r) => r.id)), ['lost']);
+  assert.strictEqual(p.ls.getItem('tmr.p.lost'), null);
+});
+
+test('после отката базы вкладка перечитывает её один раз и сохраняет дальше', async () => {
+  const p = profileOf(), srv = makeServer(), S = await seed(p, srv, walk('w'));
+  RESTORE(srv, '2');
+  await S.sync();
+  S.save(walk('after'));
+  await S.sync();
+  await S.sync();
+  assert.ok(srv.recs.has('after'));
+  assert.strictEqual(S.quarantine(), null);
+  assert.strictEqual(S.state.epoch, '2');
+});
+
+test('две смены базы подряд: в карантине обе версии записи', async () => {
+  const p = profileOf(), srv = makeServer(), S = await seed(p, srv, walk('w'));
+  for (const [epoch, chewing] of [['2', 11], ['3', 22]]) {
+    srv.down = true;
+    S.save(walk('w', { chewing }));
+    await S.sync();
+    Object.assign(srv, { down: false, epoch });
+    await S.sync();
+    await tick(3);
+  }
+  assert.deepStrictEqual(clone(S.quarantine().records.map((r) => r.data.chewing)), [11, 22]);
+  srv.pushes.length = 0;
+  S.applyQuarantine();
+  await S.sync();
+  assert.deepStrictEqual(srv.pushes.flat().map((r) => r.data.chewing), [11, 22], 'ранняя версия остаётся в истории сервера');
+  assert.strictEqual(S.quarantine(), null);
+});
+
+test('карантин переживает переполненную память браузера', async () => {
+  for (const noIdb of [false, true]) {
+    const p = profileOf({ noIdb }), srv = makeServer(), S = await seed(p, srv, walk('w'));
+    srv.down = true;
+    S.save(walk('big', { comment: 'я'.repeat(800) }));
+    await S.flushStorage();
+    p.ls.limit = 1500;
+    Object.assign(srv, { down: false, epoch: '2' });
+    await S.sync();
+    assert.strictEqual(S.state.epoch, '2');
+    const next = await openTab(p, srv);
+    assert.deepStrictEqual(clone(next.quarantine().records.map((r) => r.id)), ['big'], noIdb ? 'localStorage' : 'IndexedDB');
+    p.ls.limit = Infinity;
+    next.applyQuarantine();
+    await next.sync();
+    await next.flushStorage();
+    assert.ok(srv.recs.has('big'));
+    assert.strictEqual((await openTab(p, srv)).quarantine(), null);
+  }
+});
+
+test('если карантин негде хранить, правки остаются в очереди', async () => {
+  const p = profileOf({ noIdb: true }), srv = makeServer(), S = await seed(p, srv, walk('w'));
+  srv.down = true;
+  S.save(walk('big', { comment: 'я'.repeat(800) }));
+  p.ls.limit = 10;
+  Object.assign(srv, { down: false, epoch: '2' });
+  await S.sync();
+  assert.deepStrictEqual(clone(S.state.outbox), ['big']);
+  assert.ok(!srv.recs.has('big'));
+  assert.match(S.state.lastPushError, /карантин/);
+});
+
+test('отклонённая запись не пропадает, даже если список ошибок не помещается в память', async () => {
+  const p = profileOf(), srv = makeServer(), S = await seed(p, srv, walk('w'));
+  srv.reject = 'не прошла проверку';
+  p.ls.limit = 400;
+  S.save(walk('bad', { comment: 'я'.repeat(500) }));
+  assert.strictEqual(S.state.storageError, true, 'о переполнении видно сразу');
+  await S.sync();
+  assert.strictEqual(S.pushErrors().length, 0);
+  assert.deepStrictEqual(clone(S.state.outbox), ['bad']);
+  p.ls.limit = Infinity;
+  await S.sync();
+  assert.strictEqual(S.pushErrors()[0].id, 'bad');
+  assert.strictEqual(S.state.outbox.length, 0);
+});
+
+test('без IndexedDB при нехватке места остаются настройки и свежие записи', async () => {
+  const p = profileOf({ noIdb: true, limit: 40000 }), srv = makeServer();
+  srv.put({ id: 'settings', kind: 'settings', data: { groups: ['Гр 1'] } });
+  for (let i = 0; i < 400; i++) srv.put(walk('r' + i, { date: '2026-' + String(1 + i % 12).padStart(2, '0') + '-10' }));
+  let S = await openTab(p, srv);
+  await S.sync();
+  assert.strictEqual(Object.keys(S.state.recs).length, 401);
+  srv.down = true;
+  S = await openTab(p, srv);
+  const kept = S.walks().map((r) => r.data.date);
+  assert.ok(kept.length >= 15 && kept.length < 400, String(kept.length));
+  assert.ok(kept[kept.length - 1] >= '2026-06', 'остались самые свежие');
+  assert.deepStrictEqual(clone(S.settings().groups), ['Гр 1']);
+  srv.down = false;
+  await S.sync();
+  assert.strictEqual(Object.keys(S.state.recs).length, 401);
+});
+
+test('правка из очереди 2.3.2 уходит с ревизией, до которой тот телефон видел базу', async () => {
+  const p = profileOf(), srv = makeServer();
+  srv.put(walk('w'));
+  p.ls.setItem('tmr.recs', JSON.stringify({ w: Object.assign(walk('w', { chewing: 5 }), { updatedAt: '2026-01-01T00:00:00.000Z' }) }));
+  p.ls.setItem('tmr.outbox', '["w"]');
+  p.ls.setItem('tmr.rev', '1');
+  const S = await openTab(p, srv);
+  await S.sync();
+  assert.strictEqual(srv.pushes[0][0].seenRev, 1);
+  assert.strictEqual(S.state.recs.w.seenRev, undefined);
+});
+
+test('сервер обновили раньше страницы: записи ждут в очереди', async () => {
+  const p = profileOf(), srv = makeServer(), S = await seed(p, srv, walk('w'));
+  S.save(walk('n'));
+  srv.version = '99.0.0';
+  await S.sync();
+  assert.deepStrictEqual(clone(S.state.outbox), ['n']);
+  assert.strictEqual(S.state.info.version, '99.0.0');
+  assert.strictEqual(S.pushErrors().length, 0);
+});
+
+test('переименование миксера помнит прежнее название', async () => {
+  const p = profileOf(), srv = makeServer(), S = await openTab(p, srv);
+  S.ensureInList('mixers', 'Миксер 1');
+  S.save({ id: 'i', kind: 'intake', data: { date: '2026-12-20', group: 'Гр 1', mixer: 'М2, миксер 1' } });
+  S.updateMixer('Миксер 1', 'Большой', 20, null);
+  assert.strictEqual(S.state.recs.i.data.mixer, 'М2, Большой');
+  S.updateMixer('Большой', 'Главный', 20, null);
+  assert.deepStrictEqual(clone(S.settings().mixerAliases), { 'миксер 1': 'Главный', 'большой': 'Главный' });
+  S.syncKeplerMixers([{ name: 'Миксер 1', payload: 7000 }]);
+  assert.deepStrictEqual(clone(S.settings().mixers), ['Главный'], 'Kepler не заводит переименованный миксер заново');
+  assert.strictEqual(S.settings().mixerSpecs['Главный'].maxKg, 7000);
+  S.setShifts([{ date: '2026-12-20', mixer: 'Главный', oper: 'Иван' }]);
+  assert.strictEqual(S.shiftOper('2026-12-20', 'Главный'), 'Иван');
+  S.ensureInList('mixers', 'Миксер 1');                     // под старым названием купили другой миксер
+  assert.deepStrictEqual(clone(S.settings().mixerAliases), { 'большой': 'Главный' });
+});
+
+// Сервер принимает правку, но ответ до клиента не доходит.
+const loseAnswer = async (srv, S) => {
+  const real = srv.fetch, w = sandboxes[sandboxes.length - 1];
+  w.fetch = (url, o) => (url.startsWith('/api/push') ? real(url, o).then(() => { throw new TypeError('Failed to fetch'); }) : real(url, o));
+  await S.sync();
+  w.fetch = real;
+};
+
+test('карантин: в новую базу уходит вместе с тем, с чего началась правка', async () => {
+  const p = profileOf(), srv = makeServer(), S = await seed(p, srv, walk('w', { chewing: 50 }));
+  srv.down = true;
+  S.save(walk('w', { chewing: 55 }));
+  S.save(walk('w', { chewing: 58 }));
+  S.save(walk('n'));
+  const again = await openTab(p, srv);                      // программу закрыли и открыли
+  Object.assign(srv, { down: false, epoch: '2' });
+  srv.put(walk('w', { chewing: 50, resting: 99 }));
+  await again.sync();
+  const q = again.quarantine().records;
+  assert.deepStrictEqual(clone(q.map((r) => [r.id, again.quarantineEffect(r)]).sort()), [['n', 'new'], ['w', 'merge']]);
+  assert.ok(q.every((r) => !r.orig));
+  srv.pushes.length = 0;
+  again.applyQuarantine();
+  await again.sync();
+  const sent = srv.pushes.flat().find((r) => r.id === 'w');
+  assert.deepStrictEqual([sent.base.chewing, sent.base.resting, sent.data.chewing], [50, 40, 58]);
+  assert.strictEqual(sent.orig, undefined);
+});
+
+test('карантин: правка просева на месте тоже помнит, с чего началась', async () => {
+  const p = profileOf(), srv = makeServer(), S = await seed(p, srv, walk('w', { chewing: 50 }));
+  const rec = S.getRec('w');
+  S.startEdit(rec);
+  srv.down = true;
+  rec.data.chewing = 51;
+  S.save(rec);
+  rec.data.chewing = 52;
+  S.save(rec);
+  Object.assign(srv, { down: false, epoch: '2' });
+  await S.sync();
+  const q = S.quarantine().records[0];
+  assert.deepStrictEqual([q.base.chewing, q.data.chewing], [50, 52]);
+});
+
+test('карантин не затирает правку той же записи, сделанную уже в новой базе', async () => {
+  const p = profileOf(), srv = makeServer(), S = await seed(p, srv, walk('w', { chewing: 50 }));
+  srv.down = true;
+  S.save(walk('w', { chewing: 55 }));
+  Object.assign(srv, { down: false, epoch: '2' });
+  await S.sync();
+  srv.down = true;
+  S.save(walk('w', { resting: 77 }));
+  assert.strictEqual(S.applyQuarantine(), 1);
+  assert.strictEqual(S.state.recs.w.data.resting, 77);
+  srv.down = false;
+  srv.pushes.length = 0;
+  await S.sync();
+  assert.deepStrictEqual(srv.pushes.flat().map((r) => [r.data.chewing, r.data.resting]), [[55, 40], [60, 77]]);
+  assert.strictEqual(S.quarantine(), null);
+});
+
+test('ответ потерялся: следующая правка сообщает, что уже отправляли', async () => {
+  for (const reopen of [false, true]) {
+    const p = profileOf(), srv = makeServer();
+    let S = await seed(p, srv, walk('w', { chewing: 79 }));
+    S.save(walk('w', { chewing: 85 }));
+    const at = S.state.recs.w.updatedAt;
+    await loseAnswer(srv, S);
+    if (reopen) S = await openTab(p, srv);
+    await tick(2);
+    S.save(walk('w', { chewing: 79 }));
+    srv.pushes.length = 0;
+    await S.sync();
+    const sent = srv.pushes.flat()[0];
+    assert.deepStrictEqual(clone(sent.sent.map((x) => [x.at, x.data.chewing])), [[at, 85]]);
+    assert.strictEqual(S.state.recs.w.sent, undefined, 'после ответа список больше не нужен');
+    S.save(walk('w', { chewing: 80 }));
+    await S.sync();
+    assert.strictEqual(srv.pushes.flat()[1].sent, undefined);
+  }
+});
+
+test('неотправленных вариантов хранится не больше двенадцати, первый остаётся', async () => {
+  const p = profileOf(), srv = makeServer(), S = await seed(p, srv, walk('w'));
+  srv.down = true;
+  for (let i = 1; i <= 20; i++) { S.save(walk('w', { chewing: i })); await S.sync(); await tick(2); }
+  const list = S.state.recs.w.sent.map((x) => x.data.chewing);
+  assert.strictEqual(list.length, 12);
+  assert.deepStrictEqual([list[0], list[11]], [1, 19]);
+});
+
+test('о несошедшихся правках сервер предупреждает, и предупреждение не пропадает', async () => {
+  const p = profileOf(), srv = makeServer(), S = await seed(p, srv, walk('w'));
+  srv.onPush = (r) => [{ id: r.id, rev: srv.put(r), note: 'Гр 1: проверьте запись.' }];
+  S.save(walk('w', { chewing: 1 }));
+  await S.sync();
+  const next = await openTab(p, srv);
+  assert.deepStrictEqual(clone(next.mergeNotes().map((x) => x.text)), ['Гр 1: проверьте запись.']);
+  next.clearMergeNotes();
+  assert.strictEqual(next.mergeNotes().length, 0);
 });

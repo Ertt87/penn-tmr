@@ -802,6 +802,55 @@
           return '<span class="is-submeta is-heads-sub"></span>';
         };
 
+        // Снимок строки на момент входа в поле: пока текст непонятен, строка целиком остаётся прежней.
+        var cloneSnapVal = function (v) {
+          if (v === null || typeof v !== 'object') return v;
+          return JSON.parse(JSON.stringify(v));
+        };
+        var cloneRowSnap = function (rw) {
+          var snap = {};
+          Object.keys(rw).forEach(function (k) { snap[k] = cloneSnapVal(rw[k]); });
+          return snap;
+        };
+        var restoreRowSnap = function (rw, snap) {
+          Object.keys(rw).forEach(function (k) {
+            if (!Object.prototype.hasOwnProperty.call(snap, k)) delete rw[k];
+          });
+          Object.keys(snap).forEach(function (k) { rw[k] = cloneSnapVal(snap[k]); });
+          if (snap._virtual) {
+            rw._virtual = true;
+            var pos = rows.indexOf(rw);
+            if (pos >= 0) rows.splice(pos, 1);
+          }
+        };
+        var refreshDraftAfterRestore = function (forceDirty) {
+          var hasUnsaved = rows.some(function (rw) {
+            if (!rw.existingId) return true;
+            if (rw.dirtyFields && Object.keys(rw.dirtyFields).some(function (k) { return Boolean(rw.dirtyFields[k]); })) return true;
+            return sheetRowChanged(rw, sheetRecData(rw, sDate));
+          });
+          if (hasUnsaved) {
+            saveSheetDraft();
+          } else {
+            intakeSheetState.restoredDraft = false;
+            clearSheetDraft();
+          }
+          C.dirtyForm = Boolean(hasUnsaved || forceDirty);
+        };
+        var snapDomEl = function (el) {
+          if (!el) return null;
+          return { el: el, cls: el.className, title: el.getAttribute('title'), hidden: el.hidden, nodes: Array.prototype.slice.call(el.childNodes) };
+        };
+        var restoreDomEl = function (sn) {
+          if (!sn || !sn.el) return;
+          var el = sn.el;
+          el.className = sn.cls;
+          if (sn.title === null) el.removeAttribute('title'); else el.setAttribute('title', sn.title);
+          el.hidden = Boolean(sn.hidden);
+          while (el.firstChild) el.removeChild(el.firstChild);
+          sn.nodes.forEach(function (n) { el.appendChild(n); });
+        };
+
         var initSummaryParts = buildSummaryParts();
         var topSummaryHtml = (refsMode ? displayRows.length : rows.length) ? ('<div class="sheet-summary-bar" id="is-top-summary">' + initSummaryParts.topHtml + '</div>') : '';
         var yestIso = shiftSheetIso(todayIso(), -1);
@@ -1355,9 +1404,22 @@
             var idx = +inp.dataset.irIdx, rw = displayRows[idx];
             if (!rw) return true;
             var rawStr = inp.value.trim();
-            if (rawStr === '') {
+            var parsed = readNum(inp, 'ref');
+            if (parsed === undefined) {
+              // Непонятный текст: вся строка возвращается к состоянию до начала правки поля.
+              if (inp._refSnap) restoreRowSnap(rw, inp._refSnap);
               inp.classList.remove('is-filled');
-              if (rw.ref === null) return true;
+              updateRowUi(idx, true);
+              refreshDraftAfterRestore(true);
+              return false;
+            }
+            if (rawStr === '') {
+              numError(inp, '');
+              inp.classList.remove('is-filled');
+              if (rw.ref === null) {
+                refreshDraftAfterRestore(false);
+                return true;
+              }
               rw.ref = null;
               if (!rw._virtual) {
                 rw.dirtyFields = rw.dirtyFields || {};
@@ -1368,11 +1430,7 @@
               updateRowUi(idx);
               return true;
             }
-            var parsed = T.parseSumInput(rawStr);
-            if (parsed === null) {
-              inp.classList.remove('is-filled');
-              return false;
-            }
+            numError(inp, '');
             var hasExpr = rawStr.indexOf('+') >= 0;
             if (commitFormat && hasExpr) inp.value = show(parsed);
             inp.classList.add('is-filled');
@@ -1387,15 +1445,37 @@
             updateRowUi(idx);
             return true;
           };
+          var refHint = function () { return numHint('ref'); };
           $$('input[data-ir-idx]', card).forEach(function (inp) {
-            inp.oninput = function () { applyRefRaw(inp, false); };
-            inp.onblur = function () { applyRefRaw(inp, true); };
+            inp.onfocus = function () {
+              var rwF = displayRows[+inp.dataset.irIdx];
+              inp._refSnap = rwF ? cloneRowSnap(rwF) : null;
+            };
+            inp.oninput = function () {
+              if (!inp._refSnap) {
+                var rwI = displayRows[+inp.dataset.irIdx];
+                inp._refSnap = rwI ? cloneRowSnap(rwI) : null;
+              }
+              applyRefRaw(inp, false);
+            };
+            inp.onblur = function () {
+              var ok = applyRefRaw(inp, true);
+              if (!ok) {
+                var rwB = displayRows[+inp.dataset.irIdx];
+                var hintB = refHint();
+                numError(inp, hintB);
+                S.toast((rwB && rwB.group ? rwB.group + ': ' : '') + hintB);
+              } else {
+                numError(inp, '');
+              }
+            };
             inp.onkeydown = function (e) {
               if (e.key !== 'Enter' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
               e.preventDefault();
               var rawStr = inp.value.trim();
               if (rawStr !== '' && !applyRefRaw(inp, true)) {
-                S.toast('Введите число или сумму, например 120 или 80+45');
+                numError(inp, refHint());
+                S.toast(refHint());
                 inp.select();
                 return;
               }
@@ -1539,17 +1619,58 @@
         }
 
         $$('[data-is-field]', card).forEach(function (inp) {
-          var was = null;
-          inp.onfocus = function () { var rwF = rows[+inp.dataset.isIdx]; was = rwF ? rwF[inp.dataset.isField] : null; };
-          bindNumBlur(inp, inp.dataset.isField);
+          var snap = null, subSnap = null;
+          var ensureSnap = function () {
+            if (snap) return;
+            var idx = +inp.dataset.isIdx, field = inp.dataset.isField;
+            var rwF = rows[idx];
+            snap = rwF ? cloneRowSnap(rwF) : null;
+            if (field === 'heads' || field === 'fed') {
+              var trS = $('tr[data-is-row="' + idx + '"]', card);
+              var subS = trS ? $(field === 'heads' ? '.is-heads-sub' : '.is-fed-est', trS) : null;
+              subSnap = snapDomEl(subS);
+            }
+          };
+          var restoreBad = function () {
+            var idx = +inp.dataset.isIdx;
+            var rw = rows[idx];
+            if (rw && snap) {
+              restoreRowSnap(rw, snap);
+              if (subSnap) restoreDomEl(subSnap);
+              updateRowUi(idx);
+              refreshDraftAfterRestore(true);
+            } else {
+              C.dirtyForm = true;
+            }
+          };
+          inp.onfocus = function () { snap = null; subSnap = null; ensureSnap(); };
+          inp.onblur = function () {
+            var idx = +inp.dataset.isIdx, field = inp.dataset.isField;
+            var rwB = rows[idx];
+            var v = readNum(inp, field);
+            if (v === undefined) {
+              restoreBad();
+              var hintB = numHint(field);
+              numError(inp, hintB);
+              S.toast((rwB && rwB.group ? rwB.group + ': ' : '') + hintB);
+              return;
+            }
+            numError(inp, '');
+            if (SUM_FIELDS[field] && inp.value.indexOf('+') >= 0) inp.value = show(v);
+          };
           inp.oninput = function () {
             var idx = +inp.dataset.isIdx, field = inp.dataset.isField;
             var rw = rows[idx];
             if (!rw) return;
+            ensureSnap();
             var val = readNum(inp, field);
-            if (val !== undefined) numError(inp, '');
-            // Непонятный текст в расчёт не идёт: остаётся то, что было до правки поля, а сохранить не даст проверка ниже.
-            rw[field] = val === undefined ? was : val;
+            if (val === undefined) {
+              // Непонятный текст: строка целиком остаётся такой, какой была до начала правки поля.
+              restoreBad();
+              return;
+            }
+            numError(inp, '');
+            rw[field] = val;
             rw.dirtyFields = rw.dirtyFields || {};
             rw.dirtyFields[field] = true;
             if (field === 'heads') {
@@ -1595,6 +1716,7 @@
             e.preventDefault();
             var idx = +inp.dataset.isIdx, field = inp.dataset.isField;
             if (readNum(inp, field) === undefined) {
+              restoreBad();
               numError(inp, numHint(field));
               S.toast(numHint(field));
               inp.select();
@@ -1634,8 +1756,8 @@
                 if (badRefInp) return;
                 var rawS = inp.value.trim();
                 if (!rawS) return;
-                var pVal = T.parseSumInput(rawS);
-                if (pVal === null) {
+                var pVal = readNum(inp, 'ref');
+                if (pVal === undefined) {
                   badRefInp = inp;
                 } else if (rawS.indexOf('+') >= 0) {
                   var rIdx = +inp.dataset.irIdx, rwP = displayRows[rIdx];
@@ -1652,6 +1774,7 @@
               if (badRefInp) {
                 var badTr = badRefInp.closest('tr');
                 if (badTr) { badTr.hidden = false; badTr.classList.add('is-row-err'); }
+                numError(badRefInp, numHint('ref'));
                 badRefInp.focus();
                 badRefInp.select();
                 var badRw = displayRows[+badRefInp.dataset.irIdx];

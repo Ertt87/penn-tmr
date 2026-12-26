@@ -893,6 +893,8 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
   .link-pill { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 4px 12px; }
   /* Журнал: строка открывается нажатием, значок действия закреплён у правого края. */
   #h-tbl tbody tr { cursor: pointer; }
+  #h-tbl td.l > b { display: inline-block; min-width: 6.8em; max-width: 8.5em; white-space: normal; vertical-align: top; }
+  #h-tbl td.l > b ~ .muted { display: inline-block; max-width: 136px; white-space: normal; vertical-align: top; }
   #h-tbl .row-act { position: sticky; right: -6px; z-index: 1; padding: 4px 6px 4px 4px; background: var(--card); box-shadow: -1px 0 0 var(--line); }
   #h-tbl td.row-act .btn { width: 44px; min-height: 48px; padding: 0; font-size: 0; }
   #h-tbl td.row-act .btn::after { content: '✎'; font-size: 20px; }

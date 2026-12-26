@@ -8,10 +8,11 @@
   var COLORS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647'];
   var DASH = ['', '7 4', '2 4', '10 3 2 3'];
   var CATS = [
-    { id: 'milk', label: 'Дойные', avg: 'Среднее по дойным', short: 'Ср. дойные', types: ['fresh', 'lact'], dash: '' },
-    { id: 'dry', label: 'Сухостой', avg: 'Среднее по сухостою', short: 'Ср. сухост.', types: ['dry1', 'dry2'], dash: '8 4' },
-    { id: 'heif', label: 'Молодняк', avg: 'Среднее по молодняку', short: 'Ср. молодн.', types: ['heif_3_6', 'heif_6_9', 'heif_9_12', 'heif_12'], dash: '2 4' }
+    { id: 'milk', label: 'Дойные', types: ['fresh', 'lact'] },
+    { id: 'dry', label: 'Сухостой', types: ['dry1', 'dry2'] },
+    { id: 'heif', label: 'Молодняк', types: ['heif_3_6', 'heif_6_9', 'heif_9_12', 'heif_12'] }
   ];
+  var AVG_KEY = 'avg:sel';   // ряд «Среднее по выбранным»
   /* get возвращает [числитель, знаменатель]: среднее по группам и дням считается по суммам,
      поэтому показатели «на голову» взвешены по поголовью, а проценты — по корму. */
   var METRICS = [
@@ -207,7 +208,8 @@
       line: s && s.line === 3 ? 3 : 1,
       tall: Boolean(s && s.tall === true),
       zeros: s && s.zeros === 'skip' ? 'skip' : 'keep',
-      avg: s && Array.isArray(s.avg) ? s.avg.filter(function (a) { return CATS.some(function (c) { return c.id === a; }); }) : ['milk'],
+      // Раньше здесь был список категорий с линией среднего: непустой — линия включена, пустой — выключена.
+      avg: s && Array.isArray(s.avg) ? s.avg.length > 0 : !(s && s.avg === false),
       groups: {}, sort: 'name', desc: false
     };
     if (['7', '14', '30', '90', 'all'].indexOf(state.preset) < 0 && !(T.isNum(T.dayNum(state.from)) && T.isNum(T.dayNum(state.to)) && state.from <= state.to)) state.preset = '14';
@@ -274,24 +276,20 @@
     var cats = CATS.map(function (cat) { return { cat: cat, label: cat.label, groups: D.groups.filter(function (g) { return catOf(g, st) === cat; }) }; })
       .filter(function (x) { return x.groups.length; });
     var picked = D.groups.filter(isOn);
-    // Надпись на кнопке выбора: «Дойные (12)», «Гр 1, Гр 2» или «9 из 30»; средние — отдельно.
+    // Среднее по выбранным есть от двух групп с данными: с одной оно совпало бы с самой группой.
+    var multi = picked.filter(function (g) { return agg(D, m, [g], dates, st).n > 0; }).length > 1, avgOn = state.avg && multi;
+    var narrow = root.innerWidth < 600, avgName = narrow ? 'Среднее' : 'Среднее по выбранным';
+    // Надпись на кнопке выбора: «Дойные (12)», «Гр 1, Гр 2» или «9 из 30»; среднее — отдельно.
     var pickTxt = function () {
       var set = cats.filter(function (x) { return C.sameSet(x.groups, picked); })[0];
-      var avg = cats.filter(function (x) { return state.avg.indexOf(x.cat.id) >= 0; });
       var txt = !picked.length ? '' : (picked.length === D.groups.length ? 'Все (' + picked.length + ')' : (set ? set.label + ' (' + picked.length + ')'
         : (picked.length < 3 ? picked.join(', ') : picked.length + ' из ' + D.groups.length)));
-      var avgTxt = !avg.length ? '' : (avg.length > 1 ? 'средние (' + avg.length + ')' : (set === avg[0] ? 'среднее' : avg[0].cat.short.toLowerCase()));
-      return [txt, avgTxt].filter(Boolean).join(' + ') || 'не выбраны';
+      return [txt, avgOn ? 'среднее' : ''].filter(Boolean).join(' + ') || 'не выбраны';
     };
 
-    // ряды графика: средние, затем выбранные группы
+    // ряды графика: среднее по выбранным, затем сами группы
     var series = [];
-    CATS.forEach(function (cat) {
-      if (state.avg.indexOf(cat.id) < 0) return;
-      var gs = D.groups.filter(function (g) { return catOf(g, st) === cat; });
-      if (!gs.length) return;
-      series.push({ key: 'avg:' + cat.id, name: cat.avg, short: cat.short, avg: true, cat: cat, groups: gs, color: 'var(--ink)', dash: cat.dash });
-    });
+    if (avgOn) series.push({ key: AVG_KEY, name: avgName, short: avgName, avg: true, groups: picked, color: 'var(--ink)', dash: '' });
     D.groups.filter(isOn).forEach(function (g) {
       var lk = lookOf(g);
       series.push({ key: g, name: g, short: g, groups: [g], color: lk.color, dash: lk.dash });
@@ -327,7 +325,8 @@
     var signs = [], draw = function (inner) { return '<svg width="22" height="14" viewBox="0 0 22 14" aria-hidden="true">' + inner + '</svg>'; };
     var flat = function (color, wd) { return '<line x1="0" x2="22" y1="7" y2="7" stroke="' + color + '" stroke-width="' + wd + '"/>'; };
     if (each) {
-      if (picked.length) signs.push([draw(flat('var(--green-2)', 2.5)), 'группа', ''], [draw(flat('var(--muted)', 1.5)), 'среднее по категории', 'Дойные сравниваются с дойными, сухостой — с сухостоем, молодняк — с молодняком.']);
+      if (picked.length) signs.push([draw(flat('var(--green-2)', 2.5)), 'группа', '']);
+      if (avgOn) signs.push([draw(flat('var(--muted)', 1.5)), avgName.toLowerCase(), 'Серая линия на всех графиках одна: среднее по всем выбранным группам.']);
     } else {
       if (zeroN && state.zeros !== 'skip' && !m.jumps) {
         signs.push([draw(flat('var(--muted)', 2) + '<path d="M7 3l8 8m0 -8l-8 8" stroke="var(--muted)" stroke-width="2"/>'), 'остаток 0 кг',
@@ -373,7 +372,6 @@
     var dmNote = '';
     if (m.id === 'dmi' && dates.length > 3) {
       var who = D.groups.filter(isOn), whoTxt = 'По выбранным группам', hf = Math.floor(dates.length / 2);
-      if (!who.length && drawn.length) { who = drawn[0].groups; whoTxt = drawn[0].name; }
       var pair = function (id) { var mm = metricOf(id); return [agg(D, mm, who, dates.slice(0, hf), st).v, agg(D, mm, who, dates.slice(dates.length - hf), st).v]; };
       dmNote = T.dmShiftText(pair('dm'), pair('asfed'), pair('dmi'));
       if (dmNote) dmNote = whoTxt + ', вторая половина периода против первой. ' + dmNote;
@@ -395,7 +393,7 @@
         (notes.length ? '<p class="small muted" style="margin:8px 0 0">' + notes.map(esc).join(' ') + '</p>' : '') + '</div>' +
       (drawn.length ? '<div class="card" id="cmp-tbl"></div>' : '') + '</div>';
 
-    var ctx = { D: D, m: m, st: st, dates: dates, series: drawn, cats: cats, lineOf: lineOf, w: w3 ? 3 : 1 };
+    var ctx = { D: D, m: m, st: st, dates: dates, series: drawn, cats: cats, lineOf: lineOf, w: w3 ? 3 : 1, picked: picked, multi: multi };
     fitWin(ctx);
     if (pinned && !drawn.some(function (s) { return s.key === pinned; })) pinned = '';
     // Карточка живёт, пока её день и группа на графике. С недописанным событием не закрывается сама.
@@ -462,9 +460,7 @@
       var picked = D.groups.filter(isOn);
       // Окно остаётся открытым, а график за ним перерисовывается сразу.
       var redraw = function () { again(); C.reanchorPop($('#cmp-groups')); };
-      var avgs = ctx.cats.map(function (x) {
-        return { id: x.cat.id, label: x.label, on: state.avg.indexOf(x.cat.id) >= 0, mark: ctx.lineOf({ color: 'currentColor', dash: x.cat.dash }) };
-      });
+      var avgs = [{ id: 'avg', label: 'Среднее по выбранным', on: state.avg, mark: ctx.lineOf({ color: 'currentColor' }) }];
       C.openGroupFilterPop($('#cmp-groups'), D.groups, picked.length === D.groups.length ? null : picked, st, function (sel) {
         D.groups.forEach(function (g) { pick(g, !sel || sel.indexOf(g) >= 0); });
         redraw();
@@ -474,11 +470,10 @@
         mark: function (g) { return isOn(g) ? ctx.lineOf(lookOf(g)) : '<svg width="18" height="8" aria-hidden="true"></svg>'; },
         none: function (g) { return agg(D, m, [g], ctx.dates, st).n ? '' : 'нет данных'; },
         extra: {
-          title: 'Линия среднего:', items: avgs,
-          onToggle: function (id) {
-            var i = state.avg.indexOf(id);
-            if (i >= 0) state.avg.splice(i, 1); else state.avg.push(id);
-            avgs.forEach(function (x) { x.on = state.avg.indexOf(x.id) >= 0; });
+          title: '', items: avgs,
+          onToggle: function () {
+            state.avg = !state.avg;
+            avgs[0].on = state.avg;
             redraw();
           }
         }
@@ -596,8 +591,7 @@
     var out = null, same = true;
     ctx.series.forEach(function (s) {
       s.groups.forEach(function (g) {
-        if (s.avg && s.cat.id !== 'milk') { same = false; return; }
-        if (s.avg) return;
+        if (s.avg) return;                       // среднее складывается из групп, которые и так проверены
         var n = T.intakeRefNormFor(T.groupTypeFor(g, ctx.st), ctx.st);
         if (!out) out = n;
         else if (out[0] !== n[0] || out[1] !== n[1]) same = false;
@@ -1141,22 +1135,19 @@
     $$('#cmp-tbl tr[data-key]').forEach(function (tr) { tr.classList.toggle('is-hot', Boolean(key) && tr.dataset.key === key); });
   }
 
-  // Мини-графики с общей шкалой: группа цветом, среднее своей категории — серым.
+  // Мини-графики с общей шкалой: группа цветом, среднее по выбранным — серым.
   function drawMinis(box, ctx) {
     var m = ctx.m, n = ctx.dates.length, w0 = winOf(ctx), s0 = seenDays(w0), sc = scaleOf(ctx, w0), dates = ctx.dates;
-    var items = ctx.series.filter(function (s) { return !s.avg; }), base = {};
+    var items = ctx.series.filter(function (s) { return !s.avg; }), base = null;
     if (!items.length) items = ctx.series;
-    CATS.forEach(function (cat) {
-      var gs = ctx.D.groups.filter(function (g) { return catOf(g, ctx.st) === cat; });
-      if (items.some(function (s) { return !s.avg && catOf(s.key, ctx.st) === cat; })) base[cat.id] = smooth(daily(ctx.D, m, gs, dates, ctx.st), ctx.w);
-    });
-    Object.keys(base).forEach(function (k) { seenVals(base[k], w0).forEach(function (x) { sc.lo = Math.min(sc.lo, x); sc.hi = Math.max(sc.hi, x); }); });
+    if (state.avg && ctx.multi) base = smooth(daily(ctx.D, m, ctx.picked, dates, ctx.st), ctx.w);
+    if (base) seenVals(base, w0).forEach(function (x) { sc.lo = Math.min(sc.lo, x); sc.hi = Math.max(sc.hi, x); });
     var cols = Math.max(1, Math.floor((box.clientWidth + 10) / 230)), w = Math.floor((box.clientWidth - 10 * (cols - 1)) / cols) - 22, h = 96;
     var X = function (i) { return n < 2 ? w / 2 : 4 + (w - 8) * (i - w0.a) / (w0.b - w0.a); };
     var Y = function (v) { return 6 + (h - 12) * (1 - (v - sc.lo) / (sc.hi - sc.lo)); };
     box.style.gridTemplateColumns = 'repeat(' + cols + ', minmax(0, 1fr))';
     box.innerHTML = items.map(function (s, k) {
-      var avgLine = s.avg ? null : base[catOf(s.key, ctx.st).id], all = agg(ctx.D, m, s.groups, dates, ctx.st).v;
+      var avgLine = s.avg ? null : base, all = agg(ctx.D, m, s.groups, dates, ctx.st).v;
       return '<figure class="cmp-mini" data-mini="' + k + '"><figcaption><b>' + (s.avg ? esc(s.name) : '<a href="#/group/' + encodeURIComponent(s.key) + '">' + esc(s.name) + '</a>') + '</b><span><b class="mv">' + num(all, m.dec) + '</b> <small class="muted">в среднем</small></span></figcaption>' +
         '<svg viewBox="0 0 ' + w + ' ' + h + '" width="' + w + '" height="' + h + '" role="img" aria-label="' + esc(s.name + ': ' + m.label) + '">' +
         '<line x1="0" x2="' + w + '" y1="' + (h - 1) + '" y2="' + (h - 1) + '" stroke="var(--line)"/>' +
@@ -1193,12 +1184,11 @@
     var m = ctx.m, D = ctx.D, st = ctx.st, dates = ctx.dates, n = dates.length, half = Math.floor(n / 2);
     var d1 = dates.slice(0, half), d2 = dates.slice(n - half);
     var span = function (a) { return shortDate(a[0]) + (a.length > 1 ? '–' + shortDate(a[a.length - 1]) : ''); };
-    var catAvg = {};
-    CATS.forEach(function (cat) { catAvg[cat.id] = agg(D, m, D.groups.filter(function (g) { return catOf(g, st) === cat; }), dates, st).v; });
+    var selAvg = ctx.multi ? agg(D, m, ctx.picked, dates, st).v : null;
     var rows = ctx.series.map(function (s, i) {
       var a = half ? agg(D, m, s.groups, d1, st).v : null, b = half ? agg(D, m, s.groups, d2, st).v : null, all = agg(D, m, s.groups, dates, st).v;
       var diff = a !== null && b !== null ? (m.pct || m.id === 'heads' || m.id === 'score' ? b - a : (a ? (b / a - 1) * 100 : null)) : null;
-      var base = s.avg ? null : catAvg[catOf(s.key, st).id];
+      var base = s.avg ? null : selAvg;
       return { s: s, i: i, name: i, avg: all, a: a, b: b, diff: diff, dev: base !== null && all !== null ? all - base : null };
     });
     var cmp = function (x, y) {
@@ -1213,7 +1203,7 @@
     else bins = dates.map(function (d) { return [d]; });
     var dUnit = m.pct ? ' п.п.' : (m.id === 'heads' ? ' гол.' : (m.id === 'score' ? '' : ' %'));
     var cols = [['name', 'Группа', ''], ['avg', 'В среднем', 'За весь период']];
-    if (rows.some(function (r) { return !r.s.avg; })) cols.push(['dev', 'К среднему', 'Разница со средним по своей категории: дойные, сухостой или молодняк']);
+    if (selAvg !== null && rows.some(function (r) { return !r.s.avg; })) cols.push(['dev', 'К среднему', 'Разница со средним по выбранным группам']);
     if (half) cols.push(['a', span(d1), 'Первая половина периода'], ['b', span(d2), 'Вторая половина периода'], ['diff', 'Изменение', 'Вторая половина периода к первой']);
     box.innerHTML = '<div class="card-head"><h2>Цифры</h2><span class="small muted">' + (n >= WEEK_FROM ? 'справа — по неделям' : 'справа — по дням') + '</span></div>' +
       '<div class="tbl-wrap"><table class="cmp-tbl"><thead><tr>' + cols.map(function (c) {

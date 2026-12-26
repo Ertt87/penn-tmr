@@ -740,8 +740,46 @@
     else title.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
+  // Перерисовка заменяет весь экран: запоминаем, на чём стоял фокус, и возвращаем его на такую же кнопку или поле.
+  var FOCUS_ATTRS = ['data-ddays', 'data-dtab', 'data-rc-fix', 'data-evid', 'data-ev-del', 'data-dcell', 'data-dmetric',
+    'data-insp-fix', 'data-insp-refs', 'data-kbmode', 'data-kbpick', 'data-kbatch'];
+  function focusSelector(vEl) {
+    var el = document.activeElement;
+    if (!el || el === vEl || !vEl.contains(el) || !$('[data-dtab]', vEl)) return '';
+    if (el.id) return '#' + el.id;
+    var quote = function (v) { return '"' + String(v).replace(/["\\]/g, '\\$&') + '"'; };
+    for (var i = 0; i < FOCUS_ATTRS.length; i++) {
+      if (el.hasAttribute(FOCUS_ATTRS[i])) return '[' + FOCUS_ATTRS[i] + '=' + quote(el.getAttribute(FOCUS_ATTRS[i])) + ']';
+    }
+    var card = el.closest('[data-rc]');
+    return card ? '[data-rc=' + quote(card.getAttribute('data-rc')) + '] .card-btn' : '';
+  }
+
+  function restoreFocus(vEl, selector) {
+    if (!selector) return;
+    // Кнопка могла исчезнуть («Сбросить подсветку») — тогда фокус встаёт на открытую вкладку.
+    var el = $(selector, vEl) || $('[data-dtab].is-on', vEl);
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    if (el.type === 'text') el.setSelectionRange(el.value.length, el.value.length);
+  }
+
+  function closeBrief() {
+    showBriefModal = false;
+    viewDiag();
+    var opener = $('#diag-brief-btn', C.getView());
+    if (opener) opener.focus({ preventScroll: true });
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if ((e.key !== 'Escape' && e.key !== 'Esc') || !showBriefModal || !$('#brief-backdrop', C.getView())) return;
+    e.preventDefault();
+    closeBrief();
+  });
+
   function viewDiag() {
     var st = S.settings(), vEl = C.getView();
+    var focusSel = focusSelector(vEl);
     var oldMatrix = $('.diag-matrix', vEl);
     var matrixLeft = oldMatrix ? oldMatrix.parentNode.scrollLeft : 0;
     var diag = S.diagnose(diagDays, todayIso());
@@ -779,6 +817,7 @@
     vEl.innerHTML = '<div class="fade-in">' + headHtml +
       (diagTab === 'diag' ? renderDiagMain(diag, st) : renderKeplerMain(ks, st)) +
       renderBriefingModal(diag) + '</div>';
+    restoreFocus(vEl, focusSel);
 
     $$('[data-ddays]', vEl).forEach(function (b) {
       b.onclick = function () {
@@ -795,12 +834,17 @@
       };
     });
     if ($('#diag-brief-btn', vEl)) {
-      $('#diag-brief-btn', vEl).onclick = function () { showBriefModal = true; briefCopied = false; viewDiag(); };
+      $('#diag-brief-btn', vEl).onclick = function () {
+        showBriefModal = true;
+        briefCopied = false;
+        viewDiag();
+        $('#brief-close', vEl).focus({ preventScroll: true });
+      };
     }
-    if ($('#brief-close', vEl)) $('#brief-close', vEl).onclick = function () { showBriefModal = false; viewDiag(); };
+    if ($('#brief-close', vEl)) $('#brief-close', vEl).onclick = closeBrief;
     if ($('#brief-backdrop', vEl)) {
       $('#brief-backdrop', vEl).onclick = function (e) {
-        if (e && e.target && e.target.id === 'brief-backdrop') { showBriefModal = false; viewDiag(); }
+        if (e && e.target && e.target.id === 'brief-backdrop') closeBrief();
       };
     }
     if ($('#brief-copy', vEl)) {
@@ -815,8 +859,7 @@
         btn.textContent = 'Отправляю…';
         S.api('/api/telegram', { text: T.buildMorningBriefing(diag) }).then(function () {
           S.toast('Сводка отправлена в Telegram');
-          showBriefModal = false;
-          viewDiag();
+          closeBrief();
         }).catch(function (e) {
           btn.disabled = false;
           btn.textContent = 'Отправить в Telegram';

@@ -73,6 +73,13 @@
     diagTab = (t === 'kepler') ? 'kepler' : 'diag';
   }
 
+  var METRIC_HINT = {
+    status: 'В клетке: «кг СВ» — съедено сухого вещества на голову за сутки; «СВ −7%» — на столько меньше обычного; «миксер» — загрузка бункера.',
+    dmi: 'СВ: на сколько процентов съеденное сухое вещество на голову отличается от обычного.',
+    ref: 'Остатки: какая доля розданного корма осталась на столе.',
+    mixer: 'Миксер: на сколько процентов загружен бункер, рабочая зона 40–85 %.'
+  };
+
   function cellToneAndText(c, metric) {
     if (!c || c.status === 'empty') return { cls: 'is-empty', txt: '—', dots: '' };
     if (c.status === 'incomplete') {
@@ -90,12 +97,14 @@
     }
     var cls = c.status === 'confounder' ? 'is-info'
       : (c.status === 'bad' ? 'is-bad' : (c.status === 'warn' ? 'is-warn' : 'is-good'));
-    var txt = '—';
+    var txt = '—', unit = '';
     if (c.status === 'confounder' && metric === 'status') {
       txt = '⇄ ' + (T.isNum(c.prevHeads) ? c.prevHeads + '→' : '') + (T.isNum(c.heads) ? c.heads : '');
     } else if (metric === 'status') {
-      txt = T.isNum(c.dmiDev) && c.dmiDev <= -5 ? T.signed(c.dmiDev, 0) + '%'
-        : (T.isNum(c.dmi) ? T.fix(c.dmi, 1) : (T.isNum(c.fillPct) ? T.fmt(c.fillPct, 0) + '%' : 'ок'));
+      if (T.isNum(c.dmiDev) && c.dmiDev <= -5) { txt = T.signed(c.dmiDev, 0) + '%'; unit = 'СВ'; }
+      else if (T.isNum(c.dmi)) { txt = T.fix(c.dmi, 1); unit = 'кг СВ'; }
+      else if (T.isNum(c.fillPct)) { txt = T.fmt(c.fillPct, 0) + '%'; unit = 'миксер'; }
+      else txt = 'норма';
     } else if (metric === 'dmi') {
       txt = T.isNum(c.dmiDev) ? T.signed(c.dmiDev, 1) + '%' : '—';
       if (c.status !== 'confounder') {
@@ -116,19 +125,19 @@
     if (c.sift) dots.push('<i class="dc-dot ' + (c.sift.c.unif === 'Неоднородно' ? 'is-bad' : 'is-sift') + '" title="Просев: CV ' + T.fix(c.sift.c.worst, 1) + '%"></i>');
     if (c.walk) dots.push('<i class="dc-dot ' + (c.walk.c.level !== 'good' ? 'is-warn' : 'is-good') + '" title="Обход группы"></i>');
     if (c.manure) dots.push('<i class="dc-dot ' + (c.manure.c.verdict !== 'В норме' || c.manure.c.starchHigh ? 'is-bad' : 'is-good') + '" title="Промывка навоза"></i>');
-    if (c.confidence > 0 && c.confidence < 55) dots.push('<span class="dc-approx" title="Оценочные данные Kepler (' + c.confidence + '%)">≈</span>');
-    return { cls: cls, txt: txt, dots: dots.join('') };
+    if (c.confidence > 0 && c.confidence < 55) dots.push('<span class="dc-approx" title="Оценка по неполным данным Kepler, достоверность ' + c.confidence + '%">≈</span>');
+    return { cls: cls, txt: txt, unit: unit, dots: dots.join('') };
   }
 
   function renderCellContent(vis) {
     var txt = esc(vis.txt).replace(/(⇄ |→)/g, '$1</span><wbr><span class="nowrap">');
-    return '<span><span class="nowrap">' + txt + '</span></span>' + (vis.dots ? '<span class="dc-dots">' + vis.dots + '</span>' : '');
+    return '<span><span class="nowrap">' + txt + '</span></span>' + (vis.unit ? '<span class="dc-unit">' + vis.unit + '</span>' : '') + (vis.dots ? '<span class="dc-dots">' + vis.dots + '</span>' : '');
   }
 
   function renderInspector(c, diag, st) {
     if (!c) return '<div class="card empty"><b>Выберите ячейку матрицы</b>Нажмите на любой день группы в таблице, чтобы увидеть причины, замеры и ссылки.</div>';
     var badgeCls = c.status === 'confounder' ? '' : (c.status === 'bad' ? 'bad' : ((c.status === 'warn' || c.status === 'incomplete') ? 'warn' : (c.status === 'good' ? 'good' : '')));
-    var badgeTxt = c.status === 'confounder' ? 'конфаундер' : (c.status === 'bad' ? 'критично' : (c.status === 'warn' ? 'проверить' : (c.status === 'incomplete' ? (c.refNone ? 'не взвешивали' : 'ожидаются остатки') : (c.status === 'good' ? 'в норме' : 'нет замеров'))));
+    var badgeTxt = c.status === 'confounder' ? 'перегруппировка' : (c.status === 'bad' ? 'критично' : (c.status === 'warn' ? 'проверить' : (c.status === 'incomplete' ? (c.refNone ? 'не взвешивали' : 'ожидаются остатки') : (c.status === 'good' ? 'в норме' : 'нет данных'))));
     var nearEvs = (diag.events || []).filter(function (ev) {
       var df = T.dayNum(c.date) - T.dayNum(ev.date);
       return df >= 0 && df <= 3 && (!ev.groups || !ev.groups.length || ev.groups.indexOf(c.group) >= 0);
@@ -137,14 +146,14 @@
     var why = 'Отклонений по доступным замерам этой даты не зафиксировано.';
     var whyCls = c.status === 'good' ? 'good' : '';
     if (c.confounder === 'regroup') {
-      why = c.qualityNote + ' Исключено фильтром конфаундеров — не является сбоем корма или миксера.';
+      why = c.qualityNote + ' Этот день не учитывается: это не сбой корма или миксера.';
       whyCls = '';
     } else if (c.status === 'incomplete') {
       why = c.refNone ? 'В этот день остатки не взвешивали — потребление СВ не рассчитано, день не входит в средние.'
         : 'Раздача внесена, но остатки не указаны — потребление СВ не рассчитано. Внесите утренние остатки.';
       whyCls = c.refNone ? '' : 'warn';
     } else if (c.confidence > 0 && c.confidence < 55 && T.isNum(c.dmiDev) && c.dmiDev <= -5) {
-      why = (c.qualityNote || 'Данные основаны на неполных снимках или оценочной выгрузке Kepler.') + ' Проверьте исходные цифры в Kepler.';
+      why = (c.qualityNote || 'Данные Kepler за этот день неполные или оценены.') + ' Проверьте исходные цифры в Kepler.';
       whyCls = 'warn';
     } else if (T.isNum(c.fillPct) && c.fillPct > 85 && c.sift && c.sift.c.unif === 'Неоднородно') {
       why = 'Перегруз миксера ' + c.mixer + ' (' + T.fmt(c.fillPct, 0) + ' %) совпал с неоднородным просевом (CV ' + T.fix(c.sift.c.worst, 1) + ' %).';
@@ -195,7 +204,7 @@
   function renderDiagMain(diag, st) {
     var fixHtml = '';
     if (diag.fixEffects && diag.fixEffects.length) {
-      fixHtml = '<div class="card" style="border-left:6px solid var(--good)"><div class="card-head"><h2>Контроль эффекта принятых мер (До → После)</h2><small class="muted">Окно 3 дня до меры против 0–2 дней после</small></div>' +
+      fixHtml = '<div class="card" style="border-left:6px solid var(--good)"><div class="card-head"><h2>Контроль эффекта принятых мер (До → После)</h2><small class="muted">3 дня до меры против дня меры и двух следующих</small></div>' +
         '<div class="grid cols-2">' + diag.fixEffects.map(function (fe) {
           var stLbl = fe.status === 'confirmed' ? '<span class="tag good">эффект подтверждён</span>'
             : (fe.status === 'partial' ? '<span class="tag warn">частичный отклик</span>'
@@ -204,8 +213,8 @@
                   : '<span class="tag">ожидание 24–48 ч</span>')));
           return '<div class="g-m"><div style="display:flex;justify-content:space-between;gap:6px;align-items:center;flex-wrap:wrap"><b>' + esc(shortDate(fe.date) + ' · ' + fe.title) + '</b>' + stLbl + '</div>' +
             '<small style="margin-top:6px">' +
-            (T.isNum(fe.beforeDmi) || T.isNum(fe.afterDmi) ? ('DMI: ' + (T.isNum(fe.beforeDmi) ? T.fix(fe.beforeDmi, 1) : '—') + ' → ' + (T.isNum(fe.afterDmi) ? T.fix(fe.afterDmi, 1) : '—') + '\u00A0кг · ') : '') +
-            (T.isNum(fe.beforeDev) || T.isNum(fe.afterDev) ? ('Откл.: ' + (T.isNum(fe.beforeDev) ? T.signed(fe.beforeDev, 1) + '%' : '—') + ' → ' + (T.isNum(fe.afterDev) ? T.signed(fe.afterDev, 1) + '%' : '—') + ' · ') : '') +
+            (T.isNum(fe.beforeDmi) || T.isNum(fe.afterDmi) ? ('СВ на голову: ' + (T.isNum(fe.beforeDmi) ? T.fix(fe.beforeDmi, 1) : '—') + ' → ' + (T.isNum(fe.afterDmi) ? T.fix(fe.afterDmi, 1) : '—') + '\u00A0кг · ') : '') +
+            (T.isNum(fe.beforeDev) || T.isNum(fe.afterDev) ? ('СВ к обычному: ' + (T.isNum(fe.beforeDev) ? T.signed(fe.beforeDev, 1) + '%' : '—') + ' → ' + (T.isNum(fe.afterDev) ? T.signed(fe.afterDev, 1) + '%' : '—') + ' · ') : '') +
             (T.isNum(fe.beforeFill) || T.isNum(fe.afterFill) ? ('Бункер: ' + (T.isNum(fe.beforeFill) ? fe.beforeFill + '%' : '—') + ' → ' + (T.isNum(fe.afterFill) ? fe.afterFill + '%' : '—') + ' · ') : '') +
             (T.isNum(fe.beforeCv) || T.isNum(fe.afterCv) ? ('CV: ' + (T.isNum(fe.beforeCv) ? T.fix(fe.beforeCv, 1) + '%' : '—') + ' → ' + (T.isNum(fe.afterCv) ? T.fix(fe.afterCv, 1) + '%' : '—')) : '') +
             '</small></div>';
@@ -224,8 +233,11 @@
       [0, 1, 2].forEach(function (off) { lagDatesSet[T.isoFromDayNum(dn + off)] = true; });
     }
 
-    var rootsSection = '<section class="diag-sec"><div class="sec-head"><div><h2>Коренные причины (по потерям кг СВ/сут)</h2>' +
-      '<p class="muted small" style="margin:2px 0 0">Суммарный риск на ' + esc(T.ruDate(diag.anchorDate || todayIso())) + ': <b>' + (diag.totalLostDmKg > 0 ? '−' : '') + diag.totalLostDmKg + '\u00A0кг СВ/сут</b>' +
+    // Ноль без записей — не «потерь нет»: пишем, чего не хватает.
+    var lossText = T.diagNoData(diag) || (diag.totalLostDmKg > 0 ? '−' : '') + diag.totalLostDmKg + '\u00A0кг СВ/сут';
+
+    var rootsSection = '<section class="diag-sec"><div class="sec-head"><div><h2>Причины потерь (по кг СВ в сутки)</h2>' +
+      '<p class="muted small" style="margin:2px 0 0">Суммарный риск на ' + esc(T.ruDate(diag.anchorDate || todayIso())) + ': <b>' + esc(lossText) + '</b>' +
       (diag.totalMilkRiskKg > 0 ? ' (~' + diag.totalMilkRiskKg + '\u00A0кг молока/сут)' : '') +
       (diag.peakLostDmKg > diag.totalLostDmKg ? ' · пик периода: −' + diag.peakLostDmKg + '\u00A0кг (' + esc(shortDate(diag.peakLostDate)) + ')' : '') +
       (diag.confounders.length ? ' · исключено перегруппировок: ' + diag.confounders.length : '') + '</p></div>' +
@@ -234,15 +246,15 @@
         var on = activeRootId === rc.id;
         var tCls = rc.level === 'bad' ? 'bad' : (rc.level === 'warn' ? 'warn' : '');
         return '<div class="card rc-card ' + tCls + (on ? ' is-on' : '') + '" data-rc="' + esc(rc.id) + '">' +
-          '<div class="rc-top"><span class="tag ' + tCls + '">' + esc(rc.kind) + '</span><span class="small muted">дост. ' + rc.confidence + '%</span></div>' +
+          '<div class="rc-top"><span class="tag ' + tCls + '">' + esc(rc.kind) + '</span><span class="small muted">достоверность ' + rc.confidence + '%</span></div>' +
           '<h3><button type="button" class="card-btn" aria-pressed="' + on + '">' + esc(rc.title) + '</button></h3>' +
-          (rc.lostDmKg > 0 ? '<div class="rc-loss">Потери: −' + rc.lostDmKg + '\u00A0кг СВ/сут' + (rc.milkRiskKg ? ' · риск ~' + rc.milkRiskKg + '\u00A0кг молока' : '') + '</div>' : '') +
+          (rc.lostDmKg > 0 ? '<div class="rc-loss">Потери: −' + rc.lostDmKg + '\u00A0кг СВ/сут' + (rc.milkRiskKg ? ' · риск ~' + rc.milkRiskKg + '\u00A0кг молока/сут' : '') + '</div>' : '') +
           '<p class="small">' + esc(rc.chain) + '</p>' +
           '<div class="rc-proof"><b>Проверка:</b> ' + esc(rc.diffProof) + '</div>' +
           '<div class="rc-foot"><span><b>Шаг:</b> ' + esc(rc.action) + '</span>' +
           '<button type="button" class="link-pill" data-rc-fix="' + esc(rc.id) + '">＋ Мера</button></div>' +
         '</div>';
-      }).join('') + '</div>' : '<div class="card empty"><b>Системных коренных причин не обнаружено</b>Отклонения за последние ' + diagDays + ' дн. либо единичны, либо ещё не внесены замеры потребления и просевов.</div>') +
+      }).join('') + '</div>' : '<div class="card empty"><b>Общих причин не найдено</b>Отклонения за последние ' + diagDays + ' дн. либо единичны, либо ещё не внесены замеры потребления и просевов.</div>') +
     '</section>';
 
     var evByDate = {};
@@ -271,7 +283,7 @@
         '<label class="field wide"><span>Примечание (необязательно)</span><input type="text" id="ev-note" value="' + esc(ed.note) + '"></label>' +
       '</div><div class="actions" style="margin-top:10px;justify-content:space-between">' +
         '<label class="mark' + (ed.isFix ? ' is-on' : '') + '" id="ev-fix-lbl"><input type="checkbox" id="ev-isfix"' + (ed.isFix ? ' checked' : '') + '> Это корректирующая мера (проверить «До → После»)</label>' +
-        '<div class="actions"><button type="button" class="btn btn-sm" id="ev-cancel">Отмена</button><button type="button" class="btn btn-sm btn-primary" id="ev-save">Сохранить маркер</button></div>' +
+        '<div class="actions"><button type="button" class="btn btn-sm" id="ev-cancel">Отмена</button><button type="button" class="btn btn-sm btn-primary" id="ev-save">Сохранить событие</button></div>' +
       '</div></div>';
     }
 
@@ -306,24 +318,25 @@
     var evInfoHtml = '';
     if (activeEv) {
       evInfoHtml = '<div class="warn-inline"><div><b>' + esc(shortDate(activeEv.date) + ' · ' + (T.EVENT_TYPE_LABEL[activeEv.eventType] || activeEv.eventType)) + ':</b> ' + esc(activeEv.title) +
-        (activeEv.note ? ' <span class="muted">(' + esc(activeEv.note) + ')</span>' : '') + ' · подсвечен лаг 0–2 дн.</div>' +
+        (activeEv.note ? ' <span class="muted">(' + esc(activeEv.note) + ')</span>' : '') + ' · подсвечены этот день и два следующих</div>' +
         '<div class="actions">' + (activeEv.id ? '<button type="button" class="btn btn-sm btn-danger" data-ev-del="' + esc(activeEv.id) + '">Удалить</button>' : '') +
-        '<button type="button" class="btn btn-sm" id="d-clear-ev">Скрыть лаг</button></div></div>';
+        '<button type="button" class="btn btn-sm" id="d-clear-ev">Убрать подсветку</button></div></div>';
     }
 
     var matrixCard = '<div class="card">' +
       '<div class="card-head" style="gap:8px">' +
         '<div class="seg" style="flex:0 1 auto">' +
-          [['status', 'Сводный'], ['dmi', 'DMI %'], ['ref', 'Остатки %'], ['mixer', 'Миксер %']].map(function (m) {
+          [['status', 'Сводный'], ['dmi', 'СВ %'], ['ref', 'Остатки %'], ['mixer', 'Миксер %']].map(function (m) {
             return '<button type="button" data-dmetric="' + m[0] + '"' + (cellMetric === m[0] ? ' class="is-on"' : '') + '>' + m[1] + '</button>';
           }).join('') +
         '</div>' +
         '<div class="actions">' +
           '<button type="button" class="link-pill' + (Array.isArray(diagGroups) ? ' is-on' : '') + '" id="d-grp-flt-btn" aria-haspopup="dialog" aria-expanded="false">' + esc(diagGrpLbl) + ' ▾</button>' +
-          '<button type="button" class="link-pill' + (onlyBadGroups ? ' is-on' : '') + '" id="d-only-bad">Только сбои</button>' +
+          '<button type="button" class="link-pill' + (onlyBadGroups ? ' is-on' : '') + '" id="d-only-bad">Только с отклонениями</button>' +
           '<button type="button" class="btn btn-sm" id="d-toggle-ev">' + (showEventForm ? 'Скрыть форму' : '＋ Событие / мера') + '</button>' +
         '</div>' +
       '</div>' +
+      '<p class="small muted" id="d-metric-hint" style="margin:0 0 8px">' + METRIC_HINT[cellMetric] + '</p>' +
       formHtml + evInfoHtml +
       (filtGroups.length && dates.length ? (
         '<div class="tbl-wrap"><table class="diag-matrix" style="--diag-dates:' + dates.length + '"><thead><tr><th>Группа / события</th>' +
@@ -361,7 +374,8 @@
         '<span><i class="dc-dot is-sift"></i> просев</span>' +
         '<span><i class="dc-dot is-good"></i> обход/норма</span>' +
         '<span><i class="dc-dot is-bad"></i> отклонение в замере</span>' +
-        '<span><b>⇄</b> перевод голов (конфаундер) · <b>≈</b> оценочно Kepler · ★ — окно лага 0–2 дн.</span>' +
+        '<span><b>⇄</b> перевод коров, день не учитывается · <b>≈</b> оценка по неполным данным Kepler · ★ — событие</span>' +
+        '<span style="flex-basis:100%">Цвет клетки: красный — критично · жёлтый — проверить · зелёный — в норме · без цвета — нет данных</span>' +
       '</div></div>';
 
     return fixHtml + rootsSection +
@@ -420,8 +434,8 @@
       var c1 = Math.abs(pt.delayT1) > 45 ? 'var(--bad)' : (Math.abs(pt.delayT1) > 30 ? 'var(--corn)' : 'var(--green)');
       var y2 = yOf(pt.delayT2 || 0), h2 = Math.max(3, Math.abs(y2 - y0));
       var c2 = pt.missedT2 ? 'var(--bad)' : (Math.abs(pt.delayT2) > 30 ? 'var(--corn)' : 'var(--green-2)');
-      var tip = shortDate(pt.date) + ' · ' + pt.groupLabel + ': 1-я ' + (pt.delayT1 >= 0 ? '+' : '') + pt.delayT1 + 'м' +
-        (pt.missedT2 ? ', ПРОПУСК 2-й!' : (pt.t2 ? ', 2-я ' + (pt.delayT2 >= 0 ? '+' : '') + pt.delayT2 + 'м' : ''));
+      var tip = shortDate(pt.date) + ' · ' + pt.groupLabel + ': 1-я ' + (pt.delayT1 >= 0 ? '+' : '') + pt.delayT1 + ' мин' +
+        (pt.missedT2 ? ', ПРОПУСК 2-й!' : (pt.t2 ? ', 2-я ' + (pt.delayT2 >= 0 ? '+' : '') + pt.delayT2 + ' мин' : ''));
       return '<g class="ch-pt" tabindex="0" data-tip="' + esc(tip) + '">' +
         '<rect x="' + (x - bw - 1).toFixed(1) + '" y="' + Math.min(y0, y1).toFixed(1) + '" width="' + bw + '" height="' + h1.toFixed(1) + '" rx="2" fill="' + c1 + '"/>' +
         (pt.t2 || pt.missedT2 ? '<rect x="' + (x + 1).toFixed(1) + '" y="' + Math.min(y0, y2).toFixed(1) + '" width="' + bw + '" height="' + h2.toFixed(1) + '" rx="2" fill="' + c2 + '" opacity="0.85"/>' : '') +
@@ -520,18 +534,18 @@
     var opers = ks.boardOper.map(function (r) { return r.key; });
     var mixers = ks.boardMixer.map(function (r) { return r.key; });
 
-    var syncCard = '<div class="card"><div class="card-head"><div><h2>Синхронизация кормоцеха Kepler</h2>' +
-      '<small class="muted">Покрыто дней: ' + ks.coveredDays.length + ' из ' + ks.dates.length + ' · замесов: ' + ks.totalBatchesAll + ' (общих на 2+ гр.: ' + ks.sharedCount + ')' +
+    var syncCard = '<div class="card"><div class="card-head"><div><h2>Данные кормоцеха из Kepler</h2>' +
+      '<small class="muted">Загружено дней: ' + ks.coveredDays.length + ' из ' + ks.dates.length + ' · замесов: ' + ks.totalBatchesAll + ' (на две группы и больше: ' + ks.sharedCount + ')' +
       (ks.fallbackFromIntake ? ' · сейчас показаны данные из ведомостей потребления' : '') + '</small></div>' +
       '<div class="actions">' +
         (kReady ? (
-          '<button type="button" class="btn btn-sm" id="k-check-caps">Проверить API</button>' +
+          '<button type="button" class="btn btn-sm" id="k-check-caps">Что отдаёт Kepler?</button>' +
           '<button type="button" class="btn btn-sm btn-primary" id="k-sync-btn"' + (kSyncBusy ? ' disabled' : '') + '>' +
             (kSyncBusy ? (esc(kSyncMsg) || 'Загружаю…') : ('Догрузить недостающие (' + ks.missingDates.length + ' дн.)')) +
           '</button>'
         ) : '<a class="btn btn-sm" href="#/settings">Настроить ключ Kepler →</a>') +
       '</div></div>' +
-      (kCaps ? '<div class="small muted" style="margin-bottom:8px">Возможности API на ' + esc(kCaps.date) + ': режим <b>Tier ' + esc(kCaps.tier) + '</b> · компоненты в /loads: ' + (kCaps.hasPlannedComponents ? 'да' : 'нет (используются снимки и баланс замеса)') + ' · оператор в API: ' + (kCaps.hasOperator ? 'да' : 'привязка через просевы') + '.</div>' : '') +
+      (kCaps ? '<div class="small muted" style="margin-bottom:8px">Kepler на ' + esc(T.ruDate(kCaps.date)) + ': состав замеса по компонентам — ' + (kCaps.hasPlannedComponents ? 'есть' : 'нет (считаем по плану раздачи и весу замеса)') + ' · механизатор — ' + (kCaps.hasOperator ? 'есть' : 'нет (берём из просевов)') + '.</div>' : '') +
       '<div class="actions" style="justify-content:space-between;flex-wrap:wrap">' +
         '<div class="actions">' +
           '<select id="k-oper" aria-label="Механизатор" style="width:auto;min-height:38px;height:38px"><option value="all">Все механизаторы (' + opers.length + ')</option>' + opers.map(function (op) {
@@ -542,15 +556,15 @@
           }).join('') + '</select>' +
           (kDate || kOper !== 'all' || kMixer !== 'all' ? '<button type="button" class="link-pill" id="k-flt-reset">' + (kDate ? 'Смена ' + esc(shortDate(kDate)) + ' · ' : '') + 'сбросить фильтр ✕</button>' : '') +
         '</div>' +
-        (ks.detectedTier === 'B' ? '<label class="mark' + (kForceTierA ? ' is-on' : '') + '"><input type="checkbox" id="k-force-a"' + (kForceTierA ? ' checked' : '') + '> Показать базовый режим Tier A</label>'
-          : '<span class="tag" style="white-space:normal">Режим Tier A (снимки + баланс process_id + мультираздача)</span>') +
+        (ks.detectedTier === 'B' ? '<label class="mark' + (kForceTierA ? ' is-on' : '') + '"><input type="checkbox" id="k-force-a"' + (kForceTierA ? ' checked' : '') + '> Простой вид, без компонентов</label>'
+          : '<span class="tag" style="white-space:normal">Состава замеса по компонентам нет: сравниваем план и выгрузку</span>') +
       '</div></div>';
 
     var kpis = '<div class="kpis" style="margin-bottom:14px">' +
-      '<div class="kpi"><span>' + (isTierB ? 'Дозировка компонентов' : 'Раздача группе (Снимок)') + '</span><b>' + (isTierB ? pct(ks.kpis.compOkPct) : pct(ks.kpis.delivOkPct)) + '</b><small>' + (isTierB ? 'концентраты ±2%, грубые ±3,5%' : (T.isNum(ks.kpis.delivAbsAvg) ? 'ср. откл. ' + T.fix(ks.kpis.delivAbsAvg, 1) + '%' : 'по снимкам/норме')) + '</small></div>' +
-      '<div class="kpi"><span>График раздач (±30м)</span><b>' + pct(ks.kpis.schedOkPct) + '</b><small>пик ' + (ks.kpis.maxDelay >= 0 ? '+' : '') + ks.kpis.maxDelay + 'м · пропусков кормл.: ' + ks.kpis.missedCount + '</small></div>' +
-      '<div class="kpi"><span>Бункер (40–85%)</span><b>' + pct(ks.kpis.fillOkPct) + '</b><small>перегрузов >85%: ' + ks.kpis.fillOver + ' · малых: ' + ks.kpis.fillLow + '</small></div>' +
-      '<div class="kpi"><span>Баланс process_id (±2%)</span><b>' + pct(ks.kpis.residOkPct) + '</b><small>сбоев весов / 0 кг: ' + ks.kpis.sensorIssues + '</small></div>' +
+      '<div class="kpi"><span>' + (isTierB ? 'Дозировка компонентов' : 'Раздача группе по плану') + '</span><b>' + (isTierB ? pct(ks.kpis.compOkPct) : pct(ks.kpis.delivOkPct)) + '</b><small>' + (isTierB ? 'концентраты ±2%, грубые ±3,5%' : (T.isNum(ks.kpis.delivAbsAvg) ? 'среднее отклонение ' + T.fix(ks.kpis.delivAbsAvg, 1) + '%' : 'по плану или норме')) + '</small></div>' +
+      '<div class="kpi"><span>График раздач (±30 мин)</span><b>' + pct(ks.kpis.schedOkPct) + '</b><small>самый большой сдвиг ' + (ks.kpis.maxDelay >= 0 ? '+' : '') + ks.kpis.maxDelay + ' мин · пропущено кормлений: ' + ks.kpis.missedCount + '</small></div>' +
+      '<div class="kpi"><span>Загрузка миксера 40–85%</span><b>' + pct(ks.kpis.fillOkPct) + '</b><small>перегрузов: ' + ks.kpis.fillOver + ' · малых замесов: ' + ks.kpis.fillLow + '</small></div>' +
+      '<div class="kpi"><span>Загружено = выгружено (±2%)</span><b>' + pct(ks.kpis.residOkPct) + '</b><small>сбоев весов (0 кг): ' + ks.kpis.sensorIssues + '</small></div>' +
     '</div>';
 
     var leftCard = '';
@@ -565,15 +579,15 @@
             '<div class="kp-bar"><i class="kp-bar-mid"></i><i class="kp-bar-fill ' + (bad ? 'bad' : (warn ? 'warn' : 'good')) + '" style="left:' + lP.toFixed(1) + '%;width:' + Math.max(1.5, wP).toFixed(1) + '%"></i></div></div>';
         }).join('') + '</div>';
     } else {
-      leftCard = '<div class="card"><h2>План снимков Kepler vs Факт раздачи</h2><p class="small muted" style="margin:-4px 0 10px">Сравнение выгрузок с планом из снимка feeding-snapshots по группам.</p>' +
+      leftCard = '<div class="card"><h2>План Kepler и факт раздачи</h2><p class="small muted" style="margin:-4px 0 10px">Сколько корма по плану Kepler и сколько выгружено, по группам.</p>' +
         (ks.groupPlanStats.length ? ks.groupPlanStats.map(function (gp) {
           var clsT = Math.abs(gp.errPct) > 4 ? 't-bad' : (Math.abs(gp.errPct) > 2 ? 't-warn' : 't-good');
-          return '<div class="live-row"><div><b>' + esc(gp.group) + '</b><div class="small muted">План ' + T.fmt(gp.plan, 0) + ' → Факт ' + T.fmt(gp.fact, 0) + '\u00A0кг' + (gp.zeroBugs ? ' · 0-кг оценок: ' + gp.zeroBugs : '') + '</div></div>' +
+          return '<div class="live-row"><div><b>' + esc(gp.group) + '</b><div class="small muted">План ' + T.fmt(gp.plan, 0) + ' → Факт ' + T.fmt(gp.fact, 0) + '\u00A0кг' + (gp.zeroBugs ? ' · выгрузок с 0 кг (взята оценка): ' + gp.zeroBugs : '') + '</div></div>' +
             '<b class="' + clsT + '">' + T.signed(gp.errPct, 1) + '%</b></div>';
-        }).join('') : '<div class="empty"><b>Планы снимков пока не получены</b>Нажмите «Догрузить недостающие» выше — баланс загрузки и разгрузки замесов рассчитается автоматически.</div>') + '</div>';
+        }).join('') : '<div class="empty"><b>Планы раздачи из Kepler пока не получены</b>Нажмите «Догрузить недостающие» выше — баланс загрузки и разгрузки замесов рассчитается автоматически.</div>') + '</div>';
     }
 
-    var rightCard = '<div class="card"><h2>График 1-й (утро) и 2-й (вечер) раздачи</h2><p class="small muted" style="margin:-4px 0 8px">Зелёный коридор ±30 мин от графика или 14-дн. медианы. Метка ✕2 — пропуск 2-й раздачи.</p>' +
+    var rightCard = '<div class="card"><h2>График 1-й (утро) и 2-й (вечер) раздачи</h2><p class="small muted" style="margin:-4px 0 8px">Зелёный коридор ±30 мин от графика или от обычного времени за 14 дней. Метка ✕2 — пропуск 2-й раздачи.</p>' +
       renderKeplerSchedSvg(ks.schedSeries) + '</div>';
 
     var boardCard = renderShiftBoard(ks, st, isTierB);
@@ -604,14 +618,14 @@
             '<span class="link-pill">' + (exp ? 'Скрыть ▲' : 'Детали ▼') + '</span>' +
           '</div></button>' +
           (exp ? '<div class="kp-batch-body">' +
-            (b.deliveries.length ? '<div class="tbl-wrap"><table><thead><tr><th class="l">Группа</th><th>План снимка</th><th>Выгрузка</th><th>Откл.</th><th>1-я разд.</th><th>2-я разд.</th></tr></thead><tbody>' +
+            (b.deliveries.length ? '<div class="tbl-wrap"><table><thead><tr><th class="l">Группа</th><th>План</th><th>Выгрузка</th><th>Откл.</th><th>1-я разд.</th><th>2-я разд.</th></tr></thead><tbody>' +
               b.deliveries.map(function (dl) {
                 return '<tr><td class="l"><b>' + esc(dl.group) + '</b></td>' +
                   '<td>' + (T.isNum(dl.planKg) ? T.fmt(dl.planKg, 0) + '\u00A0кг' : '—') + '</td>' +
                   '<td class="' + (dl.estimated ? 'bad' : '') + '">' + (dl.estimated ? ('оценено ' + T.fmt(dl.effKg, 0) + '\u00A0кг') : (T.fmt(dl.rawKg, 0) + '\u00A0кг')) + '</td>' +
                   '<td>' + (T.isNum(dl.errPct) ? T.signed(dl.errPct, 1) + '%' : '—') + '</td>' +
-                  '<td>' + esc(dl.t1Fact || '—') + (dl.t1Fact ? ' (' + (dl.delayT1 >= 0 ? '+' : '') + dl.delayT1 + 'м)' : '') + '</td>' +
-                  '<td class="' + (dl.missedT2 ? 'bad' : '') + '">' + (dl.missedT2 ? 'ПРОПУЩЕНА' : (dl.t2Fact ? esc(dl.t2Fact) + ' (' + (dl.delayT2 >= 0 ? '+' : '') + dl.delayT2 + 'м)' : '—')) + '</td></tr>';
+                  '<td>' + esc(dl.t1Fact || '—') + (dl.t1Fact ? ' (' + (dl.delayT1 >= 0 ? '+' : '') + dl.delayT1 + ' мин)' : '') + '</td>' +
+                  '<td class="' + (dl.missedT2 ? 'bad' : '') + '">' + (dl.missedT2 ? 'ПРОПУЩЕНА' : (dl.t2Fact ? esc(dl.t2Fact) + ' (' + (dl.delayT2 >= 0 ? '+' : '') + dl.delayT2 + ' мин)' : '—')) + '</td></tr>';
               }).join('') + '</tbody></table></div>' : '') +
             (isTierB && b.components.length ? '<div class="tbl-wrap" style="margin-top:8px"><table><thead><tr><th class="l">Компонент</th><th>План, кг</th><th>Факт, кг</th><th>Допуск</th><th>Откл.</th></tr></thead><tbody>' +
               b.components.map(function (c) {
@@ -656,7 +670,7 @@
         } else {
           kSyncBusy = false;
           kSyncMsg = '';
-          S.toast('Синхронизация кормоцеха Kepler завершена (режим Tier ' + (res.tier || 'A') + ')');
+          S.toast('Данные из Kepler загружены');
           viewDiag();
         }
       });
@@ -750,7 +764,7 @@
       '</div></div>' +
       '<div class="page-tabs">' +
         '<button type="button" data-dtab="diag"' + (diagTab === 'diag' ? ' class="is-on"' : '') + '>Матрица МТФ и причины<span class="tab-cnt">' + diag.roots.length + '</span></button>' +
-        '<button type="button" data-dtab="kepler"' + (diagTab === 'kepler' ? ' class="is-on"' : '') + '>Кормоцех Kepler<span class="tab-cnt">Tier ' + esc(ks.activeTier) + '</span></button>' +
+        '<button type="button" data-dtab="kepler"' + (diagTab === 'kepler' ? ' class="is-on"' : '') + '>Кормоцех Kepler</button>' +
       '</div>';
 
     // После перезагрузки и возврата на экран поднимаем черновик меры.
@@ -876,6 +890,7 @@
       metricButtons.forEach(function (b) {
         b.onclick = function () {
           cellMetric = b.dataset.dmetric;
+          $('#d-metric-hint', vEl).textContent = METRIC_HINT[cellMetric];
           metricButtons.forEach(function (m) { m.classList.toggle('is-on', m === b); });
           matrixCells.forEach(function (cell) {
             var vis = cellToneAndText(diag.cells[cell.dataset.dcell], cellMetric);
@@ -961,7 +976,7 @@
           showEventForm = false;
           dropEventDraft();
           activeEventId = id;
-          S.toast('Маркер события сохранён');
+          S.toast('Событие сохранено');
           viewDiag();
         };
       }
@@ -1021,10 +1036,10 @@
           btn.disabled = true; btn.textContent = 'Проверяю…';
           S.api('/api/kepler/capabilities?date=' + encodeURIComponent(diag.anchorDate || todayIso())).then(function (caps) {
             kCaps = caps;
-            S.toast('Kepler API: режим Tier ' + caps.tier);
+            S.toast('Kepler проверен');
             viewDiag();
           }).catch(function (e) {
-            btn.disabled = false; btn.textContent = 'Проверить API';
+            btn.disabled = false; btn.textContent = 'Что отдаёт Kepler?';
             S.toast(e.message || 'Ошибка проверки Kepler');
           });
         };

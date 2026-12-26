@@ -3338,7 +3338,7 @@
               ? Math.abs(row.fed - prevIc.row.fed) / prevIc.row.fed : 0;
             if (hasRegroupEv || recoveredNext || (fedJumpPct < Math.max(jumpPct, rangePct) * 0.5)) {
               confounder = 'regroup';
-              qualityNote = 'Скачок поголовья (' + (isNum(prevHeads) ? prevHeads + '→' + heads : (headsRange ? headsRange[0] + '–' + headsRange[1] : heads)) + ' гол.): артефакт пересчёта на голову.';
+              qualityNote = 'Скачок поголовья (' + (isNum(prevHeads) ? prevHeads + '→' + heads : (headsRange ? headsRange[0] + '–' + headsRange[1] : heads)) + ' гол.): расход на голову за этот день неточный.';
             }
           }
         }
@@ -3351,7 +3351,7 @@
         else {
           if (hasIntakeNoRef) { conf -= 35; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.refNone ? 'Остатки в этот день не взвешивали — потребление СВ не рассчитано.' : 'Не внесены остатки — потребление СВ не рассчитано.'); }
           if (row.headsIncomplete) { conf -= 25; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.headsIncompleteNote || 'Неполное поголовье секций Kepler.'); }
-          if (row.headsPartial) { conf -= 15; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.headsPartialNote || 'Частичные снимки Kepler.'); }
+          if (row.headsPartial) { conf -= 15; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.headsPartialNote || 'Поголовье из Kepler неполное.'); }
           if (row.headsSource === 'current') { conf -= 15; qualityNote = (qualityNote ? qualityNote + ' ' : '') + 'Поголовье взято из текущего справочника Kepler.'; }
           if (row.fedEstimated) { conf -= 20; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.fedEstimatedNote || 'Выгрузка оценена по загрузке миксера.'); }
           if (!sf && !wk && !mn) conf -= 10;
@@ -3476,7 +3476,7 @@
         id: 'rc-feed-sync', code: 'FEED_WEATHER',
         level: imp1.confidence < 55 ? 'warn' : 'bad',
         kind: 'Корм / погода · ' + imp1.groupsCount + ' гр. (' + Object.keys(feedByDayMixers[crossDates[0]]).length + ' миксера)',
-        title: nearFeedEv ? nearFeedEv.title : (dmIssues.length ? ('Не обновлено СВ: ' + dmIssues[0].name) : 'Синхронное падение DMI на разных миксерах'),
+        title: nearFeedEv ? nearFeedEv.title : (dmIssues.length ? ('Не обновлено СВ: ' + dmIssues[0].name) : 'Одновременное падение СВ на разных миксерах'),
         chain: 'Синхронная просадка потребления с ' + ruDate(crossDates[0]) + (nearFeedEv ? ' после события «' + (EVENT_TYPE_LABEL[nearFeedEv.eventType] || nearFeedEv.eventType) + '»' : '') + (feedNames.length ? '; сдвиг СВ в замерах: ' + feedNames.join(', ') : '') + '.',
         diffProof: 'Почему не один миксер: затронуты группы разных миксеров' + (nonAffected.length ? '; группы в норме: ' + nonAffected.slice(0, 3).join(', ') + '.' : '.'),
         action: dmIssues.length ? ('Обновить фактическое СВ «' + dmIssues[0].name + '» в Kepler до утреннего замеса.') : 'Проверить СВ силоса/сенажа и срез траншеи на нагрев и влажность.',
@@ -3588,9 +3588,9 @@
       roots.push({
         id: 'rc-data-quality', code: 'DATA_QUALITY', level: 'info',
         kind: 'Сверка Kepler · ' + imp5.groupsCount + ' гр.',
-        title: 'Требуется сверка «' + sampleL.group + '» (достов. ' + sampleL.confidence + '%)',
-        chain: sampleL.qualityNote || 'Расчёт основан на оценочных выгрузках или частичных снимках Kepler.',
-        diffProof: 'Предохранитель качества: оценочные цифры не смешиваются с критическими авариями рациона.',
+        title: 'Требуется сверка «' + sampleL.group + '» (достоверность ' + sampleL.confidence + '%)',
+        chain: sampleL.qualityNote || 'Расчёт по оценке: данные Kepler за день неполные.',
+        diffProof: 'Оценочные цифры показаны отдельно от настоящих сбоев кормления.',
         action: 'Сверить поголовье и выгрузки группы в Kepler за ' + ruDate(sampleL.date) + '.',
         cellKeys: lowConfCells.map(function (c) { return c.key; }),
         focusGroup: sampleL.group, focusDate: sampleL.date,
@@ -3729,12 +3729,32 @@
     };
   }
 
+  // Когда число потерь нельзя читать как «потерь нет»: за последний день СВ на голову нет или есть не по всем группам.
+  // '' — число показывать как есть.
+  function diagNoData(diag) {
+    var last = '', all = {}, now = 0;
+    ((diag && diag.cellList) || []).forEach(function (c) {
+      if (!isNum(c.dmi)) return;
+      all[c.group] = true;
+      if (c.date > last) last = c.date;
+      if (c.date === diag.anchorDate) now++;
+    });
+    var total = Object.keys(all).length;
+    if (!now) return 'нет данных ' + (last ? 'с ' + ruDate(last) : 'за эти дни');
+    if (!diag.totalLostDmKg && now < total) return '0 кг СВ/сут, но посчитано только по ' + now + ' из ' + total + ' гр.';
+    return '';
+  }
+
   function buildMorningBriefing(diag, opts) {
     if (!diag) return '';
     var dLabel = diag.anchorDate ? ruDate(diag.anchorDate) : 'сегодня';
-    var lossHead = diag.totalLostDmKg > 0
+    var noData = diagNoData(diag);
+    var peakTxt = diag.peakLostDmKg > 0 ? (' (пик ' + ruDate(diag.peakLostDate) + ': −' + diag.peakLostDmKg + ' кг СВ/сут)') : '';
+    var lossHead = noData
+      ? 'потери на ' + dLabel + ': ' + noData + peakTxt
+      : diag.totalLostDmKg > 0
       ? ('риск потерь на ' + dLabel + ': −' + diag.totalLostDmKg + ' кг СВ/сут' + (diag.totalMilkRiskKg > 0 ? ' (~' + diag.totalMilkRiskKg + ' кг молока/сут)' : ''))
-      : (diag.peakLostDmKg > 0 ? ('на ' + dLabel + ' потери СВ не зафиксированы (пик ' + ruDate(diag.peakLostDate) + ': −' + diag.peakLostDmKg + ' кг СВ/сут)') : 'риск потерь: 0 кг СВ/сут');
+      : (diag.peakLostDmKg > 0 ? ('на ' + dLabel + ' потери СВ не зафиксированы' + peakTxt) : 'риск потерь: 0 кг СВ/сут');
     var lines = [
       'ПЛАНЁРКА МТФ · ' + dLabel + (diag.anchoredToHistory ? ' (последние данные)' : ''),
       diag.roots.length
@@ -3745,7 +3765,7 @@
     diag.roots.forEach(function (r, idx) {
       var lbl = r.level === 'bad' ? 'КРИТИЧНО' : (r.level === 'warn' ? 'ПРОВЕРИТЬ' : 'СВЕРКА');
       lines.push((idx + 1) + ') [' + lbl + '] ' + r.title);
-      if (r.lostDmKg > 0) lines.push('   Потери (' + (r.latestDate ? 'на ' + ruDate(r.latestDate) : 'эпизод') + '): −' + r.lostDmKg + ' кг СВ/сут' + (r.milkRiskKg ? ' · ~' + r.milkRiskKg + ' кг молока' : '') + ' · достов. ' + r.confidence + '%');
+      if (r.lostDmKg > 0) lines.push('   Потери (' + (r.latestDate ? 'на ' + ruDate(r.latestDate) : 'эпизод') + '): −' + r.lostDmKg + ' кг СВ/сут' + (r.milkRiskKg ? ' · ~' + r.milkRiskKg + ' кг молока/сут' : '') + ' · достоверность ' + r.confidence + '%');
       lines.push('   Шаг: ' + r.action);
     });
     if (diag.confounders && diag.confounders.length) {
@@ -3775,7 +3795,7 @@
     medianNum: medianNum, clusterUnloadSlots: clusterUnloadSlots, matchScheduleSlots: matchScheduleSlots,
     sanitizeKeplerDayData: sanitizeKeplerDayData, buildKeplerDayData: buildKeplerDayData, analyzeKeplerPeriod: analyzeKeplerPeriod,
     mixerKey: mixerKey, shiftCrewMap: shiftCrewMap, localMixer: localMixer, shiftOperFor: shiftOperFor, shiftPattern: shiftPattern, shiftPhase: shiftPhase,
-    diagnoseFarm: diagnoseFarm, buildMorningBriefing: buildMorningBriefing,
+    diagnoseFarm: diagnoseFarm, diagNoData: diagNoData, buildMorningBriefing: buildMorningBriefing,
     GROUP_TYPES: GROUP_TYPES, GROUP_TYPE_LABEL: GROUP_TYPE_LABEL,
     GROUP_TMR_NORMS: GROUP_TMR_NORMS, HEIFER_TMR_NORMS: HEIFER_TMR_NORMS, tmrProfileFor: tmrProfileFor,
     isHeiferGroupType: isHeiferGroupType, groupTypeFor: groupTypeFor, intakeRefNormFor: intakeRefNormFor, walkNormsFor: walkNormsFor,

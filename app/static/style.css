@@ -595,6 +595,7 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
 .dc-btn.is-sel { box-shadow: inset 0 0 0 2px var(--ink); }
 .dc-btn.is-match { box-shadow: 0 0 0 2px var(--green); }
 .dc-btn.is-dim { opacity: .34; }
+.dc-unit { font-size: 11px; font-weight: 600; line-height: 1.1; white-space: nowrap; }
 .dc-dots { display: inline-flex; align-items: center; gap: 3px; min-height: 8px; }
 .dc-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
 .dc-dot.is-sift { background: var(--green); }

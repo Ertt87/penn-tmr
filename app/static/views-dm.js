@@ -345,7 +345,7 @@
         var fltPills = '';
         if (board.length > 4 && (keplerCnt || staleCnt || tmrCnt)) {
           var pillDefs = [['all', 'Все (' + board.length + ')', board.length]];
-          if (keplerCnt) pillDefs.push(['kepler', 'В Kepler (' + keplerCnt + ')', keplerCnt]);
+          if (keplerCnt) pillDefs.push(['kepler', 'Обновить в Kepler (' + keplerCnt + ')', keplerCnt]);
           if (staleCnt) pillDefs.push(['stale', 'Пора замерить (' + staleCnt + ')', staleCnt]);
           if (tmrCnt && tmrCnt < board.length) pillDefs.push(['tmr', 'TMR (' + tmrCnt + ')', tmrCnt]);
           if (pillDefs.length > 1) {

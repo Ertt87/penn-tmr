@@ -864,6 +864,24 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
   .sh-slots { grid-template-columns: minmax(0, 1fr); }
   .sh-slot select { min-height: 34px; height: 34px; padding: 2px 4px; font-size: 13px; }
 }
+/* ---------- телефон: область касания около 48 px (стоит в конце, чтобы перебить правила выше) ---------- */
+@media (max-width: 899px) {
+  .btn, .btn-sm, .col-flt-foot .btn-sm, .home-grp-foot .btn-sm, .home-grp-btn, .diag-inspector.is-anchored .diag-insp-actions .btn { min-height: 48px; }
+  input[type=text], input[type=password], input[type=date], input[type=number], textarea, .seg button, .cmp-top .seg button, .page-tabs button, .h-flt-btn, .mark, .xlsx-cfg-list .mark,
+  details.more > summary, details.card > summary, .pt input, .ref-extra input, .home-grp-item, .cfg-edit-row input[type="text"], .mixer-vol-inp { min-height: 48px; }
+  select, .card-head select, .cmp-day-h select, .group-cfg-acts select, .dm-feed-acts select, .cfg-edit-row select, .dm-year-sel, .sh-slot select { min-height: 48px; height: 48px; }
+  .inline-search, .is-inp, .kp-map-sel, .intake-sheet-bulk input { min-height: 48px !important; }
+  .intake-sheet-tbl.intake-refs-tbl .ir-ref-inp, .ir-zero-btn, .dc-btn { min-height: 48px !important; }
+  .x, .chip button, .top-help, .cal-nav { min-width: 48px; min-height: 48px; }
+  .sync, .step-btn, .livebar a, .brand, .back-link { min-height: 48px; }
+  .step-btn { min-width: 44px; }
+  .cal-day, .cmp-names button, .cmp-sign, .kp-map-chk, .th-flt-btn { min-height: 44px; }
+  .cmp-tool { width: 44px; height: 48px; }
+  /* Пилюли и ссылки-отметки были 12–22 px высотой: увеличены сами, чтобы зоны соседних не накладывались. */
+  .link-pill { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 4px 12px; }
+  .is-none-link { display: inline-flex; align-items: center; justify-content: flex-end; min-height: 40px; min-width: 48px; margin-bottom: -6px; } /* 30 строк ведомости — выше 40 px таблица разъезжается */
+}
+
 @media print {
   .top, .nav, .livebar, .actions, .toast, .no-print, .chart-tip, .brief-backdrop, .col-flt-pop, .col-flt-chips { display: none !important; }
   body { padding: 0; background: #fff; } .card { box-shadow: none; break-inside: avoid; } main { max-width: none; padding: 0; }

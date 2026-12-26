@@ -438,7 +438,7 @@ td.l, th.l { text-align: left; }
 .dm-big { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--soft); margin-bottom: 8px; }
 .dm-big b { font: 700 32px/1 var(--display); color: var(--green); }
 .dm-big small { font-size: 13.5px; color: var(--muted); }
-.dm-cards { display: grid; gap: 10px; margin-bottom: 14px; }
+.dm-cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-bottom: 14px; }
 .dm-card { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: 13px; background: var(--card); border: 1px solid var(--line); border-left: 6px solid var(--line); box-shadow: var(--shadow); cursor: pointer; text-align: left; width: 100%; transition: border-color .14s, transform .12s; }
 .dm-card:hover { border-color: var(--green-2); transform: translateY(-1px); }
 .dm-card.is-on { border-color: var(--green); box-shadow: 0 0 0 2px rgba(31, 77, 58, .16); }
@@ -450,7 +450,7 @@ td.l, th.l { text-align: left; }
 .dm-card-val { font: 700 22px/1.1 var(--display); color: var(--ink); }
 .dm-card-meta { font-size: 12.5px; color: var(--muted); }
 .dm-card-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.dm-card-links .link-pill { text-decoration: none; }
+.dm-card-links .link-pill { text-decoration: none; max-width: 100%; white-space: normal; }
 .feed-info { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
   margin-top: 10px; padding: 8px 12px; border-radius: 10px; background: var(--soft); font-size: 13.5px; color: var(--ink); }
 .feed-info .link-pill { text-decoration: none; }
@@ -880,6 +880,26 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
   /* Пилюли и ссылки-отметки были 12–22 px высотой: увеличены сами, чтобы зоны соседних не накладывались. */
   .link-pill { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 4px 12px; }
   .is-none-link { display: inline-flex; align-items: center; justify-content: flex-end; min-height: 40px; min-width: 48px; margin-bottom: -6px; } /* 30 строк ведомости — выше 40 px таблица разъезжается */
+}
+
+/* ---------- телефон: текст от 13 px, числа и поля ввода от 16 px ---------- */
+@media (max-width: 899px) {
+  small, .nav a, .nav-badge, .tab-cnt, .page-tabs button .tab-cnt, .link-pill, .field > span, .field-top > span, .kpi span, .kpi small, .home-kpi span, .home-kpi small,
+  .gc-type, .gm-cell > span, .gm-cell > small, .tile-t, .tile-d, .g-m > span, .g-m > small, .dm-card-meta, .dm-spark-row, .rc-proof, .tray-num small,
+  .sv > span:first-child, .score-btn small, .score-btn .sc-cnt, .is-submeta, th, .intake-sheet-tbl th, .th-flt-cnt, .th-flt-caret,
+  .intake-sheet-tbl td.is-grp-cell small, .intake-sheet-tbl td small[style], .ir-none-btn, .intake-refs-tbl .ir-none-btn, .is-none-link,
+  .sh-slot > span, .sh-slot small, .sh-date span, .cal-grid i, .dc-approx, .dc-btn .nowrap, .cmp-tip, .cmp-parts th small, .has-hint::after, .sync { font-size: 13px; }
+  .diag-matrix small[style] { font-size: 13px !important; } /* размер задан прямо в разметке */
+  table, .dc-btn, .is-inp, .pt input, .cfg-edit-row input[type="text"], .mixer-vol-inp, .dm-year-sel, .group-cfg-acts select, .dm-feed-acts select, .cfg-edit-row select, .sh-slot select,
+  .intake-sheet-tbl td.is-grp-cell b, .cmp-parts td, .gm-walk b { font-size: 16px; }
+  .inline-search, .kp-map-sel { font-size: 16px !important; }
+  .nav-badge { min-width: 19px; height: 19px; }
+  /* Подписи пяти кнопок балла при 13 px не помещаются в одну строку. */
+  .score-btn small { white-space: normal; overflow-wrap: anywhere; letter-spacing: 0; }
+  #sync-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  /* Графики ужимаются по ширине карточки (примерно в 0,87 раза): 15 в координатах графика — это 13 px на экране. */
+  .card > svg[role="img"] text { font-size: 15px; }
+  .cmp-svg text { font-size: 13px; }
 }
 
 @media print {

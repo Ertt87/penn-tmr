@@ -1976,3 +1976,38 @@ test('правка СВ корма: без заметной правки или 
   // В ведомости СВ выросло, а в съеденном корме нет (правка пришлась на дни без остатков) — причину не выдумываем.
   assert.strictEqual(T.dmShiftText([40, 42], [45, 40], [18, 16]), '');
 });
+
+test('переспросить о СВ на голову: 28 кг — молчим, 28,1 — спрашиваем; берётся число с экрана', () => {
+  const calc = (fed, extra) => T.intakeCalc(Object.assign({ date: '2026-12-20', group: 'Г1', heads: 100, fed, dm: 50 }, extra), st);
+  const kinds = c => T.intakeDoubts(c, 100, null).map(d => d.kind);
+  assert.deepStrictEqual(kinds(calc(5600)), []);                 // розданного СВ ровно 28,0
+  assert.deepStrictEqual(kinds(calc(5608)), []);                 // 28,04 на экране тоже «28,0»
+  assert.deepStrictEqual(kinds(calc(5620)), ['dm']);             // 28,1
+  assert.deepStrictEqual(kinds(calc(5800, { ref: 300 })), []);   // роздано 29,0, но съедено 27,5
+  assert.deepStrictEqual(kinds(calc(6000, { ref: 100 })), ['dm']);
+  assert.deepStrictEqual(kinds(T.intakeCalc({ date: '2026-12-20', group: 'Г1' }, st)), []);
+});
+
+test('переспросить о поголовье: ±30 % и больше к прошлому разу', () => {
+  const prev = { date: '2026-12-19', heads: 100 };
+  const ask = (h, p) => T.intakeDoubts(null, h, p === undefined ? prev : p).map(d => d.kind);
+  assert.deepStrictEqual(ask(130), ['heads']);
+  assert.deepStrictEqual(ask(70), ['heads']);
+  assert.deepStrictEqual(ask(129), []);
+  assert.deepStrictEqual(ask(71), []);
+  assert.deepStrictEqual(ask(100), []);
+  assert.deepStrictEqual(ask(130, null), []);
+  assert.deepStrictEqual(ask(130, { date: '2026-12-19', heads: 0 }), []);
+  assert.deepStrictEqual(ask(130, { date: '2026-12-19' }), []);
+  assert.deepStrictEqual(T.intakeDoubts(null, 120, { date: '2026-12-12', heads: 80 }),
+    [{ kind: 'heads', heads: 120, prevHeads: 80, prevDate: '2026-12-12' }]);
+});
+
+test('прошлый раз — последняя запись той же группы за более раннюю дату', () => {
+  const r = (date, group, heads, deleted) => ({ id: date + group, deleted, data: { date, group, heads } });
+  const recs = [r('2026-12-20', 'Г1', 1), r('2026-12-12', 'Г1', 80), r('2026-12-15', 'Г1', 90),
+    r('2026-12-18', 'Г2', 2), r('2026-12-19', 'Г1', 3, true), r('2026-12-25', 'Г1', 4)];
+  assert.strictEqual(T.intakePrev(recs, 'Г1', '2026-12-20').heads, 90);
+  assert.strictEqual(T.intakePrev(recs, 'Г1', '2026-12-12'), null);   // своя дата себе не «прошлый раз»
+  assert.strictEqual(T.intakePrev(recs, 'Г3', '2026-12-20'), null);
+});

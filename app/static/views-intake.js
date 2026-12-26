@@ -22,6 +22,20 @@
     };
   }
 
+  // Перед сохранением неправдоподобного задаём один вопрос: это не запрет.
+  function doubtLines(group, doubts) {
+    return doubts.map(function (d) {
+      return group + ': ' + (d.kind === 'heads'
+        ? 'голов ' + d.heads + ', прошлый раз ' + d.prevHeads + ' (' + shortDate(d.prevDate) + ')'
+        : 'СВ ' + T.fix(d.kg, 1) + ' кг на голову');
+    });
+  }
+  function confirmDoubts(lines) {
+    var shown = lines.slice(0, 10);
+    if (lines.length > shown.length) shown.push('и ещё ' + (lines.length - shown.length));
+    return confirm(shown.join('\n') + '\n\nСохранить всё равно? «Отмена» — вернуться и проверить.');
+  }
+
   var intakeEdit = null, intakeLimit = 10, intakeMode = 'sheet', refsOnlyEmpty = false, intakeSheetState = null, keplerPullMeta = {}, keplerDayBatches = {}, keplerLastRaw = {};
   // Что и когда человек набирал в ведомости: поздний ответ Kepler такие значения не трогает.
   // sheetPaint — номер отрисовки таблицы, paintSheet — отрисовка той, что сейчас на экране.
@@ -204,10 +218,13 @@
     var SHEET_KEYS = ['heads', 'fed', 'dm', 'ref', 'refdm', 'comment', 'refNone', 'mixer', 'milk', 'batchKg', 'batchCount', 'mixerFillPct', 'mixerFillMinPct',
       'mixerFillMaxPct', 'headsManual', 'headsSource', 'headsRange', 'headsIncomplete', 'headsIncompleteNote', 'headsPartial', 'headsPartialNote',
       'fedEstimated', 'fedEstimatedNote'];
+    var dataChanged = function (was, data, keys) {
+      var norm = function (v) { return v === undefined || v === null || v === false ? '' : (typeof v === 'object' ? JSON.stringify(v) : v); };
+      return keys.some(function (k) { return norm(was[k]) !== norm(data[k]); });
+    };
     var sheetRowChanged = function (rw, recData) {
       if (!rw.existingId || !rw.was) return true;
-      var norm = function (v) { return v === undefined || v === null || v === false ? '' : (typeof v === 'object' ? JSON.stringify(v) : v); };
-      return SHEET_KEYS.some(function (k) { return norm(rw.was[k]) !== norm(recData[k]); });
+      return dataChanged(rw.was, recData, SHEET_KEYS);
     };
     var markAutoFilled = function (rw, date) {
       if (rw.existingId) return;
@@ -242,20 +259,29 @@
       rw.baseUpdatedAt = rec.updatedAt || '';
       delete rw.base;
     };
+    // Поля строки ведомости на экране. В «Остатках» поле в строке одно.
+    var rowInputs = function (rw) {
+      return $$('input[data-grp]', $('#is-card')).filter(function (el) { return el.dataset.grp === rw.group; });
+    };
+    var focusRow = function (rw, field, block) {
+      var inputs = rowInputs(rw);
+      if (!inputs.length) return;
+      inputs[0].closest('tr').hidden = false;   // «Только пустые» не должно прятать строку с курсором
+      var inp = inputs.filter(function (el) { return el.dataset.isField === field; })[0] || inputs[0];
+      inp.focus();
+      inp.select();
+      inp.scrollIntoView({ block: block });
+    };
     // Отметить строку, которую нельзя сохранить; scroll — куда прокрутить и поставить курсор.
     var markRowErr = function (rw, scroll) {
-      var inputs = $$('input[data-grp]', $('#is-card')).filter(function (el) { return el.dataset.grp === rw.group; });
+      var inputs = rowInputs(rw);
       if (!inputs.length) return;
       var tr = inputs[0].closest('tr');
       tr.hidden = false;
       tr.classList.add('is-row-err');
       if (!scroll) return;
-      var field = !T.isNum(rw.heads) || rw.heads <= 0 ? 'heads'
-        : (!T.isNum(rw.fed) || rw.fed <= 0 ? 'fed' : (!T.isNum(rw.dm) || rw.dm <= 0 || rw.dm > 100 ? 'dm' : 'ref'));
-      var inp = inputs.filter(function (el) { return el.dataset.isField === field; })[0] || inputs[0];
-      inp.focus();
-      inp.select();
-      inp.scrollIntoView({ block: scroll });
+      focusRow(rw, !T.isNum(rw.heads) || rw.heads <= 0 ? 'heads'
+        : (!T.isNum(rw.fed) || rw.fed <= 0 ? 'fed' : (!T.isNum(rw.dm) || rw.dm <= 0 || rw.dm > 100 ? 'dm' : 'ref')), scroll);
     };
     // «Сохранено 2, не сохранены: …» — первые три группы с причиной, остальные числом.
     var skippedText = function (savedCnt, skipped) {
@@ -1996,6 +2022,17 @@
               S.toast('Нет заполненных строк для сохранения');
               return;
             }
+            var lines = [], doubtAt = null;
+            ready.forEach(function (x) {
+              var data = x.item.data;
+              // В «Остатках» о поголовье, раздаче и СВ, которые уже записаны в базе, второй раз не спрашиваем.
+              if (refsMode && x.rw.was && !dataChanged(x.rw.was, data, ['heads', 'fed', 'dm'])) return;
+              var found = T.intakeDoubts(T.intakeCalc(data, st), data.heads, T.intakePrev(recs, data.group, sDate));
+              if (!found.length) return;
+              lines = lines.concat(doubtLines(data.group, found));
+              if (!doubtAt) doubtAt = { rw: x.rw, field: found[0].kind === 'heads' ? 'heads' : 'fed' };
+            });
+            if (lines.length && !confirmDoubts(lines)) { focusRow(doubtAt.rw, doubtAt.field, 'center'); return; }
             C.setWorkDate('intake', sDate);
             var savedGroupCnt = batch.length;
             if (keplerLastRaw[sDate] && typeof T.buildKeplerDayData === 'function') {
@@ -2226,6 +2263,18 @@
       if (!c.valid) { S.toast(c.check); return; }
       var same = recs.filter(function (r) { return r.data.date === cur.date && r.data.group === cur.group && r.id !== intakeEdit; })[0];
       if (same && !confirm('За ' + T.ruDate(cur.date) + ' по группе «' + cur.group + '» запись уже есть. Заменить её?')) return;
+      // Спрашиваем, только если это сохранение что-то меняет. Правимая запись себе не «прошлый раз», даже когда ей сменили дату.
+      var stored = intakeEdit ? S.state.recs[intakeEdit] : same;
+      if (!stored || dataChanged(stored.data, cur, SHEET_KEYS.concat('date', 'group'))) {
+        var others = recs.filter(function (r) { return r.id !== intakeEdit; });
+        var found = T.intakeDoubts(c, cur.heads, T.intakePrev(others, cur.group, cur.date));
+        if (found.length && !confirmDoubts(doubtLines(cur.group, found))) {
+          var dInp = $('[data-i="' + (found[0].kind === 'heads' ? 'heads' : 'fed') + '"]', vEl);
+          dInp.focus();
+          dInp.select();
+          return;
+        }
+      }
       if (!intakeEdit && cur.date) C.setWorkDate('intake', cur.date);
       var id = intakeEdit || (same ? same.id : uid());
       if (same && intakeEdit) { same.deleted = true; S.save(same); }

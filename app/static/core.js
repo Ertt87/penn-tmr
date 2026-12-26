@@ -1067,6 +1067,35 @@
     return r;
   }
 
+  // Неправдоподобное в записи потребления — не запрет, а повод переспросить перед сохранением.
+  var INTAKE_ASK_DM_KG = 28;      // СВ на голову больше этого
+  var INTAKE_ASK_HEADS_PCT = 30;  // голов на столько процентов больше или меньше прошлого раза
+
+  // «Прошлый раз»: последняя запись этой группы за более раннюю дату.
+  function intakePrev(recs, group, date) {
+    var best = null;
+    (recs || []).forEach(function (r) {
+      var d = (r && r.data) || {};
+      if (r.deleted || d.group !== group || !d.date || !(d.date < date)) return;
+      if (!best || d.date > best.date) best = d;
+    });
+    return best;
+  }
+
+  // calc — результат intakeCalc этой записи. СВ на голову берётся то, что видно на экране: потребление,
+  // а пока остатков нет — розданное. prev — запись из intakePrev или null.
+  function intakeDoubts(calc, heads, prev) {
+    var out = [];
+    if (isNum(heads) && prev && isNum(prev.heads) && prev.heads > 0 &&
+        Math.abs(heads - prev.heads) * 100 >= INTAKE_ASK_HEADS_PCT * prev.heads) {
+      out.push({ kind: 'heads', heads: heads, prevHeads: prev.heads, prevDate: prev.date });
+    }
+    var kg = calc ? (isNum(calc.dmi) ? calc.dmi : calc.feddm) : null;
+    // Сравниваем с тем же округлением, что на экране: при «28,0» вопроса нет.
+    if (isNum(kg) && Math.round(kg * 10) / 10 > INTAKE_ASK_DM_KG) out.push({ kind: 'dm', kg: kg });
+    return out;
+  }
+
   function feStatus(fe, stage) {
     if (!isNum(fe) || fe <= 0) return null;
     if (stage !== 'lact' && stage !== 'fresh') return null;
@@ -3815,6 +3844,7 @@
     flags: flags, verdictText: verdictText, sessionCalc: sessionCalc, sessionHints: sessionHints, dayFeedSummary: dayFeedSummary,
     parseSumInput: parseSumInput, parseNumInput: parseNumInput, sanitizeIntakeMixerFields: sanitizeIntakeMixerFields,
     intakeDefaultStage: intakeDefaultStage, intakeCalc: intakeCalc, feStatus: feStatus,
+    intakePrev: intakePrev, intakeDoubts: intakeDoubts,
     intakeDataQuality: intakeDataQuality, weightedIntakeStats: weightedIntakeStats, dmiDayTrendStatus: dmiDayTrendStatus,
     intakeAll: intakeAll, intakeJumps: intakeJumps, jumpText: jumpText, roundParts: roundParts, dmShiftText: dmShiftText, summaryText: summaryText, ruDate: ruDate, dayNum: dayNum
   };

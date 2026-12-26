@@ -29,6 +29,7 @@
     epoch: LS.get('tmr.epoch', ''),
     user: LS.get('tmr.user', ''),
     online: null,
+    serverError: 0,        // код 5xx: компьютер на связи, но программа на нём сбоит
     busy: false,
     syncAgain: false,
     storageError: false,
@@ -486,7 +487,7 @@
     }).then(function (j) { stop(); return j; }, function (err) {
       stop();
       if (timedOut) throw new Error('Компьютер фермы не ответил вовремя — попробуйте ещё раз');
-      if (err && !err.status) throw new Error('Нет связи с компьютером фермы');
+      if (err && !err.status) throw new Error('Нет связи с компьютером фермы. Проверьте, что он включён и это устройство в его сети.');
       throw err;
     });
   }
@@ -524,9 +525,13 @@
     if (stale) {
       tx.textContent = compareVer(state.info.version, NEED_SERVER) > 0 ? ('Обновить страницу (v' + state.info.version + ')') : 'Перезапустите приложение';
       el.title = 'Версия сервера отличается от открытой вкладки';
+    } else if (state.online === false && state.serverError) {
+      tx.textContent = n ? 'Сбой сервера · ' + n : 'Сбой сервера';
+      el.title = 'Компьютер фермы ответил ошибкой ' + state.serverError + '. Записи хранятся на устройстве и уйдут сами. ' +
+        'Если не проходит, перезапустите программу на компьютере фермы.';
     } else if (state.online === false) {
       tx.textContent = n ? 'Нет связи · ждут ' + n : 'Нет связи';
-      el.title = 'Нет связи с сервером фермы';
+      el.title = 'Нет связи с компьютером фермы. Проверьте, что он включён и это устройство в его сети. Записи хранятся здесь и уйдут сами.';
     } else if (errN > 0) {
       tx.textContent = 'Ошибка синхр. · ' + errN;
       el.title = 'Отклонено сервером записей: ' + errN + ' — нажмите, чтобы посмотреть в Настройках';
@@ -838,7 +843,8 @@
           return adoptPending().then(function (added) { if (added) state.syncAgain = true; });
         });
       });
-    }).catch(function (err) {
+    }).then(function () { state.serverError = 0; }).catch(function (err) {
+      state.serverError = err && err.status >= 500 ? err.status : 0;
       if (err && err.status >= 400 && err.status < 500) {
         state.online = true;
         state.lastPushError = err.message || 'Ошибка проверки данных на сервере';

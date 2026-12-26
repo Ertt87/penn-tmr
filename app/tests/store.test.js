@@ -290,6 +290,23 @@ test('зависший сервер не останавливает синхро
   assert.ok(srv.recs.has('w'));
 });
 
+test('ошибка сервера 500 не называется «Нет связи», а обрыв связи называется', async () => {
+  const p = profileOf(), srv = makeServer();
+  const S = await openTab(p, srv);
+  await S.sync();
+  const ok = srv.fetch, el = sandboxes[sandboxes.length - 1].document.getElementById('sync-text');
+  sandboxes[sandboxes.length - 1].fetch = async () => ({ ok: false, status: 500, text: async () => '{}' });
+  await S.sync();
+  assert.strictEqual(el.textContent, 'Сбой сервера');
+  sandboxes[sandboxes.length - 1].fetch = ok;
+  srv.down = true;
+  await S.sync();
+  assert.strictEqual(el.textContent, 'Нет связи');
+  srv.down = false;
+  await S.sync();
+  assert.strictEqual(el.textContent, 'Сохранено');
+});
+
 test('вкладка узнаёт об обновлении сервера и перестаёт отправлять записи', async () => {
   const p = profileOf(), srv = makeServer();
   const S = await openTab(p, srv);

@@ -296,18 +296,7 @@
       if (!c.valid) return;
       var txt = T.walkSummaryText(cur, c, st);
       var copyTxt = function () {
-        var fallback = function () {
-          var ta = document.createElement('textarea');
-          ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
-          document.body.appendChild(ta); ta.select();
-          try { document.execCommand('copy'); S.toast('Сводка скопирована'); } catch (err) { S.toast('Не удалось скопировать'); }
-          document.body.removeChild(ta);
-        };
-        if (navigator.clipboard && root.isSecureContext) {
-          navigator.clipboard.writeText(txt).then(function () { S.toast('Сводка скопирована'); }, fallback);
-        } else {
-          fallback();
-        }
+        U.copyText(txt).then(function (ok) { S.toast(ok ? 'Сводка скопирована' : 'Не удалось скопировать'); });
       };
       var act = btn.dataset.wact;
       if (act === 'copy') copyTxt();

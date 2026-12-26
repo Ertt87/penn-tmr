@@ -269,7 +269,29 @@
     if (!e.target.closest || !e.target.closest('.ch-pt')) hideChartTip();
   });
 
+  // Копирование текста. Ответ true — только если он действительно оказался в буфере.
+  // По http у телефона нет navigator.clipboard, тогда копируем через скрытое поле.
+  function copyText(text) {
+    return new Promise(function (resolve) {
+      var fallback = function () {
+        var ta = document.createElement('textarea'), ok = false, back = document.activeElement;
+        ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+        document.body.removeChild(ta);
+        if (back && back.focus && back !== document.body) back.focus({ preventScroll: true });
+        resolve(ok);
+      };
+      if (root.navigator.clipboard && root.isSecureContext) {
+        root.navigator.clipboard.writeText(text).then(function () { resolve(true); }, fallback);
+      } else {
+        fallback();
+      }
+    });
+  }
+
   root.UI = {
+    copyText: copyText,
     $: $,
     $$: $$,
     esc: esc,

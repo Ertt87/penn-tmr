@@ -617,18 +617,8 @@
     U.bindChartTips(vEl);
 
     var picture = function () { return Ch.svgToPng(Ch.reportSvg(s, c, st, text)); };
-    var fallbackCopy = function () {
-      var ta = document.createElement('textarea');
-      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select();
-      try { document.execCommand('copy'); S.toast('Текст скопирован'); } catch (e) { S.toast('Не удалось скопировать'); }
-      document.body.removeChild(ta);
-    };
     var copy = function () {
-      if (navigator.clipboard && root.isSecureContext) {
-        return navigator.clipboard.writeText(text).then(function () { S.toast('Текст скопирован'); }, fallbackCopy);
-      }
-      fallbackCopy();
+      return U.copyText(text).then(function (ok) { S.toast(ok ? 'Текст скопирован' : 'Не удалось скопировать'); return ok; });
     };
     $('#copy').onclick = copy;
     $('#print').onclick = function () { root.print(); };
@@ -642,9 +632,13 @@
     };
     $('#share').onclick = function () {
       if (navigator.share) { navigator.share({ text: text }).catch(function () {}); return; }
-      copy();
+      var copied = copy();
       location.href = 'tg://msg?text=' + encodeURIComponent(text);
-      setTimeout(function () { S.toast('Если Telegram не открылся — текст уже скопирован, вставьте его в чат'); }, 900);
+      setTimeout(function () {
+        copied.then(function (ok) {
+          S.toast(ok ? 'Если Telegram не открылся — текст уже скопирован, вставьте его в чат' : 'Если Telegram не открылся: скопировать текст тоже не удалось');
+        });
+      }, 900);
     };
     if ($('#bot')) {
       $('#bot').onclick = function () {

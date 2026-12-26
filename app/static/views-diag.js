@@ -714,19 +714,7 @@
       }
       note('Не удалось скопировать. Текст выделен — скопируйте его вручную.');
     };
-    var fallback = function () {
-      var ta = document.createElement('textarea'), ok = false;
-      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-      document.body.appendChild(ta); ta.select();
-      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
-      document.body.removeChild(ta);
-      if (ok) done(); else failed();
-    };
-    if (root.navigator.clipboard && root.isSecureContext) {
-      root.navigator.clipboard.writeText(text).then(done, fallback);
-    } else {
-      fallback();
-    }
+    U.copyText(text).then(function (ok) { if (ok) done(); else failed(); });
   }
 
   function scrollToDiag(el, block) {

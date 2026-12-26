@@ -621,18 +621,7 @@
     if (dayItems.length) {
       var sumTxt = T.dmSummaryText(summaryDate, dayItems, st);
       var copySum = function () {
-        var fallback = function () {
-          var ta = document.createElement('textarea');
-          ta.value = sumTxt; ta.style.position = 'fixed'; ta.style.opacity = '0';
-          document.body.appendChild(ta); ta.select();
-          try { document.execCommand('copy'); S.toast('Сводка скопирована'); } catch (e) { S.toast('Не удалось скопировать'); }
-          document.body.removeChild(ta);
-        };
-        if (navigator.clipboard && root.isSecureContext) {
-          navigator.clipboard.writeText(sumTxt).then(function () { S.toast('Сводка скопирована'); }, fallback);
-        } else {
-          fallback();
-        }
+        U.copyText(sumTxt).then(function (ok) { S.toast(ok ? 'Сводка скопирована' : 'Не удалось скопировать'); });
       };
       if ($('#dm-copy')) $('#dm-copy').onclick = copySum;
       if ($('#dm-share')) $('#dm-share').onclick = function () {

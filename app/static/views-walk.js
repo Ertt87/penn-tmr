@@ -162,6 +162,8 @@
       '<aside><div class="card live"><h2>Получается</h2><div id="w-live"></div></div></aside></div>' +
       '<div class="card" id="w-list-card"></div></div>';
 
+    // После «Сброса» кнопка отмены возвращает прежний счёт, пока не начали считать заново.
+    var rumBack = null, scoreBack = null;
     var syncRumControls = function (skipInputs) {
       var cw = T.isNum(cur.chewing) ? Math.max(0, Math.round(cur.chewing)) : 0;
       var rs = T.isNum(cur.resting) ? Math.max(0, Math.round(cur.resting)) : 0;
@@ -172,7 +174,9 @@
       var pctGoal = Math.min(100, Math.round(tot / Math.max(W.rumCowsMin, 1) * 100));
       $('#w-rum-prog').style.width = pctGoal + '%';
       $('#w-rum-goal').textContent = tot + ' / ' + W.rumCowsMin + '\u00A0гол.';
-      $('#w-rum-undo').disabled = tot <= 0;
+      if (tot) rumBack = null;
+      $('#w-rum-undo').textContent = rumBack ? '↶ Вернуть ' + (rumBack.chewing || 0) + ' / ' + (rumBack.resting || 0) : '↶ Отменить';
+      $('#w-rum-undo').disabled = tot <= 0 && !rumBack;
       $('#w-rum-reset').disabled = tot <= 0;
       if (!skipInputs) {
         var inpC = $('[data-rum="chewing"]', vEl), inpR = $('[data-rum="resting"]', vEl);
@@ -199,7 +203,9 @@
         }
       });
       $('#w-sc-stat').textContent = tot ? (tot + '\u00A0леп. · ср. ' + T.fix(sumPts / tot, 2)) : '';
-      $('#w-sc-undo').disabled = tot <= 0;
+      if (tot) scoreBack = null;
+      $('#w-sc-undo').textContent = scoreBack ? '↶ Вернуть ' + scoreBack.scores.reduce(function (a, b) { return a + b; }, 0) : '↶ Отменить';
+      $('#w-sc-undo').disabled = tot <= 0 && !scoreBack;
       $('#w-sc-reset').disabled = tot <= 0;
       if (walkReady) saveWalkDraft();
       live();
@@ -379,6 +385,12 @@
       syncRumControls(false);
     };
     $('#w-rum-undo').onclick = function () {
+      if (rumBack) {
+        cur.chewing = rumBack.chewing; cur.resting = rumBack.resting; rumHist = rumBack.hist;
+        C.dirtyForm = true;
+        syncRumControls(false);
+        return;
+      }
       var last = rumHist.pop();
       if (last === 'c' && cur.chewing > 0) cur.chewing -= 1;
       else if (last === 'r' && cur.resting > 0) cur.resting -= 1;
@@ -388,6 +400,7 @@
       syncRumControls(false);
     };
     $('#w-rum-reset').onclick = function () {
+      rumBack = { chewing: cur.chewing, resting: cur.resting, hist: rumHist };
       cur.chewing = null; cur.resting = null; rumHist = [];
       C.dirtyForm = true;
       syncRumControls(false);
@@ -412,6 +425,12 @@
       };
     });
     $('#w-sc-undo').onclick = function () {
+      if (scoreBack) {
+        cur.scores = scoreBack.scores; scoreHist = scoreBack.hist;
+        C.dirtyForm = true;
+        syncScoreControls(false);
+        return;
+      }
       var k = scoreHist.pop();
       if (k !== undefined && cur.scores[k] > 0) cur.scores[k] -= 1;
       else {
@@ -421,6 +440,7 @@
       syncScoreControls(false);
     };
     $('#w-sc-reset').onclick = function () {
+      scoreBack = { scores: cur.scores, hist: scoreHist };
       cur.scores = [0, 0, 0, 0, 0]; scoreHist = [];
       C.dirtyForm = true;
       syncScoreControls(false);

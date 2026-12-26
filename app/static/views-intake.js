@@ -26,6 +26,7 @@
   // Что и когда человек набирал в ведомости: поздний ответ Kepler такие значения не трогает.
   // sheetPaint — номер отрисовки таблицы, paintSheet — отрисовка той, что сейчас на экране.
   var sheetTick = 0, sheetTyped = {}, sheetPaint = 0, paintSheet = null;
+  var intakeOpened = false;   // экран уже открывали после загрузки страницы
   var typedKey = function (date, group, field) { return date + '|' + group + '|' + field; };
   function markTyped(date, group, field) { sheetTyped[typedKey(date, group, field)] = ++sheetTick; }
   function typedSince(since, date, group, field) { return (sheetTyped[typedKey(date, group, field)] || 0) > since; }
@@ -118,11 +119,21 @@
         .join(';');
     };
 
+    // Строки, записанные из этой ведомости и оставшиеся на экране: после ответа сервера у записи новый номер версии,
+    // без него их следующая правка после перезагрузки выглядела бы сделанной поверх чужой.
+    var followSavedRows = function (rows) {
+      rows.forEach(function (rw) {
+        var rec = rw.savedAt ? S.state.recs[rw.existingId] : null;
+        if (rec && rec.updatedAt === rw.savedAt) rw.baseRev = rec.rev || 0;
+      });
+    };
     var saveSheetDraft = function () {
       if (!intakeSheetState) return;
+      followSavedRows(intakeSheetState.rows);
       S.LS.set('tmr.intakeSheetDraft', {
         date: intakeSheetState.date,
-        rows: intakeSheetState.rows
+        rows: intakeSheetState.rows,
+        partial: intakeSheetState.partial || undefined
       });
     };
     var clearSheetDraft = function () {
@@ -136,7 +147,7 @@
         return (r.dirtyFields && Object.keys(r.dirtyFields).length > 0) || !r.existingId;
       });
       if (!left.length || !hasDirty) clearSheetDraft();
-      else S.LS.set('tmr.intakeSheetDraft', { date: date, rows: left });
+      else S.LS.set('tmr.intakeSheetDraft', Object.assign({}, dr, { rows: left }));
     };
 
     // Строка ведомости в том виде, в котором она сохраняется.
@@ -206,6 +217,55 @@
         (SHEET_LINKED[f] || [f]).forEach(function (k) { if (was[k] === undefined) delete base[k]; else base[k] = was[k]; });
       });
       rw.base = base;
+    };
+
+    // Запись, которой уходит строка ведомости.
+    var sheetItem = function (rw, recData) {
+      var item = { id: rw.existingId || uid(), kind: 'intake', data: recData, rev: rw.baseRev || undefined, base: rw.existingId ? undefined : rw.base };
+      // Строка, уже записанная из этой ведомости: сервер должен взять из неё только то, что поменяли после записи.
+      var rec = rw.savedAt ? S.state.recs[rw.existingId] : null;
+      if (rec) {
+        var received = rec.rev > 0 && S.state.outbox.indexOf(rec.id) < 0;
+        item.rev = received ? rec.rev : undefined;
+        if (received) item.base = rw.was;
+      }
+      return item;
+    };
+    // Строка записана, но ведомость остаётся на экране: дальше это уже существующая запись.
+    var markRowSaved = function (rw, item) {
+      var rec = S.state.recs[item.id] || {};
+      rw.existingId = item.id;
+      rw.was = JSON.parse(JSON.stringify(item.data));
+      rw.dirtyFields = {};
+      rw.savedAt = rec.updatedAt || '';
+      rw.baseRev = rec.rev || 0;
+      rw.baseUpdatedAt = rec.updatedAt || '';
+      delete rw.base;
+    };
+    // Отметить строку, которую нельзя сохранить; scroll — куда прокрутить и поставить курсор.
+    var markRowErr = function (rw, scroll) {
+      var inputs = $$('input[data-grp]', $('#is-card')).filter(function (el) { return el.dataset.grp === rw.group; });
+      if (!inputs.length) return;
+      var tr = inputs[0].closest('tr');
+      tr.hidden = false;
+      tr.classList.add('is-row-err');
+      if (!scroll) return;
+      var field = !T.isNum(rw.heads) || rw.heads <= 0 ? 'heads'
+        : (!T.isNum(rw.fed) || rw.fed <= 0 ? 'fed' : (!T.isNum(rw.dm) || rw.dm <= 0 || rw.dm > 100 ? 'dm' : 'ref'));
+      var inp = inputs.filter(function (el) { return el.dataset.isField === field; })[0] || inputs[0];
+      inp.focus();
+      inp.select();
+      inp.scrollIntoView({ block: scroll });
+    };
+    // «Сохранено 2, не сохранены: …» — первые три группы с причиной, остальные числом.
+    var skippedText = function (savedCnt, skipped) {
+      var list = skipped.slice(0, 3).map(function (x) {
+        var msg = x.msg.charAt(1) === x.msg.charAt(1).toLowerCase() ? x.msg.charAt(0).toLowerCase() + x.msg.slice(1) : x.msg;
+        return x.rw.group + ' — ' + msg;
+      }).join('; ');
+      var noFed = refsMode && skipped.some(function (x) { return !T.isNum(x.rw.fed); });
+      return 'Сохранено групп: ' + savedCnt + '. Не сохранены: ' + list + (skipped.length > 3 ? ' и ещё ' + (skipped.length - 3) : '') + '.' +
+        (noFed ? ' Раздачу подтяните из Kepler или внесите в «Суточной ведомости».' : '');
     };
 
     var makeSheetRow = function (group, date, existingRec, ov) {
@@ -393,6 +453,7 @@
         dbSig: intakeDaySig(date),
         rows: rows,
         restoredDraft: restoredDraft,
+        partial: Boolean(restoredDraft && savedDraft.partial),
         refBulkUndo: null,
         unmapped: [],
         missingFromKepler: [],
@@ -404,6 +465,12 @@
     };
 
     var cur = null, openedRev, dmManual = false, headsManual = false, origHeads = null, origFed = null, headsTouched = false, fedTouched = false, prefill = null, tmrDmInfo = null, draft = null;
+    if (!intakeOpened) {
+      // После перезагрузки открываем ту дату, за которую часть групп сохранить не получилось: иначе их ввод не виден.
+      intakeOpened = true;
+      var leftDraft = gridMode ? S.LS.get('tmr.intakeSheetDraft', null) : null;
+      if (leftDraft && leftDraft.partial && leftDraft.date) C.setWorkDate('intake', leftDraft.date);
+    }
     if (gridMode) {
       var targetDate = C.getWorkDate('intake');
       if (!intakeSheetState || intakeSheetState.date !== targetDate || (!C.dirtyForm && !intakeSheetState.restoredDraft && intakeSheetState.dbSig !== intakeDaySig(targetDate))) {
@@ -1899,7 +1966,8 @@
                 return;
               }
             }
-            var batch = [], errRow = null, sameCnt = 0;
+            var batch = [], ready = [], skipped = [], sameCnt = 0;
+            followSavedRows(rows);
             for (var i = 0; i < rows.length; i++) {
               var rw = rows[i];
               var emptyRow = rw.fed === null && !refDone(rw) && rw.refdm === null && !rw.existingId;
@@ -1908,32 +1976,20 @@
               if (!sheetRowChanged(rw, recData)) { sameCnt++; continue; }
               var c = T.intakeCalc(recData, st);
               if (!c.valid) {
-                errRow = { idx: i, rw: rw, msg: c.check };
-                break;
+                skipped.push({ rw: rw, msg: c.check });
+                continue;
               }
               // Строка без записи в базе уходит новой записью: если за это время её внесли на другом устройстве,
               // сервер оставит одну и дополнит пустые поля тем, что внесли там.
-              batch.push({ id: rw.existingId || uid(), kind: 'intake', data: recData, rev: rw.baseRev || undefined, base: rw.existingId ? undefined : rw.base });
+              var item = sheetItem(rw, recData);
+              batch.push(item);
+              ready.push({ rw: rw, item: item });
             }
-            if (errRow) {
-              if (refsMode) {
-                var rPos = displayRows.indexOf(errRow.rw);
-                var trR = rPos >= 0 ? $('tr[data-ir-row="' + rPos + '"]', card) : null;
-                if (trR) { trR.hidden = false; trR.classList.add('is-row-err'); }
-                var rInp = rPos >= 0 ? $('input[data-ir-idx="' + rPos + '"]', card) : null;
-                if (rInp) { rInp.focus(); rInp.select(); if (rInp.scrollIntoView) rInp.scrollIntoView({ block: 'nearest' }); }
-                var extraHint = !T.isNum(errRow.rw.fed) ? ' — нажмите «Подтянуть раздачи из Kepler» или заполните в «Суточной ведомости»' : '';
-                S.toast(errRow.rw.group + ': ' + errRow.msg + extraHint);
-              } else {
-                var trErr = $('tr[data-is-row="' + errRow.idx + '"]', card);
-                if (trErr) trErr.classList.add('is-row-err');
-                var focusField = !T.isNum(errRow.rw.heads) || errRow.rw.heads <= 0 ? 'heads'
-                  : (!T.isNum(errRow.rw.fed) || errRow.rw.fed <= 0 ? 'fed'
-                    : (!T.isNum(errRow.rw.dm) || errRow.rw.dm <= 0 || errRow.rw.dm > 100 ? 'dm' : 'ref'));
-                var fInp = $('input[data-is-idx="' + errRow.idx + '"][data-is-field="' + focusField + '"]', card);
-                if (fInp) { fInp.focus(); fInp.select(); }
-                S.toast(errRow.rw.group + ': ' + errRow.msg);
-              }
+            if (skipped.length && !batch.length) {
+              var bad = skipped[0];
+              markRowErr(bad.rw, 'nearest');
+              var extraHint = refsMode && !T.isNum(bad.rw.fed) ? ' — нажмите «Подтянуть раздачи из Kepler» или заполните в «Суточной ведомости»' : '';
+              S.toast(bad.rw.group + ': ' + bad.msg + extraHint);
               return;
             }
             if (!batch.length && !sameCnt) {
@@ -1947,6 +2003,18 @@
               if (kd) batch.push({ id: 'kp_' + sDate, kind: 'kepler_day', data: kd });
             }
             if (batch.length) S.saveBatch(batch);
+            if (skipped.length) {
+              // Неготовые строки остаются на экране и в черновике, остальные теперь уже записи.
+              ready.forEach(function (x) { markRowSaved(x.rw, x.item); dropBulkUndoGroup(x.rw.group); });
+              intakeSheetState.partial = true;
+              intakeSheetState.restoredDraft = false;
+              saveSheetDraft();
+              C.dirtyForm = true;
+              viewIntake();
+              for (var k = skipped.length - 1; k >= 0; k--) markRowErr(skipped[k].rw, k === 0 ? 'center' : '');
+              S.toast(skippedText(savedGroupCnt, skipped));
+              return;
+            }
             clearSheetDraft();
             C.dirtyForm = false;
             intakeSheetState = null;

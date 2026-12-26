@@ -187,7 +187,7 @@
         '<small>' + (c.kepler && (c.kepler.dl.t1Fact || c.missedT2) ? ((T.isNum(c.delayT1) ? ('сдвиг ' + (c.delayT1 >= 0 ? '+' : '') + c.delayT1 + 'м') : 'без сдвига') + (c.missedT2 ? ' · пропуск 2-й' : (c.kepler.dl.t2Fact ? ' · 2-я ' + c.kepler.dl.t2Fact : ''))) : 'нет графика Kepler') + '</small></div>' +
       '</div>' +
       '<div class="small" style="display:grid;gap:5px;border-top:1px solid var(--soft);padding-top:8px">' +
-        '<div><b>Просев TMR:</b> ' + (c.sift ? ('CV ' + T.fix(c.sift.c.worst, 1) + '\u00A0% · ' + esc(c.sift.c.unif) + ' · ' + esc(c.sift.c.struct)) : 'нет за этот день') + '</div>' +
+        '<div><b>Просев TMR:</b> ' + (c.sift ? ('CV ' + T.fix(c.sift.c.worst, 1) + '\u00A0% · ' + esc(c.sift.c.unif) + ' · ' + esc(c.sift.c.struct === 'В норме' ? 'Структура в норме' : c.sift.c.struct)) : 'нет за этот день') + '</div>' +
         '<div><b>Обход группы:</b> ' + (c.walk ? ((c.walk.c.hasRum ? 'жвачка ' + T.fix(c.walk.c.rumPct, 0) + '\u00A0% · ' : '') + (c.walk.c.hasScore ? 'навоз ' + T.fix(c.walk.c.scoreAvg, 2) + '\u00A0б.' : '')) : 'нет за этот день') + '</div>' +
         '<div><b>Промывка навоза:</b> ' + (c.manure ? ('верх ' + T.fix(c.manure.c.p[0], 1) + '\u00A0%' + (T.isNum(c.manure.m.starch) ? ' · крахмал ' + T.fmt(c.manure.m.starch, 1) + '\u00A0%' : '')) : 'нет за этот день') + '</div>' +
       '</div>' +

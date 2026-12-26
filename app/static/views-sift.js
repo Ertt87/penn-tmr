@@ -87,7 +87,7 @@
     var targetPhInit = isTmrInit ? '— группа —' : (s.kind === 'Дроблёная солома' ? '— выберите партию —' : '— выберите яму —');
     var targetAddInit = isTmrInit ? 'новая группа' : (s.kind === 'Дроблёная солома' ? 'новая партия' : 'новая яма / траншея');
     vEl.innerHTML = '<div class="has-livebar"><div class="page-head"><div><a class="back-link" href="#/history">← К журналу замесов</a><h1>Просев</h1><p>Данные сохраняются сами после ввода массы пробы.</p></div>' +
-      '<div class="actions"><a class="btn btn-primary" href="#/s/' + encId + '" id="to-report">Открыть отчёт</a></div></div>' +
+      '<div class="actions"><a class="btn" href="#/s/' + encId + '" id="to-report">Открыть отчёт</a></div></div>' +
       '<div class="grid cols"><div>' +
       '<div class="card"><h2 id="f-card-title">' + (isTmrInit ? 'Замес TMR' : (s.kind === 'Дроблёная солома' ? 'Партия соломы' : 'Корм / траншея')) + '</h2>' +
       '<div class="field" style="margin-bottom:12px"><span>Что сеем</span><div class="seg" id="f-kind">' + T.KINDS.map(function (k) {
@@ -607,7 +607,7 @@
       (s.comment ? '<div class="card" style="margin-top:14px"><h2>Комментарий</h2><p style="margin:0">' + esc(s.comment) + '</p></div>' : '') + '</div></div>' +
       '<div class="card"><h2>Пробы</h2>' + tb + '</div>' + refs +
       '<div class="card no-print"><h2>Отправить результат</h2><div class="actions">' +
-      '<button class="btn btn-primary" type="button" id="share">Поделиться в Telegram</button>' +
+      '<button class="btn" type="button" id="share">Поделиться в Telegram</button>' +
       (S.state.info.telegram ? '<button class="btn btn-corn" type="button" id="bot">Отправить в чат фермы</button>' : '') +
       '<button class="btn" type="button" id="copy">Скопировать текст</button><button class="btn" type="button" id="png">Скачать картинку</button><button class="btn" type="button" id="print">Печать / PDF</button></div>' +
       (S.state.info.telegram ? '' : '<p class="small muted" style="margin:10px 0 0">Чтобы итог уходил в общий чат одной кнопкой, <a href="#/settings/integrations">настройте бота</a> в «Настройках».</p>') + '</div>' +

@@ -144,7 +144,7 @@
       ((dayItems.length || recs.length) ? '<div class="actions no-print">' +
         (recs.length ? '<button class="btn btn-sm only-phone" type="button" id="dm-jump">К записям ↓</button>' : '') +
         (dayItems.length ? '<button class="btn" type="button" id="dm-copy">Сводка за ' + esc(T.ruDate(summaryDate)) + '</button>' +
-          (S.state.info.telegram ? '<button class="btn btn-corn" type="button" id="dm-tg">В чат фермы</button>' : '<button class="btn btn-primary" type="button" id="dm-share">В Telegram</button>') : '') + '</div>' : '') +
+          (S.state.info.telegram ? '<button class="btn btn-corn" type="button" id="dm-tg">В чат фермы</button>' : '<button class="btn" type="button" id="dm-share">В Telegram</button>') : '') + '</div>' : '') +
       '</div>' +
       C.goneBanner('dm') +
       (draft ? U.draftBanner('dm-draft', (cur.feed || 'замер СВ, корм не выбран') + ' за ' + T.ruDate(cur.date)) : '') +

@@ -639,7 +639,21 @@
 
   // «Скопировано ✓» — только после настоящего копирования. По http буфера обмена нет: копируем через скрытое поле.
   function copyBrief(btn, pre, text) {
+    var box = pre.parentNode;
+    var note = function (msg) {
+      var old = $('#brief-copy-err', box);
+      if (old) old.remove();
+      if (!msg) return;
+      // Всплывающее сообщение оказалось бы под затемнением окна, поэтому пишем прямо в нём.
+      var el = document.createElement('div');
+      el.id = 'brief-copy-err';
+      el.className = 'warn-inline';
+      el.setAttribute('role', 'alert');
+      el.textContent = msg;
+      box.appendChild(el);
+    };
     var done = function () {
+      note('');
       briefCopied = true;
       btn.textContent = 'Скопировано ✓';
     };
@@ -653,7 +667,7 @@
         sel.removeAllRanges();
         sel.addRange(range);
       }
-      S.toast('Не удалось скопировать. Текст выделен — скопируйте его вручную');
+      note('Не удалось скопировать. Текст выделен — скопируйте его вручную.');
     };
     var fallback = function () {
       var ta = document.createElement('textarea'), ok = false;

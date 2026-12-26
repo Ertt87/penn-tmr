@@ -197,6 +197,10 @@
       if (key === 'walk' && parts[1] && V.setWalkGroup) {
         try { V.setWalkGroup(decodeURIComponent(parts.slice(1).join('/'))); } catch (e) { /* испорченный адрес */ }
       }
+      // Только при переходе: перерисовка не должна перебивать группу, выбранную в форме.
+      if (!fromRemote && key === 'manure' && parts[1] && V.setManureGroup) {
+        try { V.setManureGroup(decodeURIComponent(parts.slice(1).join('/'))); } catch (e) { /* испорченный адрес */ }
+      }
       if (key === 'intake' && parts[1] && V.setIntakeMode) {
         V.setIntakeMode(decodeId(parts[1]));
       }

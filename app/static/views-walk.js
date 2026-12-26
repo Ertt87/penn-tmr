@@ -8,9 +8,10 @@
   var manureTrays = U.manureTrays;
 
   var walkEdit = null, walkLimit = 10, walkLastSavedGroup = '', walkPresetGroup = '';
-  var manureEdit = null, manureLimit = 10, manureLastSavedGroup = '';
+  var manureEdit = null, manureLimit = 10, manureLastSavedGroup = '', manurePresetGroup = '', manureFormGroup = '';
   function setWalkGroup(g) { walkPresetGroup = g || ''; }
-  C.onReset(function () { walkEdit = null; walkPresetGroup = ''; manureEdit = null; });
+  function setManureGroup(g) { manurePresetGroup = g || ''; }
+  C.onReset(function () { walkEdit = null; walkPresetGroup = ''; manureEdit = null; manurePresetGroup = ''; manureFormGroup = ''; });
 
   function viewWalk() {
     if (C.pendingEdit.kind === 'walk') { walkEdit = C.pendingEdit.id; C.pendingEdit = { kind: '', id: '' }; }
@@ -481,7 +482,11 @@
     recs.forEach(function (r) { if (r.data.group && groupsSeen.indexOf(r.data.group) < 0) groupsSeen.push(r.data.group); });
     if (C.filters.manure && groupsSeen.indexOf(C.filters.manure) < 0) C.filters.manure = '';
 
-    var cur = manureEdit ? JSON.parse(JSON.stringify(S.state.recs[manureEdit].data)) : { date: C.getWorkDate('manure'), group: S.state.lastGroup || '', w: [null, null, null], marks: {} };
+    // manureFormGroup держит группу формы до ухода с экрана: после сохранения и при перерисовке она не меняется на прежнюю.
+    var initGroup = manurePresetGroup || manureFormGroup || S.state.lastGroup || '';
+    manurePresetGroup = '';
+    if (!manureEdit) manureFormGroup = initGroup;
+    var cur = manureEdit ? JSON.parse(JSON.stringify(S.state.recs[manureEdit].data)) : { date: C.getWorkDate('manure'), group: initGroup, w: [null, null, null], marks: {} };
     var openedRev = manureEdit ? S.revOf(manureEdit) : undefined;
     cur.w = cur.w || [null, null, null]; cur.marks = cur.marks || {};
     C.dirtyForm = false;
@@ -492,11 +497,12 @@
         '<a class="btn btn-sm" href="#/group/' + encodeURIComponent(manureLastSavedGroup) + '">Открыть картину по группе →</a></div>'
       : '';
     manureLastSavedGroup = '';
+    var activeGroupLink = cur.group || S.state.lastGroup || '';
 
     vEl.innerHTML = '<div class="fade-in"><div class="page-head"><div><h1>Промывка навоза</h1><p>Одна сборная проба на группу. Остаток с каждого сита отжать и взвесить.</p></div>' +
-      ((S.state.lastGroup || recs.length) ? '<div class="actions">' +
+      ((activeGroupLink || recs.length) ? '<div class="actions">' +
         (recs.length ? '<button class="btn btn-sm only-phone" type="button" id="m-jump">К записям ↓</button>' : '') +
-        (S.state.lastGroup ? '<a class="btn" href="#/group/' + encodeURIComponent(S.state.lastGroup) + '">Общая картина по группе</a>' : '') + '</div>' : '') + '</div>' +
+        (activeGroupLink ? '<a class="btn" href="#/group/' + encodeURIComponent(activeGroupLink) + '">Общая картина по группе</a>' : '') + '</div>' : '') + '</div>' +
       savedBanner +
       '<div class="grid cols"><div><div class="card"><h2>' + (manureEdit ? 'Правка записи' : 'Новая промывка') + '</h2><div class="fields">' +
       '<label class="field"><span>Дата</span><input type="date" id="m-date" value="' + esc(cur.date) + '"></label>' +
@@ -585,6 +591,7 @@
     $('#m-date').onchange = function (e) { cur.date = e.target.value; if (!manureEdit && cur.date) C.setWorkDate('manure', cur.date); C.dirtyForm = true; live(); };
     bindSelect($('#m-group'), 'groups', function (v) {
       cur.group = v; S.state.lastGroup = v; S.LS.set('tmr.lastGroup', v);
+      if (!manureEdit) manureFormGroup = v;
       var mInfo = $('#m-gtype-info');
       if (mInfo) mInfo.textContent = C.groupTypeBadge(v, S.settings(), 'manure');
       C.dirtyForm = true; live();
@@ -618,6 +625,7 @@
   }
 
   V.setWalkGroup = setWalkGroup;
+  V.setManureGroup = setManureGroup;
   V.viewWalk = viewWalk;
   V.viewManure = viewManure;
 })(window);

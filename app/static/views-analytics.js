@@ -936,7 +936,7 @@
     h += ch.intake ? tile('Потребление', '#/intake', T.fix(ch.intake.dmi, 1) + '\u00A0кг СВ', 'на голову; остаток ' + T.fix(ch.intake.refpct, 1) + '\u00A0%' + (T.isNum(iDev) ? ', ' + T.signed(iDev, 1) + '\u00A0%' + iDevLbl : '') + iEstLbl,
       T.isNum(iDev) && iDev < -5 ? 'warn' : lvl(ch.intake.verdict), ch.intake.row.date)
       : tile('Потребление', '#/intake', 'Не вносили', 'роздано, остатки и поголовье', '', '');
-    var walkHref = '#/walk/' + encodeURIComponent(group);
+    var walkHref = '#/walk/' + encodeURIComponent(group), manureHref = '#/manure/' + encodeURIComponent(group);
     if (ch.walk) {
       var wc = ch.walk.c, wMainParts = [], wSubParts = [];
       if (wc.hasRum) { wMainParts.push('жвачка ' + T.fix(wc.rumPct, 0) + '\u00A0%'); wSubParts.push(wc.chewing + '/' + wc.rumTotal + '\u00A0гол.'); }
@@ -945,9 +945,9 @@
     } else {
       h += tile('Обход группы', walkHref, 'Не проводили', 'жвачка и балл навоза (1–5)', '', '');
     }
-    h += ch.manure ? tile('Промывка навоза', '#/manure', esc(ch.manure.c.verdict), 'верхнее ' + T.fix(ch.manure.c.p[0], 1) + '\u00A0%, нижнее ' + T.fix(ch.manure.c.p[2], 1) + '\u00A0%' + (T.isNum(ch.manure.row.starch) ? ', крахмал ' + T.fmt(ch.manure.row.starch, 1) + '\u00A0%' : ''),
+    h += ch.manure ? tile('Промывка навоза', manureHref, esc(ch.manure.c.verdict), 'верхнее ' + T.fix(ch.manure.c.p[0], 1) + '\u00A0%, нижнее ' + T.fix(ch.manure.c.p[2], 1) + '\u00A0%' + (T.isNum(ch.manure.row.starch) ? ', крахмал ' + T.fmt(ch.manure.row.starch, 1) + '\u00A0%' : ''),
       ch.manure.c.starchHigh ? 'bad' : lvl(ch.manure.c.verdict), ch.manure.row.date)
-      : tile('Промывка навоза', '#/manure', 'Не промывали', 'нажмите, чтобы внести промывку', '', '');
+      : tile('Промывка навоза', manureHref, 'Не промывали', 'нажмите, чтобы внести промывку', '', '');
     h += '</div>';
     h += '<div class="card"><h2>Выводы <small>сопоставление фактов; причины — возможные</small></h2><div class="insights">' + g.items.map(function (it) {
       return '<div class="insight ' + it.level + '"><h3>' + esc(it.title) + '</h3><p>' + esc(nbsp(it.text)) + '</p>' + (it.basis ? '<p class="basis">Основание: ' + esc(nbsp(it.basis)) + '</p>' : '') + '</div>';
@@ -1009,7 +1009,7 @@
       (ml.length ? '<button type="button" class="link-pill" data-jump-sec="grp-sec-manure">Навоз (' + ml.length + ')</button>' : '');
     var quickLinks = '<a class="link-pill" style="text-decoration:none" href="#/new/TMR/' + encG + '">＋ Просев</a>' +
       '<a class="link-pill" style="text-decoration:none" href="#/walk/' + encG + '">＋ Обход</a>' +
-      '<a class="link-pill" style="text-decoration:none" href="#/manure">＋ Навоз</a>';
+      '<a class="link-pill" style="text-decoration:none" href="#/manure/' + encG + '">＋ Навоз</a>';
 
     var html = '<div class="fade-in">' + head +
       '<div class="jump-bar"><div class="jump-pills">' + jumpBtns + '</div><div class="jump-pills">' + quickLinks + '</div></div>' +

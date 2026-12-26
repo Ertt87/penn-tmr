@@ -366,6 +366,7 @@
         dbSig: intakeDaySig(date),
         rows: rows,
         restoredDraft: restoredDraft,
+        refBulkUndo: null,
         unmapped: [],
         missingFromKepler: [],
         keplerGroups: [],
@@ -641,9 +642,58 @@
             : ('<span>Групп в ведомости: <b>' + srcRows.length + '</b> · с раздачей: <b>' + withFed + '</b> · с остатками: <b>' + withRef + '</b>' + noneTxt + ' · готовы к сохранению: <b>' + ready + '</b></span>');
           return { topHtml: topHtml, footHtml: footHtml, withFed: withFed, withRef: withRef, emptyRefCnt: emptyRefCnt };
         };
-        var updateRowUi = function (idx) {
+        // Снимок массовой отметки остатков храним только в памяти (не в черновике).
+        var cloneDirty = function (df) {
+          var out = {};
+          if (df && typeof df === 'object') {
+            Object.keys(df).forEach(function (k) { out[k] = df[k]; });
+          }
+          return out;
+        };
+        var bulkUndoTitle = function (u) {
+          if (!u || !u.entries || !u.entries.length) return '';
+          var n = u.entries.length;
+          return u.kind === 'none'
+            ? ('Вернуть ' + n + ' стр. к состоянию до «Остальные не взвешивали»')
+            : ('Вернуть ' + n + ' стр. к состоянию до «Остальные съели всё (0)»');
+        };
+        var captureBulkUndo = function (kind, list) {
+          return {
+            kind: kind,
+            entries: list.map(function (rw) {
+              return {
+                group: rw.group,
+                ref: rw.ref,
+                refNone: rw.refNone === true,
+                hasRefBefore: Object.prototype.hasOwnProperty.call(rw, 'refBefore'),
+                refBefore: rw.refBefore,
+                dirtyFields: cloneDirty(rw.dirtyFields),
+                wasVirtual: Boolean(rw._virtual)
+              };
+            })
+          };
+        };
+        var dropBulkUndoGroup = function (group) {
+          var u = intakeSheetState && intakeSheetState.refBulkUndo;
+          if (!u || !u.entries || !u.entries.length) return;
+          var next = u.entries.filter(function (ent) { return ent.group !== group; });
+          if (next.length === u.entries.length) return;
+          if (next.length) u.entries = next;
+          else intakeSheetState.refBulkUndo = null;
+          var uBtn = $('#ir-bulk-undo', card);
+          if (uBtn) {
+            if (next.length) {
+              uBtn.textContent = '↶ Отменить (' + next.length + ')';
+              uBtn.title = bulkUndoTitle(u);
+            } else {
+              uBtn.remove();
+            }
+          }
+        };
+        var updateRowUi = function (idx, keepBulkUndo) {
           var rw = (refsMode ? displayRows : rows)[idx];
           if (!rw) return;
+          if (!keepBulkUndo) dropBulkUndoGroup(rw.group);
           var tr = $(refsMode ? ('tr[data-ir-row="' + idx + '"]') : ('tr[data-is-row="' + idx + '"]'), card);
           if (!tr) return;
           tr.classList.remove('is-row-err');
@@ -887,10 +937,16 @@
             '<p class="small muted" style="margin:6px 0 0">Оптимально для вертикальных миксеров: <b>40–85 %</b> (60–85 % оптимум; &lt; 30 % недогруз, &gt; 95 % перегруз). Если один замес раздан нескольким группам, его % загрузки прописывается в каждую из них.</p></details>';
         }
 
+        var bulkUndo = intakeSheetState.refBulkUndo;
+        var bulkUndoCnt = (bulkUndo && bulkUndo.entries) ? bulkUndo.entries.length : 0;
+        var bulkUndoHtml = bulkUndoCnt
+          ? '<button class="btn btn-sm" type="button" id="ir-bulk-undo" title="' + esc(bulkUndoTitle(bulkUndo)) + '">↶ Отменить (' + bulkUndoCnt + ')</button>'
+          : '';
         var rightToolsHtml = refsMode
           ? (displayRows.length ? '<div class="intake-sheet-bulk">' +
             '<button class="btn btn-sm" type="button" id="ir-zero-rest" title="Съели всё: поставить 0 кг во все пустые остатки">Остальные съели всё (0)</button>' +
             '<button class="btn btn-sm" type="button" id="ir-none-rest" title="Отметить все пустые остатки как «не взвешивали»">Остальные не взвешивали</button>' +
+            bulkUndoHtml +
             '<button type="button" class="link-pill' + (refsOnlyEmpty ? ' is-on' : '') + '" id="ir-only-empty">Только пустые (' + initSummaryParts.emptyRefCnt + ')</button>' +
             '</div>' : '')
           : (rows.length ? '<div class="intake-sheet-bulk">' +
@@ -1065,6 +1121,7 @@
           S.api('/api/kepler/unloads?date=' + encodeURIComponent(reqDate)).then(function (res) {
             if (root.App && root.App.renderSeq && root.App.renderSeq() !== seq) return;
             if (!intakeSheetState || intakeSheetState.date !== reqDate) return;
+            intakeSheetState.refBulkUndo = null;
             if (Array.isArray(res.mixers) && res.mixers.length) S.syncKeplerMixers(res.mixers);
             st = S.settings();
             intakeSheetState.keplerGroups = res.groups || [];
@@ -1205,7 +1262,7 @@
                 filled++;
                 var inp = $('input[data-is-idx="' + idx + '"][data-is-field="dm"]', card);
                 if (inp) { inp.value = show(val); numError(inp, ''); }
-                updateRowUi(idx);
+                updateRowUi(idx, true);
               }
             });
             if (filled) {
@@ -1389,6 +1446,7 @@
                 S.toast('Групп с раздачей и пустыми остатками нет');
                 return;
               }
+              intakeSheetState.refBulkUndo = captureBulkUndo('none', noneTargets);
               noneTargets.forEach(function (rw) {
                 materializeRow(rw);
                 setRefNone(rw, true);
@@ -1407,6 +1465,7 @@
                 S.toast('Пустых полей остатков нет');
                 return;
               }
+              intakeSheetState.refBulkUndo = captureBulkUndo('zero', targets);
               targets.forEach(function (rw) {
                 materializeRow(rw);
                 rw.ref = 0;
@@ -1417,6 +1476,51 @@
               saveSheetDraft();
               renderSheetCard();
               S.toast('Проставлено 0 кг в строках: ' + targets.length + (withFedEmpty.length ? ' (с раздачей)' : ''));
+            };
+          }
+          if ($('#ir-bulk-undo', card)) {
+            $('#ir-bulk-undo', card).onclick = function () {
+              var u = intakeSheetState && intakeSheetState.refBulkUndo;
+              if (!u || !u.entries || !u.entries.length) return;
+              var byG = {};
+              intakeSheetState.rows.forEach(function (rw) { if (rw.group) byG[rw.group] = rw; });
+              var restored = 0;
+              u.entries.forEach(function (ent) {
+                var rw = byG[ent.group];
+                if (!rw) return;
+                rw.ref = ent.ref;
+                rw.refNone = ent.refNone;
+                if (ent.hasRefBefore) rw.refBefore = ent.refBefore;
+                else delete rw.refBefore;
+                rw.dirtyFields = rw.dirtyFields || {};
+                ['ref', 'refNone'].forEach(function (k) {
+                  if (Object.prototype.hasOwnProperty.call(ent.dirtyFields, k)) rw.dirtyFields[k] = ent.dirtyFields[k];
+                  else delete rw.dirtyFields[k];
+                });
+                var otherDirty = Object.keys(rw.dirtyFields).some(function (k) { return Boolean(rw.dirtyFields[k]); });
+                if (ent.wasVirtual && !otherDirty) {
+                  rw._virtual = true;
+                  var pos = intakeSheetState.rows.indexOf(rw);
+                  if (pos >= 0) intakeSheetState.rows.splice(pos, 1);
+                }
+                restored++;
+              });
+              intakeSheetState.refBulkUndo = null;
+              var hasUnsaved = intakeSheetState.rows.some(function (rw) {
+                if (!rw.existingId) return true;
+                if (rw.dirtyFields && Object.keys(rw.dirtyFields).some(function (k) { return Boolean(rw.dirtyFields[k]); })) return true;
+                return sheetRowChanged(rw, sheetRecData(rw, sDate));
+              });
+              if (hasUnsaved) {
+                C.dirtyForm = true;
+                saveSheetDraft();
+              } else {
+                intakeSheetState.restoredDraft = false;
+                C.dirtyForm = false;
+                clearSheetDraft();
+              }
+              renderSheetCard();
+              S.toast('Отметка снята: ' + restored);
             };
           }
           if ($('#ir-only-empty', card)) {

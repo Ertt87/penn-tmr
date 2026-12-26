@@ -439,7 +439,7 @@
       (noFresh ? sinceTxt : (countParts.length ? countParts.join(' · ') : 'отклонений нет')) + '</small></button>' +
       '<a class="home-kpi ' + kpiDmLvl + '" href="#/dm"><span>СВ для Kepler</span><b>' +
       (noDm ? 'нет данных' : (adjItems.length ? (adjItems.length + '\u00A0к обновл.') : (staleItems.length ? ('>' + st.dm.remindDays + ' дн.: ' + staleItems.length) : 'Актуально'))) + '</b><small>' +
-      (noDm ? 'замеров СВ ещё не было' : (forageItems.length || adjItems.length ? (adjItems.length ? 'пора внести в рацион' : 'все корма в допуске') : 'перейти в СВ кормов')) + '</small></a>' +
+      (noDm ? 'замеров СВ ещё не было' : (adjItems.length ? 'пора внести в рацион' : (staleItems.length ? 'давно не мерили' : (forageItems.length ? 'все корма в допуске' : 'перейти в СВ кормов')))) + '</small></a>' +
       '<a class="home-kpi ' + kpiIntLvl + '" href="#/intake"><span>Потребление</span><b>' +
       (snap.todayIntakeGroups ? ('сегодня ' + snap.todayIntakeGroups + '\u00A0гр.') : (lastIDate ? 'Не внесено' : 'нет данных')) + '</b><small>' +
       (lastIDate ? ('посл. ввод: ' + agoLabel(lastIDate)) : 'внести за сутки') + '</small></a>' +

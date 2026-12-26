@@ -27,6 +27,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 /* Видна, только если память браузера читается дольше полусекунды. */
 .boot { margin: 40px 0; text-align: center; opacity: 0; animation: boot 0s .5s forwards; }
 @keyframes boot { to { opacity: 1; } }
+/* Через 8 секунд без ответа: что проверить и кнопка «Обновить». Работает и тогда, когда не загрузился ни один скрипт. */
+.boot-help { max-width: 420px; margin: 0 auto; text-align: center; visibility: hidden; animation: boot-help 0s 8s forwards; }
+@keyframes boot-help { to { visibility: visible; } }
 
 /* ---------- шапка: зелёная полоса с перфорацией сита ---------- */
 .top { position: fixed; inset: 0 0 auto 0; height: var(--top-h); z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -623,7 +626,8 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
 .fade-in > * { animation: rise .2s ease backwards; }
 .fade-in > *:nth-child(2) { animation-delay: .02s; } .fade-in > *:nth-child(3) { animation-delay: .04s; } .fade-in > *:nth-child(4) { animation-delay: .06s; }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
-@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; }
+  .boot { animation: boot 0s .5s forwards !important; } .boot-help { animation: boot-help 0s 8s forwards !important; } }
 
 /* ---------- широкий экран ---------- */
 @media (min-width: 900px) {

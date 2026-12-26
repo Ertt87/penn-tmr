@@ -1,6 +1,21 @@
 /* Хранилище и синхронизация «Анализ кормления» с общей базой. */
 (function (root) {
   'use strict';
+  // Часть файлов не загрузилась (слабая сеть, много устройств разом): один раз перечитываем страницу сами.
+  // Дальше на экране остаются объяснение и кнопка «Обновить» из index.html.
+  if (root.document && root.addEventListener) {
+    var scriptFailed = false;
+    root.addEventListener('error', function (e) { if (e.target && e.target.tagName === 'SCRIPT') scriptFailed = true; }, true);
+    root.addEventListener('load', function () {
+      if (!scriptFailed && root.App) return;
+      try {
+        if (Date.now() - (+root.sessionStorage.getItem('tmr.bootRetry') || 0) < 60000) return;
+        root.sessionStorage.setItem('tmr.bootRetry', String(Date.now()));
+      } catch (e) { return; }                                   // без памяти вкладки повтор мог бы идти по кругу
+      root.location.reload();
+    });
+  }
+
   var T = root.TMR;
 
   var Mem = root.TMRStorage, LS = Mem.LS;

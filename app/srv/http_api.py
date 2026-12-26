@@ -22,6 +22,7 @@ class Server(ThreadingHTTPServer):
     # В Windows разрешение повторного использования адреса позволило бы запустить второй сервер
     # на уже занятом порту — тогда запросы уходили бы то в одну базу, то в другую.
     allow_reuse_address = False
+    request_queue_size = 64
 
     def handle_error(self, request, client_address):
         exc = sys.exc_info()[1]

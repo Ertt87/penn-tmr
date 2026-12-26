@@ -15,6 +15,7 @@
   var inspectorMode = '';    // '' — выбор по умолчанию, 'cell' — нажатая ячейка, 'closed' — закрыто
   var showEventForm = false;
   var evDraft = null;
+  var evTouched = false;      // человек что-то ввёл в форму меры
   var showBriefModal = false;
   var briefCopied = false;
 
@@ -39,6 +40,27 @@
     activeEventId = null;
     inspectorMode = '';
   });
+
+  var evHasText = function () {
+    return Boolean(evTouched && evDraft && (String(evDraft.title || '').trim() || String(evDraft.note || '').trim()));
+  };
+  function dropEventDraft() {
+    evDraft = null;
+    evTouched = false;
+    C.dirtyForm = false;
+  }
+  // Новая заготовка меры (from — откуда её открыли). Набранное для другой причины или ячейки без вопроса не заменяем.
+  function startEventDraft(next) {
+    if (evHasText()) {
+      if (evDraft.from === next.from ||
+          !confirm('Есть незаписанная мера «' + (evDraft.title || evDraft.note).slice(0, 60) + '». Заменить её новой?')) {
+        C.dirtyForm = true;
+        return;
+      }
+    }
+    dropEventDraft();
+    evDraft = next;
+  }
 
   function setDiagTab(t) {
     diagTab = (t === 'kepler') ? 'kepler' : 'diag';
@@ -231,7 +253,8 @@
           return '<option value="' + p[0] + '"' + (ed.eventType === p[0] ? ' selected' : '') + '>' + esc(p[1]) + '</option>';
         }).join('') + '</select></label>' +
         '<label class="field wide"><span>Описание события или меры</span><input type="text" id="ev-title" value="' + esc(ed.title) + '" placeholder="Например: Вскрыли новый слой Ямы 1 или Разделили замес RMH"></label>' +
-        '<label class="field"><span>Группа (или все)</span><select id="ev-group"><option value="">Все подходящие</option>' + (diag.groups || []).map(function (g) {
+        '<label class="field"><span>Группа (или все)</span><select id="ev-group"><option value="">— выберите группу —</option>' +
+          '<option value="__all"' + (ed.group === '__all' ? ' selected' : '') + '>Все подходящие</option>' + (diag.groups || []).map(function (g) {
           return '<option value="' + esc(g) + '"' + (ed.group === g ? ' selected' : '') + '>' + esc(g) + '</option>';
         }).join('') + '</select></label>' +
         '<label class="field"><span>Миксер</span><select id="ev-mixer"><option value="">— не привязан —</option>' + (st.mixers || []).map(function (m) {
@@ -798,15 +821,17 @@
         b.onclick = function (e) {
           if (e && e.stopPropagation) e.stopPropagation();
           var rc = diag.roots.filter(function (x) { return x.id === b.dataset.rcFix; })[0];
-          evDraft = {
+          // Группу не подставляем: причина обычно касается многих, выбирает человек.
+          startEventDraft({
+            from: 'rc:' + (rc ? rc.id : ''),
             date: (rc && rc.focusDate) || diag.anchorDate || todayIso(),
             eventType: 'fix',
             title: rc ? ('Мера: ' + rc.action.slice(0, 160)) : '',
-            group: (rc && rc.focusGroup) || '',
+            group: '',
             mixer: '', feed: '', isFix: true,
             linkedCauseKey: rc ? rc.id : '',
             note: rc ? rc.title : ''
-          };
+          });
           showEventForm = true;
           viewDiag();
           focusEventTitle(vEl, true);
@@ -825,7 +850,7 @@
           return;
         }
         var p = action.dataset.inspFix.split('|');
-        evDraft = { date: p[1] || todayIso(), eventType: 'fix', title: '', group: p[0] || '', mixer: '', feed: '', isFix: true, note: '' };
+        startEventDraft({ from: 'cell:' + action.dataset.inspFix, date: p[1] || todayIso(), eventType: 'fix', title: '', group: p[0] || '', mixer: '', feed: '', isFix: true, note: '' });
         showEventForm = true;
         viewDiag();
         focusEventTitle(vEl, true);
@@ -857,14 +882,15 @@
       if ($('#d-only-bad', vEl)) $('#d-only-bad', vEl).onclick = function () { onlyBadGroups = !onlyBadGroups; viewDiag(); };
       if ($('#d-toggle-ev', vEl)) $('#d-toggle-ev', vEl).onclick = function () {
         showEventForm = !showEventForm;
-        if (showEventForm && !evDraft) evDraft = { date: diag.anchorDate || todayIso(), eventType: 'pit_layer', title: '', group: '', mixer: '', feed: '', isFix: false, note: '' };
+        if (showEventForm && !evDraft) evDraft = { from: 'new', date: diag.anchorDate || todayIso(), eventType: 'pit_layer', title: '', group: '', mixer: '', feed: '', isFix: false, note: '' };
+        C.dirtyForm = showEventForm && evHasText();
         viewDiag();
         if (showEventForm) focusEventTitle(vEl, false);
       };
       if ($('#ev-cancel', vEl)) $('#ev-cancel', vEl).onclick = function () {
         var causeKey = evDraft && evDraft.linkedCauseKey;
         showEventForm = false;
-        evDraft = null;
+        dropEventDraft();
         viewDiag();
         if (!causeKey) return;
         var trigger = $$('[data-rc-fix]', vEl).filter(function (b) { return b.dataset.rcFix === causeKey; })[0];
@@ -872,6 +898,16 @@
           trigger.focus({ preventScroll: true });
           scrollToDiag(trigger.closest('[data-rc]'), 'start');
         }
+      };
+      // Набранное запоминаем сразу: экран перерисовывается и от нажатий рядом с формой.
+      var evForm = $('.diag-ev-form', vEl);
+      if (evForm) evForm.oninput = function (e) {
+        var key = { 'ev-date': 'date', 'ev-type': 'eventType', 'ev-title': 'title', 'ev-group': 'group', 'ev-mixer': 'mixer', 'ev-note': 'note', 'ev-isfix': 'isFix' }[e.target.id];
+        if (!key || !evDraft) return;
+        evDraft[key] = key === 'isFix' ? e.target.checked : e.target.value;
+        if (key === 'group') U.numError(e.target, '');
+        evTouched = true;
+        C.dirtyForm = true;
       };
       if ($('#ev-isfix', vEl)) $('#ev-isfix', vEl).onchange = function (e) { var lbl = $('#ev-fix-lbl', vEl); if (lbl) lbl.classList.toggle('is-on', !!e.target.checked); };
       if ($('#ev-save', vEl)) {
@@ -881,18 +917,25 @@
           var ttl = ($('#ev-title', vEl).value || '').trim();
           if (!d || !ttl) { S.toast('Укажите дату и описание события'); return; }
           var grp = $('#ev-group', vEl).value;
+          if (!grp) {
+            var grpMsg = 'Выберите группу или «Все подходящие»';
+            U.numError($('#ev-group', vEl), grpMsg);
+            $('#ev-group', vEl).focus();
+            S.toast(grpMsg);
+            return;
+          }
           var mx = $('#ev-mixer', vEl).value;
           var note = ($('#ev-note', vEl).value || '').trim();
           var isFx = Boolean($('#ev-isfix', vEl).checked || tp === 'fix' || tp === 'knives');
           var dataObj = { date: d, eventType: tp, title: ttl.slice(0, 200), isFix: isFx };
-          if (grp) dataObj.groups = [grp];
+          if (grp !== '__all') dataObj.groups = [grp];
           if (mx) dataObj.mixer = mx;
           if (note) dataObj.note = note.slice(0, 500);
           if (evDraft && evDraft.linkedCauseKey) dataObj.linkedCauseKey = evDraft.linkedCauseKey;
           var id = 'ev_' + U.uid();
           S.save({ id: id, kind: 'event', data: dataObj });
           showEventForm = false;
-          evDraft = null;
+          dropEventDraft();
           activeEventId = id;
           S.toast('Маркер события сохранён');
           viewDiag();

@@ -243,6 +243,28 @@
     return true;
   }
 
+  // Ссылка из сообщения с датой (data-intake-date) открывает ведомость за эту дату.
+  view.addEventListener('click', function (e) {
+    var a = e.target.closest && e.target.closest('a[data-intake-date]');
+    if (!a) return;
+    var date = a.getAttribute('data-intake-date'), draft = S.LS.get('tmr.intakeSheetDraft', null);
+    var unsaved = draft && Array.isArray(draft.rows) && draft.rows.some(function (r) {
+      if (!r) return false;
+      var df = r.dirtyFields || {};
+      return Object.keys(df).some(function (k) { return df[k]; }) ||
+        (!r.existingId && [r.fed, r.ref, r.milk].some(root.TMR.isNum));
+    });
+    // Черновик у ведомости один: ввод или листание дней в другой дате сотрут его без вопроса.
+    if (unsaved && draft.date && draft.date !== date) {
+      if (!confirm('В ведомости за ' + root.TMR.ruDate(draft.date) + ' остался незаписанный ввод. Открыть её вместо ' + root.TMR.ruDate(date) + ', чтобы сохранить?')) {
+        e.preventDefault();
+        return;
+      }
+      date = draft.date;
+    }
+    V._.setWorkDate('intake', date);
+  });
+
   S.setOnRemote(function () {
     if (isEditingInView() || V.isDirty()) {
       pendingRemoteRender = true;

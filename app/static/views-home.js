@@ -251,6 +251,7 @@
         cls: 'bad',
         day: T.dayNum(bm.date),
         href: '#/intake',
+        intakeDate: bm.date,
         text: bm.mixer + ': ' + bm.label.toLowerCase() + ' ' + T.fmt(bm.pct, 0) + '\u00A0%' +
           (bm.batchKg ? ' (' + T.fmt(bm.batchKg, 0) + '\u00A0кг' + (grpTxt ? ', ' + grpTxt : '') + ')' : '') + ' · ' + agoLabel(bm.date),
         act: 'В ведомость →'
@@ -275,6 +276,7 @@
         cls: 'warn',
         day: -2,
         href: '#/intake',
+        intakeDate: today,
         text: 'Потребление корма за сегодня не внесено' + (lastIDate ? ' (посл. ' + agoLabel(lastIDate) + ')' : ''),
         act: 'Внести →'
       });
@@ -437,7 +439,7 @@
       var visibleAlerts = alertsExpanded ? alerts : alerts.slice(0, 6);
       html += '<div class="card" id="home-alerts-sec"><h2><span>Требует внимания <small>' + alerts.length + (countParts.length ? ' (' + countParts.join(' · ') + ')' : '') + '</small></span><a class="link-pill" style="text-decoration:none" href="#/diag">Матрица и причины →</a></h2><div class="alert-list">' +
         visibleAlerts.map(function (a) {
-          return '<a class="alert-row ' + a.cls + '" href="' + a.href + '"><span class="alert-txt">' + esc(a.text) + '</span><span>' + esc(a.act) + '</span></a>';
+          return '<a class="alert-row ' + a.cls + '" href="' + a.href + '"' + (a.intakeDate ? ' data-intake-date="' + esc(a.intakeDate) + '"' : '') + '><span class="alert-txt">' + esc(a.text) + '</span><span>' + esc(a.act) + '</span></a>';
         }).join('') + '</div>' +
         (alerts.length > 6 ? '<button class="btn btn-sm btn-block alert-toggle" type="button" id="alerts-toggle">' +
           (alertsExpanded ? 'Свернуть до 6' : 'Показать все (ещё ' + (alerts.length - 6) + ')') + '</button>' : '') +

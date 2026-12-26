@@ -917,9 +917,9 @@
       if (!date) return false;
       return Math.round((new Date(today + 'T12:00:00') - new Date(date + 'T12:00:00')) / 86400000) > 14;
     };
-    var tile = function (title, href, main, sub, level, date) {
+    var tile = function (title, href, main, sub, level, date, intakeDate) {
       var stale = isStale(date);
-      return '<a class="tile ' + (level || '') + (stale ? ' is-stale' : '') + '" href="' + href + '"><span class="tile-t">' + title + '</span><b>' + main + '</b><span class="tile-s">' + sub + '</span>' +
+      return '<a class="tile ' + (level || '') + (stale ? ' is-stale' : '') + '" href="' + href + '"' + (intakeDate ? ' data-intake-date="' + esc(intakeDate) + '"' : '') + '><span class="tile-t">' + title + '</span><b>' + main + '</b><span class="tile-s">' + sub + '</span>' +
         '<span class="tile-d">' + (date ? esc(T.ruDate(date)) + (stale ? '<span class="tile-stale"> · &gt; 2\u00A0нед.</span>' : '') : 'нет данных') + '</span></a>';
     };
     var lvl = function (text) { var c2 = cls(text); return c2 === 'good' ? 'good' : c2 === 'warn' ? 'warn' : c2 === 'bad' ? 'bad' : ''; };
@@ -934,7 +934,7 @@
     var iDevLbl = ch.intake && ch.intake.prevCnt >= 2 ? ' к пред. 7\u00A0дн.' : ' к среднему';
     var iEstLbl = ch.intake && T.intakeDataQuality(ch.intake.row).isEstimated ? ' · оценочно' : '';
     h += ch.intake ? tile('Потребление', '#/intake', T.fix(ch.intake.dmi, 1) + '\u00A0кг СВ', 'на голову; остаток ' + T.fix(ch.intake.refpct, 1) + '\u00A0%' + (T.isNum(iDev) ? ', ' + T.signed(iDev, 1) + '\u00A0%' + iDevLbl : '') + iEstLbl,
-      T.isNum(iDev) && iDev < -5 ? 'warn' : lvl(ch.intake.verdict), ch.intake.row.date)
+      T.isNum(iDev) && iDev < -5 ? 'warn' : lvl(ch.intake.verdict), ch.intake.row.date, ch.intake.row.date)
       : tile('Потребление', '#/intake', 'Не вносили', 'роздано, остатки и поголовье', '', '');
     var walkHref = '#/walk/' + encodeURIComponent(group), manureHref = '#/manure/' + encodeURIComponent(group);
     if (ch.walk) {

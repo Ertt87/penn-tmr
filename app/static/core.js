@@ -939,6 +939,17 @@
     return isFinite(v) ? v : null;
   }
 
+  // Число из поля ввода. Пустое поле — null, непонятный текст («12O», «80+») — undefined:
+  // его нельзя молча превращать в число. Сумму «80+45» понимаем только там, где она разрешена.
+  function parseNumInput(raw, allowSum) {
+    var s = String(raw === null || raw === undefined ? '' : raw).trim();
+    if (!s) return null;
+    if (!allowSum && s.indexOf('+') >= 0) return undefined;
+    // «46,» — число ещё набирают.
+    var v = parseSumInput(s.replace(/(\d)[.,]$/, '$1'));
+    return v === null ? undefined : v;
+  }
+
   function sanitizeIntakeMixerFields(data) {
     if (!data || typeof data !== 'object') return false;
     var changed = false;
@@ -3782,7 +3793,7 @@
     SIEVES: SIEVES, KINDS: KINDS, defaults: defaults, isNum: isNum, mean: mean, sd: sd, cv: cv,
     fmt: fmt, fix: fix, signed: signed, sampleCalc: sampleCalc, dgm: dgm, sgm: sgm, normsFor: normsFor,
     flags: flags, verdictText: verdictText, sessionCalc: sessionCalc, sessionHints: sessionHints, dayFeedSummary: dayFeedSummary,
-    parseSumInput: parseSumInput, sanitizeIntakeMixerFields: sanitizeIntakeMixerFields,
+    parseSumInput: parseSumInput, parseNumInput: parseNumInput, sanitizeIntakeMixerFields: sanitizeIntakeMixerFields,
     intakeDefaultStage: intakeDefaultStage, intakeCalc: intakeCalc, feStatus: feStatus,
     intakeDataQuality: intakeDataQuality, weightedIntakeStats: weightedIntakeStats, dmiDayTrendStatus: dmiDayTrendStatus,
     intakeAll: intakeAll, intakeJumps: intakeJumps, jumpText: jumpText, roundParts: roundParts, dmShiftText: dmShiftText, summaryText: summaryText, ruDate: ruDate, dayNum: dayNum

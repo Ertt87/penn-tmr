@@ -15,6 +15,22 @@
     var x = parseFloat(String(v).replace(',', '.').replace(/\s/g, ''));
     return isFinite(x) ? x : null;
   };
+  // Ошибка в числовом поле: красная рамка, а в форме ещё и подпись под полем. Пустой текст снимает ошибку.
+  function numError(inp, msg) {
+    if (!inp) return;
+    if (msg) inp.setAttribute('aria-invalid', 'true'); else inp.removeAttribute('aria-invalid');
+    var box = inp.closest('.field');
+    if (!box) return;
+    var el = $('.field-err', box);
+    if (!msg) { if (el) el.remove(); return; }
+    if (!el) {
+      el = document.createElement('small');
+      el.className = 'field-err';
+      el.setAttribute('role', 'alert');
+      box.appendChild(el);
+    }
+    el.textContent = msg;
+  }
   var show = function (v) { return T.isNum(v) ? String(v).replace('.', ',') : ''; };
   var pad2 = function (n) { return String(n).padStart(2, '0'); };
   var todayIso = function () { var d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); };
@@ -187,6 +203,7 @@
     $$: $$,
     esc: esc,
     num: num,
+    numError: numError,
     show: show,
     pad2: pad2,
     todayIso: todayIso,

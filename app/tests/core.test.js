@@ -1671,6 +1671,18 @@ test('v2.3.2: parseSumInput для быстрого ввода остатков 
   assert.strictEqual(T.parseSumInput('-10'), -10);
 });
 
+test('Число из поля: непонятный текст не становится числом', () => {
+  assert.strictEqual(T.parseNumInput('80+45', true), 125);
+  assert.strictEqual(T.parseNumInput('1 200 + 300', true), 1500);
+  assert.strictEqual(T.parseNumInput('46,5'), 46.5);
+  assert.strictEqual(T.parseNumInput('46,'), 46);
+  assert.strictEqual(T.parseNumInput('0'), 0);
+  assert.strictEqual(T.parseNumInput('  '), null);
+  assert.strictEqual(T.parseNumInput(null), null);
+  ['12O', '80+', '12.5.3', '80-45', 'abc'].forEach((s) => assert.strictEqual(T.parseNumInput(s, true), undefined, s));
+  assert.strictEqual(T.parseNumInput('30+40'), undefined);
+});
+
 test('v2.3.3 график смен: разбор записей, пары миксеров и заполнение по схеме', () => {
   const map = T.shiftCrewMap([
     { id: 'shift_2026-12-01', data: { date: '2026-12-01', crew: { 'Хозяин 18': 'Смотров', 'Koblik 18': 'Сидоров' } } },

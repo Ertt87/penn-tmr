@@ -2,9 +2,25 @@
 (function (root) {
   'use strict';
   var T = root.TMR, S = root.Store, U = root.UI, V = root.Views, C = V._;
-  var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show, pad2 = U.pad2;
+  var $ = U.$, $$ = U.$$, esc = U.esc, numError = U.numError, show = U.show, pad2 = U.pad2;
   var todayIso = U.todayIso, shortDate = U.shortDate, uid = U.uid;
   var tag = U.tag, options = U.options, bindSelect = U.bindSelect;
+
+  // Массу можно вводить суммой ковшей, остальные поля — одним числом.
+  var SUM_FIELDS = { fed: true, ref: true, batchKg: true };
+  function readNum(inp, field) { return T.parseNumInput(inp.value, SUM_FIELDS[field]); }
+  function numHint(field) {
+    return SUM_FIELDS[field] ? 'Введите число или сумму, например 120 или 80+45' : 'Введите число, например ' + (field === 'heads' ? '70' : '46,5');
+  }
+  // Поле числа: пока набирают, ошибку не показываем; при уходе с поля сумма сворачивается в итог, непонятное краснеет.
+  function bindNumBlur(inp, field) {
+    inp.onblur = function () {
+      var v = readNum(inp, field);
+      if (v === undefined) { numError(inp, numHint(field)); return; }
+      numError(inp, '');
+      if (SUM_FIELDS[field] && inp.value.indexOf('+') >= 0) inp.value = show(v);
+    };
+  }
 
   var intakeEdit = null, intakeLimit = 10, intakeMode = 'sheet', refsOnlyEmpty = false, intakeSheetState = null, keplerPullMeta = {}, keplerDayBatches = {}, keplerLastRaw = {};
   function setIntakeMode(m) {
@@ -1174,8 +1190,8 @@
 
         if ($('#is-apply-dm', card)) {
           $('#is-apply-dm', card).onclick = function () {
-            var val = num($('#is-bulk-dm', card).value);
-            if (val === null || val <= 0 || val > 100) {
+            var val = T.parseNumInput($('#is-bulk-dm', card).value);
+            if (!T.isNum(val) || val <= 0 || val > 100) {
               S.toast('Укажите корректное СВ корма (от 0 до 100 %)');
               return;
             }
@@ -1188,7 +1204,7 @@
                 rw.dirtyFields.dm = true;
                 filled++;
                 var inp = $('input[data-is-idx="' + idx + '"][data-is-field="dm"]', card);
-                if (inp) inp.value = show(val);
+                if (inp) { inp.value = show(val); numError(inp, ''); }
                 updateRowUi(idx);
               }
             });
@@ -1419,11 +1435,17 @@
         }
 
         $$('[data-is-field]', card).forEach(function (inp) {
+          var was = null;
+          inp.onfocus = function () { var rwF = rows[+inp.dataset.isIdx]; was = rwF ? rwF[inp.dataset.isField] : null; };
+          bindNumBlur(inp, inp.dataset.isField);
           inp.oninput = function () {
             var idx = +inp.dataset.isIdx, field = inp.dataset.isField;
             var rw = rows[idx];
             if (!rw) return;
-            rw[field] = num(inp.value);
+            var val = readNum(inp, field);
+            if (val !== undefined) numError(inp, '');
+            // Непонятный текст в расчёт не идёт: остаётся то, что было до правки поля, а сохранить не даст проверка ниже.
+            rw[field] = val === undefined ? was : val;
             rw.dirtyFields = rw.dirtyFields || {};
             rw.dirtyFields[field] = true;
             if (field === 'heads') {
@@ -1468,6 +1490,12 @@
             if (e.key !== 'Enter' && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
             e.preventDefault();
             var idx = +inp.dataset.isIdx, field = inp.dataset.isField;
+            if (readNum(inp, field) === undefined) {
+              numError(inp, numHint(field));
+              S.toast(numHint(field));
+              inp.select();
+              return;
+            }
             var nextIdx = e.key === 'ArrowUp' ? idx - 1 : idx + 1;
             var targetInp = $('input[data-is-idx="' + nextIdx + '"][data-is-field="' + field + '"]', card);
             if (targetInp) {
@@ -1485,7 +1513,7 @@
             if (!rwN) return;
             setRefNone(rwN, !rwN.refNone);
             var nInp = $('input[data-is-idx="' + nIdx + '"][data-is-field="ref"]', card);
-            if (nInp) nInp.value = show(rwN.ref);
+            if (nInp) { nInp.value = show(rwN.ref); numError(nInp, ''); }
             C.dirtyForm = true;
             saveSheetDraft();
             updateRowUi(nIdx);
@@ -1524,6 +1552,17 @@
                 badRefInp.select();
                 var badRw = displayRows[+badRefInp.dataset.irIdx];
                 S.toast((badRw ? badRw.group + ': ' : '') + 'введите число или сумму (например 120 или 80+45)');
+                return;
+              }
+            } else {
+              var badInp = $$('input[data-is-field]', card).filter(function (inp) { return readNum(inp, inp.dataset.isField) === undefined; })[0];
+              if (badInp) {
+                var hint = numHint(badInp.dataset.isField), badRow = rows[+badInp.dataset.isIdx];
+                numError(badInp, hint);
+                badInp.closest('tr').classList.add('is-row-err');
+                badInp.focus();
+                badInp.select();
+                S.toast((badRow ? badRow.group + ': ' : '') + hint.charAt(0).toLowerCase() + hint.slice(1));
                 return;
               }
             }
@@ -1647,7 +1686,7 @@
       cur.dm = info.dm;
       dmManual = false;
       var inp = $('[data-i="dm"]', vEl);
-      if (inp) inp.value = show(cur.dm);
+      if (inp) { inp.value = show(cur.dm); numError(inp, ''); }
       C.dirtyForm = true;
       live();
       S.toast('СВ из TMR: ' + T.fmt(info.dm, 1) + ' % (' + T.ruDate(info.date) + ')');
@@ -1694,7 +1733,7 @@
         if (fc) {
           cur.mixerFillPct = Math.min(300, Math.round(fc.fillPct * 10) / 10);
           var pInp = $('[data-i="mixerFillPct"]', vEl);
-          if (pInp) pInp.value = show(cur.mixerFillPct);
+          if (pInp) { pInp.value = show(cur.mixerFillPct); numError(pInp, ''); }
         }
       }
     };
@@ -1717,14 +1756,19 @@
     if ($('#i-ref-none')) $('#i-ref-none').onclick = function () {
       paintRefNone(!cur.refNone);
       var rInp = $('[data-i="ref"]', vEl);
-      if (rInp && cur.refNone) rInp.value = '';
+      if (rInp && cur.refNone) { rInp.value = ''; numError(rInp, ''); }
       C.dirtyForm = true;
       live();
     };
     $$('[data-i]', vEl).forEach(function (inp) {
+      var was = null;
+      inp.onfocus = function () { was = T.isNum(cur[inp.dataset.i]) ? cur[inp.dataset.i] : null; };
+      bindNumBlur(inp, inp.dataset.i);
       inp.oninput = function () {
         var key = inp.dataset.i;
-        cur[key] = num(inp.value);
+        var val = readNum(inp, key);
+        if (val !== undefined) numError(inp, '');
+        cur[key] = val === undefined ? was : val;
         if (key === 'ref' && T.isNum(cur.ref)) paintRefNone(false);
         if (key === 'dm') dmManual = inp.value.trim() !== '';
         if (key === 'heads') {
@@ -1750,6 +1794,14 @@
     });
     $('#i-comment').oninput = function (e) { cur.comment = e.target.value; C.dirtyForm = true; };
     $('#i-save').onclick = function () {
+      var badInp = $$('[data-i]', vEl).filter(function (inp) { return readNum(inp, inp.dataset.i) === undefined; })[0];
+      if (badInp) {
+        numError(badInp, numHint(badInp.dataset.i));
+        badInp.focus();
+        badInp.select();
+        S.toast(numHint(badInp.dataset.i));
+        return;
+      }
       st = S.settings();
       cur.stage = T.groupTypeFor(cur.group, st);
       if ((intakeEdit && headsTouched && cur.heads !== origHeads) || (!intakeEdit && headsTouched)) {

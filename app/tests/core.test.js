@@ -2011,3 +2011,24 @@ test('прошлый раз — последняя запись той же гр
   assert.strictEqual(T.intakePrev(recs, 'Г1', '2026-12-12'), null);   // своя дата себе не «прошлый раз»
   assert.strictEqual(T.intakePrev(recs, 'Г3', '2026-12-20'), null);
 });
+
+test('правка замера с отметкой «внесено в Kepler»: процент изменился, в Kepler прежний или неизвестен — отметка снимается', () => {
+  const was = { dm: 30, rationDm: 35 };
+  // В рационе было 35, замер 30, отметили (в Kepler 30), исправили на 33 — корректировка от 30 к 33, а не от 35.
+  assert.deepStrictEqual(T.dmEditMark(was, 33, 30, 35), { applied: false, rationDm: 30 });
+  assert.deepStrictEqual(T.dmEditMark(was, 33, null, 35), { applied: false, rationDm: 30 });
+  assert.deepStrictEqual(T.dmEditMark({ dm: 30.04 }, 33, 30, null), { applied: false, rationDm: 30 });
+  assert.deepStrictEqual(T.dmEditMark(was, 33, 30, 31), { applied: false, rationDm: 31 });   // число вписал человек
+});
+
+test('правка замера с отметкой: в Kepler новый или третий процент, либо процент замера не менялся — отметка остаётся', () => {
+  const was = { dm: 30, rationDm: 35 };
+  const kept = (dm, feedDm) => assert.deepStrictEqual(T.dmEditMark(was, dm, feedDm, 35), { applied: true, rationDm: 35 }, dm + ' / ' + feedDm);
+  kept(33, 33);       // в Kepler уже новый
+  kept(33, 36.5);     // более поздний замер
+  kept(30, 30);
+  kept(30, 41);
+  kept(30, null);
+  kept(30.04, 30);    // до десятых процент тот же
+  assert.strictEqual(T.dmEditMark(was, 30.06, 30, 35).applied, false);
+});

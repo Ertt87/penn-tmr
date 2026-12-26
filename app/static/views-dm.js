@@ -246,9 +246,22 @@
       }
     };
 
+    var orig = dmEdit ? S.state.recs[dmEdit].data : null;   // замер до правки
+    // Что запишет «Сохранить»: держится ли отметка «внесено в Kepler» и от какого процента считать корректировку.
+    var keplerMark = function (c, cfg) {
+      if (!orig || !orig.applied || !c.valid) return { applied: Boolean(cur.applied), rationDm: cur.rationDm };
+      var was = T.dmCalc(orig, st, cfg);
+      return T.dmEditMark({ dm: was.valid ? was.dm : orig.dm, rationDm: orig.rationDm }, c.dm, cfg ? cfg.rationDm : null, cur.rationDm);
+    };
+
     var live = function () {
       var cfg = S.findFeed(cur.feed);
       var c = T.dmCalc(cur, st, cfg);
+      var mark = keplerMark(c, cfg), shown = cur, unmarked = Boolean(orig && orig.applied && c.valid && !mark.applied);
+      if (unmarked) {
+        shown = Object.assign({}, cur, { applied: false, rationDm: mark.rationDm });
+        c = T.dmCalc(shown, st, cfg);
+      }
       if (cur.method === 'dry') {
         $$('.dm-rep', vEl).forEach(function (el) {
           var rc = T.dmRepCalc(cur.reps[+el.dataset.rep]);
@@ -267,13 +280,16 @@
         return;
       }
       var h = '<div class="dm-big"><b>' + T.fix(c.dm, 1) + '\u00A0%</b><small>влажность ' + T.fix(c.moisture, 1) + '\u00A0%</small></div>';
-      h += '<div class="live-row"><span>Статус для Kepler</span>' + C.dmOpTag(c, cur) + '</div>';
+      h += '<div class="live-row"><span>Статус для Kepler</span>' + C.dmOpTag(c, shown) + '</div>';
       if (T.isNum(c.rationDm)) {
         h += '<div class="live-row"><span>СВ в рационе (Kepler)</span><b>' + T.fix(c.rationDm, 1) + '\u00A0%</b></div>' +
           '<div class="live-row"><span>Отклонение</span><b class="t-' + (c.needsAdj ? 'bad' : 'good') + '">' + T.signed(c.delta, 1) + '\u00A0п.п.</b></div>';
-        if (c.needsAdj && !cur.applied) {
+        if (c.needsAdj && !shown.applied) {
           h += '<p class="small t-bad" style="margin:6px 0 0">Отклонение больше ±' + T.fmt(st.dm.adjThr, 1) + '\u00A0п.п. — внесите ' + T.fix(c.dm, 1) + '\u00A0% в Kepler и нажмите «Сохранить: в Kepler уже внёс».</p>';
         }
+      }
+      if (unmarked) {
+        h += '<p class="small t-warn" style="margin:6px 0 0">Отметка «внесено в Kepler» снимется: новый процент туда ещё не внесён.</p>';
       }
       if (c.repWarn) {
         h += '<div class="warn-inline" style="margin-top:8px">Разброс между повторностями ' + T.fix(c.spread, 1) + '\u00A0п.п. (выше ' + T.fmt(st.dm.repDiffMax, 1) + '\u00A0п.п.) — проверьте отбор со среза.</div>';
@@ -462,6 +478,9 @@
       var cfg = S.findFeed(cur.feed);
       var c = T.dmCalc(cur, st, cfg);
       if (!c.valid) { S.toast(c.check); return; }
+      // «В Kepler уже внёс» отмечает новый процент как раньше, снимать тогда нечего.
+      var mark = applyToRation ? { applied: true, rationDm: cur.rationDm } : keplerMark(c, cfg);
+      var unmarked = Boolean(orig && orig.applied && !mark.applied);
       var recData = {
         date: cur.date,
         feed: cur.feed,
@@ -470,9 +489,9 @@
         group: cur.crop === 'Готовый TMR' ? (cur.group || '') : '',
         method: cur.method,
         dm: Math.round(c.dm * 100) / 100,
-        rationDm: T.isNum(cur.rationDm) ? cur.rationDm : null,
+        rationDm: T.isNum(mark.rationDm) ? mark.rationDm : null,
         batchKg: (dmEdit && T.isNum(cur.batchKg)) ? cur.batchKg : null,
-        applied: Boolean(applyToRation || cur.applied),
+        applied: mark.applied,
         tags: cur.tags || {},
         comment: cur.comment || ''
       };
@@ -500,7 +519,8 @@
       dmEdit = null;
       C.dirtyForm = false;
       C.forgetGone();
-      S.toast(applyToRation ? 'Замер сохранён. Отмечено: в Kepler внесено ' + T.fix(c.dm, 1) + ' %' : 'Замер СВ сохранён');
+      S.toast(applyToRation ? 'Замер сохранён. Отмечено: в Kepler внесено ' + T.fix(c.dm, 1) + ' %'
+        : (unmarked ? 'Замер сохранён. Отметка «внесено в Kepler» снята: внесите в Kepler ' + T.fix(Math.round(c.dm * 10) / 10, 1) + ' %' : 'Замер СВ сохранён'));
       viewDm();
     };
 

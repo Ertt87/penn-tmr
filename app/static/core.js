@@ -2297,6 +2297,18 @@
     return r;
   }
 
+  // Правка замера с отметкой «внесено в Kepler»: держится ли отметка и какой «СВ в рационе» записать в замер.
+  // was — {dm, rationDm} до правки, dm — новый процент, feedDm — процент корма в рационе сейчас, rationDm — поле формы.
+  function dmEditMark(was, dm, feedDm, rationDm) {
+    var tenth = function (x) { return Math.round(x * 10) / 10; };   // с такой точностью процент пишется корму
+    var known = isNum(feedDm) && feedDm > 0;
+    // Процент не менялся, или в Kepler уже не прежний (внесли новый или это более поздний замер).
+    if (tenth(dm) === tenth(was.dm) || (known && tenth(feedDm) !== tenth(was.dm))) return { applied: true, rationDm: rationDm };
+    // В Kepler остался прежний процент замера: корректировку считаем от него, если человек не вписал своё число.
+    var untouched = isNum(rationDm) ? rationDm === was.rationDm : !isNum(was.rationDm);
+    return { applied: false, rationDm: untouched ? tenth(was.dm) : rationDm };
+  }
+
   function dmBoard(dmRecords, st, todayIso) {
     var D = (st && st.dm) || { adjThr: 2, repDiffMax: 2, remindDays: 3 };
     var feedsCfg = (st && st.feeds) || [];
@@ -3838,7 +3850,7 @@
     dmStoragesForCrop: dmStoragesForCrop, dmNormFor: dmNormFor,
     cropsForKind: cropsForKind, kindForCrop: kindForCrop, defaultCropForKind: defaultCropForKind,
     sampleWeightRange: sampleWeightRange,
-    dmRepCalc: dmRepCalc, dmCalc: dmCalc, dmBoard: dmBoard, dmSummaryText: dmSummaryText,
+    dmRepCalc: dmRepCalc, dmCalc: dmCalc, dmEditMark: dmEditMark, dmBoard: dmBoard, dmSummaryText: dmSummaryText,
     SIEVES: SIEVES, KINDS: KINDS, defaults: defaults, isNum: isNum, mean: mean, sd: sd, cv: cv,
     fmt: fmt, fix: fix, signed: signed, sampleCalc: sampleCalc, dgm: dgm, sgm: sgm, normsFor: normsFor,
     flags: flags, verdictText: verdictText, sessionCalc: sessionCalc, sessionHints: sessionHints, dayFeedSummary: dayFeedSummary,

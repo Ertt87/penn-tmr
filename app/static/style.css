@@ -885,6 +885,12 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
   .cmp-tool { width: 44px; height: 48px; }
   /* Пилюли и ссылки-отметки были 12–22 px высотой: увеличены сами, чтобы зоны соседних не накладывались. */
   .link-pill { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 4px 12px; }
+  /* Журнал: строка открывается нажатием, значок действия закреплён у правого края. */
+  #h-tbl tbody tr { cursor: pointer; }
+  #h-tbl .row-act { position: sticky; right: -6px; z-index: 1; padding: 4px 6px 4px 4px; background: var(--card); box-shadow: -1px 0 0 var(--line); }
+  #h-tbl td.row-act .btn { width: 44px; min-height: 48px; padding: 0; font-size: 0; }
+  #h-tbl td.row-act .btn::after { content: '✎'; font-size: 20px; }
+  #h-tbl td.row-act a.btn::after { content: '›'; font-size: 26px; }
   .is-none-link { display: inline-flex; align-items: center; justify-content: flex-end; min-height: 40px; min-width: 48px; margin-bottom: -6px; } /* 30 строк ведомости — выше 40 px таблица разъезжается */
 }
 

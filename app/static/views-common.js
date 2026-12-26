@@ -555,7 +555,7 @@
       '<th title="Отклонение текущего СВ/гол от 7-дневного среднего">Откл., %</th>' +
       '<th title="Загрузка вертикальных миксеров (норма 40–85 %)">' + (f && f.mixer ? f.mixer : 'Миксер, %') + '</th>' +
       '<th class="l" title="Оценка остатков по норме для типа группы">' + (f && f.verdict ? f.verdict : 'Остатки') + '</th>' +
-      '<th><span class="sr-only">Действия</span></th></tr>';
+      '<th class="row-act"><span class="sr-only">Действия</span></th></tr>';
   };
 
   C.intakeTableRowHtml = function (it, st, editAttrName, editAttrVal) {
@@ -688,7 +688,7 @@
       '<td title="' + esc(devTitle) + '">' + T.signed(devShown, 1) + '</td>' +
       '<td title="' + esc(mfTitle) + '">' + mfCell + '</td>' +
       '<td class="l" title="' + esc(verdTitle) + '">' + verdCell + '</td>' +
-      '<td><button class="btn btn-sm" type="button" ' + editAttrName + '="' + esc(editAttrVal) + '">Изменить</button></td>' +
+      '<td class="row-act"><button class="btn btn-sm" type="button" aria-label="Изменить" ' + editAttrName + '="' + esc(editAttrVal) + '">Изменить</button></td>' +
       '</tr>';
   };
 
@@ -711,7 +711,7 @@
       '<th class="l" title="Статус корректировки влажности в рационе Kepler">' + (f && f.kepler ? f.kepler : 'В Kepler') + '</th>' +
       '<th class="l" title="Оценка СВ по нормам Penn State Extension / NASEM">' + (f && f.norm ? f.norm : 'Норма Penn State') + '</th>' +
       (showTagsCol ? '<th class="l" title="Условия отбора пробы">Пометки</th>' : '') +
-      '<th><span class="sr-only">Действия</span></th></tr>';
+      '<th class="row-act"><span class="sr-only">Действия</span></th></tr>';
   };
 
   C.dmTableRowHtml = function (r, st, editAttrName, editAttrVal, showTagsCol) {
@@ -756,7 +756,7 @@
       '<td class="l" title="' + esc(opTitle) + '">' + (c.valid ? C.dmOpTag(c, d, opTitle) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td>' +
       '<td class="l" title="' + esc(normTitle) + '">' + (c.valid && c.normStatus !== '—' ? tag(c.normStatus, normTitle) : '') + '</td>' +
       (showTagsCol ? '<td class="l small" title="' + esc(tagsTxt || 'Без пометок') + '">' + esc(tagsTxt) + '</td>' : '') +
-      '<td><button class="btn btn-sm" type="button" ' + editAttrName + '="' + esc(editAttrVal) + '">Изменить</button></td></tr>';
+      '<td class="row-act"><button class="btn btn-sm" type="button" aria-label="Изменить" ' + editAttrName + '="' + esc(editAttrVal) + '">Изменить</button></td></tr>';
   };
 
   C.walkTableHeadHtml = function (st, fltBtns) {
@@ -771,7 +771,7 @@
       '<th title="Доля жидких куч с баллом 1–2">1–2 б., %</th>' +
       '<th title="Доля плотных куч с баллом 4–5 (порог разброса ≥ ' + T.fmt(wSpreadThr, 0) + ' % при одновременных 1–2 б.)">4–5 б., %</th>' +
       '<th class="l" title="Итоговая оценка жвачки и навоза по нормам группы">' + (f && f.eval ? f.eval : 'Оценка') + '</th>' +
-      '<th><span class="sr-only">Действия</span></th></tr>';
+      '<th class="row-act"><span class="sr-only">Действия</span></th></tr>';
   };
 
   C.walkTableRowHtml = function (r, st, editAttrName, editAttrVal) {
@@ -814,7 +814,7 @@
     return '<tr><td title="' + esc(dateTitle) + '">' + esc(T.ruDate(d.date)) + '</td><td class="l" title="' + esc(grpTitle) + '">' + esc(d.group) + '</td><td title="' + esc(rumTitle) + '">' + rumCell + '</td>' +
       '<td title="' + esc(bolusTitle) + '">' + (T.isNum(d.chewsPerBolus) ? T.fmt(d.chewsPerBolus, 0) : '') + '</td><td title="' + esc(scTitle) + '">' + scCell + '</td>' +
       '<td title="' + esc(looseTitle) + '">' + (c.hasScore ? T.fix(c.loosePct, 0) : '') + '</td><td title="' + esc(firmTitle) + '">' + (c.hasScore ? T.fix(c.firmPct, 0) : '') + '</td>' +
-      '<td class="l" title="' + esc(evalTitle) + '"><div class="item-tags" style="margin-top:0">' + wTags + '</div></td><td><button class="btn btn-sm" type="button" ' + editAttrName + '="' + esc(editAttrVal) + '">Изменить</button></td></tr>';
+      '<td class="l" title="' + esc(evalTitle) + '"><div class="item-tags" style="margin-top:0">' + wTags + '</div></td><td class="row-act"><button class="btn btn-sm" type="button" aria-label="Изменить" ' + editAttrName + '="' + esc(editAttrVal) + '">Изменить</button></td></tr>';
   };
 
   C.manureTableHeadHtml = function (st, fltBtns) {
@@ -828,7 +828,7 @@
       '<th title="Крахмал в навозе (ориентир ≤ ' + T.fmt(st.m.starchMax, 1) + ' %)">Крахмал, %</th>' +
       '<th class="l" title="Оценка переваривания по профильным нормам группы">' + (f && f.eval ? f.eval : 'Оценка') + '</th>' +
       '<th class="l" title="Наблюдения на ситах при промывке">На ситах</th>' +
-      '<th><span class="sr-only">Действия</span></th></tr>';
+      '<th class="row-act"><span class="sr-only">Действия</span></th></tr>';
   };
 
   C.manureTableRowHtml = function (r, st, editAttrName, editAttrVal) {
@@ -857,7 +857,7 @@
     return '<tr><td title="' + esc(dateTitle) + '">' + esc(T.ruDate(d.date)) + '</td><td class="l" title="' + esc(grpTitle) + '">' + esc(d.group) + '</td>' + sieveTds +
       '<td class="' + (c.starchHigh ? 'bad' : '') + '" title="' + esc(starchTitle) + '">' + (T.isNum(d.starch) ? T.fmt(d.starch, 1) : '') + '</td>' +
       '<td class="l" title="' + esc(verdTitle) + '">' + (c.valid ? tag(c.verdict, verdTitle) : '<span class="muted small">' + esc(c.check) + '</span>') + '</td>' +
-      '<td class="l small" title="' + esc(marksTitle) + '">' + esc(marksTxt) + '</td><td><button class="btn btn-sm" type="button" ' + editAttrName + '="' + esc(editAttrVal) + '">Изменить</button></td></tr>';
+      '<td class="l small" title="' + esc(marksTitle) + '">' + esc(marksTxt) + '</td><td class="row-act"><button class="btn btn-sm" type="button" aria-label="Изменить" ' + editAttrName + '="' + esc(editAttrVal) + '">Изменить</button></td></tr>';
   };
 
   C.sessionTableHeadHtml = function (st, fltBtns) {
@@ -873,7 +873,7 @@
       '<th title="Средняя доля мелкой фракции в поддоне">Поддон, %</th>' +
       '<th title="Худший коэффициент вариации смешивания TMR (цель ≤ ' + T.fmt(P.cvTarget, 1) + ' %, допустимо ≤ ' + T.fmt(P.cvLimit, 1) + ' %)">' + (f && f.unif ? f.unif : 'CV, %') + '</th>' +
       '<th class="l" title="Итоговая оценка структуры по ситам и сортировки остатков">' + (f && f.verdict ? f.verdict : 'Оценка') + '</th>' +
-      '<th><span class="sr-only">Действия</span></th></tr>';
+      '<th class="row-act"><span class="sr-only">Действия</span></th></tr>';
   };
 
   C.sessionTableRowHtml = function (r, st, calcOpt) {
@@ -964,7 +964,7 @@
       '<td class="l" title="' + esc(kindTitle) + '">' + esc(c.kind) + '</td>' +
       sieveTds + unifCell +
       '<td class="l" title="' + esc(evalTitle) + '">' + evalCell + '</td>' +
-      '<td><a class="btn btn-sm" href="#/s/' + encId + '">Открыть</a></td></tr>';
+      '<td class="row-act"><a class="btn btn-sm" aria-label="Открыть" href="#/s/' + encId + '">Открыть</a></td></tr>';
   };
 
   // Широкую таблицу без кнопок и ссылок нечем прокрутить с клавиатуры: фокус получает сама область.
@@ -983,6 +983,18 @@
       clearTimeout(scrollTimer);
       scrollTimer = setTimeout(markScrollRegions, 100);
     }).observe(C.getView(), { childList: true, subtree: true });
+  }
+
+  // Телефон, журнал: запись открывается нажатием на любое место строки, а не только на кнопку у края.
+  if (root.document && root.document.addEventListener) {
+    root.document.addEventListener('click', function (e) {
+      var t = e.target;
+      if (!t || !t.closest || t.closest('a, button, input, select, textarea, label')) return;
+      var tr = t.closest('#h-tbl tbody tr');
+      if (!tr || !root.matchMedia || !root.matchMedia('(max-width: 899px)').matches) return;
+      var open = tr.querySelector('.row-act .btn');
+      if (open) open.click();
+    });
   }
 
   V.setDmFeed = function (f) { C.filters.dm = f || ''; };

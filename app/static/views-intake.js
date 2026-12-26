@@ -513,7 +513,7 @@
       '</div></div>' + mergeNotesHtml + tabBarHtml;
 
     if (gridMode) {
-      vEl.innerHTML = '<div class="fade-in">' + headHtml +
+      vEl.innerHTML = '<div class="fade-in' + (refsMode ? ' is-refs' : '') + '">' + headHtml +
         '<div class="card" id="is-card"></div>' +
         '<div class="card" id="i-list-card"></div></div>';
     } else {

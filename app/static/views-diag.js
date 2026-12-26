@@ -637,6 +637,39 @@
     });
   }
 
+  // «Скопировано ✓» — только после настоящего копирования. По http буфера обмена нет: копируем через скрытое поле.
+  function copyBrief(btn, pre, text) {
+    var done = function () {
+      briefCopied = true;
+      btn.textContent = 'Скопировано ✓';
+    };
+    var failed = function () {
+      briefCopied = false;
+      btn.textContent = 'Скопировать текст';
+      var sel = root.getSelection && root.getSelection();
+      if (sel && pre.isConnected) {
+        var range = document.createRange();
+        range.selectNodeContents(pre);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      S.toast('Не удалось скопировать. Текст выделен — скопируйте его вручную');
+    };
+    var fallback = function () {
+      var ta = document.createElement('textarea'), ok = false;
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      if (ok) done(); else failed();
+    };
+    if (root.navigator.clipboard && root.isSecureContext) {
+      root.navigator.clipboard.writeText(text).then(done, fallback);
+    } else {
+      fallback();
+    }
+  }
+
   function scrollToDiag(el, block) {
     el.scrollIntoView({ block: block, inline: 'nearest', behavior: root.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }
@@ -704,12 +737,7 @@
     }
     if ($('#brief-copy', vEl)) {
       $('#brief-copy', vEl).onclick = function () {
-        var txt = T.buildMorningBriefing(diag);
-        if (root.navigator && root.navigator.clipboard && root.navigator.clipboard.writeText) {
-          root.navigator.clipboard.writeText(txt).catch(function () {});
-        }
-        briefCopied = true;
-        viewDiag();
+        copyBrief($('#brief-copy', vEl), $('#brief-pre', vEl), T.buildMorningBriefing(diag));
       };
     }
     if ($('#brief-tg', vEl)) {

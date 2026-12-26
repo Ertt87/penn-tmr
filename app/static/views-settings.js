@@ -1358,19 +1358,7 @@
     }
     $$('[data-copy-url]', vEl).forEach(function (btn) {
       btn.onclick = function () {
-        var url = btn.dataset.copyUrl;
-        var fallback = function () {
-          var ta = document.createElement('textarea');
-          ta.value = url; ta.style.position = 'fixed'; ta.style.opacity = '0';
-          document.body.appendChild(ta); ta.select();
-          try { document.execCommand('copy'); S.toast('Адрес скопирован'); } catch (e) { S.toast('Не удалось скопировать'); }
-          document.body.removeChild(ta);
-        };
-        if (navigator.clipboard && root.isSecureContext) {
-          navigator.clipboard.writeText(url).then(function () { S.toast('Адрес скопирован'); }, fallback);
-        } else {
-          fallback();
-        }
+        U.copyText(btn.dataset.copyUrl).then(function (ok) { S.toast(ok ? 'Адрес скопирован' : 'Не удалось скопировать'); });
       };
     });
     if ($('#refresh-net')) {

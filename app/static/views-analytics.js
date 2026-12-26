@@ -969,6 +969,25 @@
 
   function setTrendGroup(g) { trendGroup = g; }
 
+  // Перерисовка заменяет весь экран: запоминаем, на чём стоял фокус на карточке группы, и возвращаем туда же.
+  function groupFocus(vEl) {
+    var el = document.activeElement;
+    if (!el || el === vEl || !vEl.contains(el) || !$('#t-group', vEl)) return null;
+    var sel = el.id ? '#' + el.id :
+      el.hasAttribute('data-jump-sec') ? '[data-jump-sec="' + el.getAttribute('data-jump-sec') + '"]' :
+      el.getAttribute('href') ? 'a[href="' + el.getAttribute('href') + '"]' :
+      el.classList.contains('ch-pt') ? '.ch-pt' : '';
+    return sel ? { sel: sel, n: Array.prototype.indexOf.call($$(sel, vEl), el) } : null;
+  }
+
+  function restoreGroupFocus(vEl, was) {
+    if (!was) return;
+    var el = $$(was.sel, vEl)[was.n];
+    // Кнопка могла стать неактивной («›» на последней группе) или пропасть — тогда фокус встаёт на список групп.
+    if (!el || el.disabled) el = $('#t-group', vEl);
+    if (el) el.focus({ preventScroll: true });
+  }
+
   function viewTrends() {
     var st = S.settings(), all = S.sessions().filter(function (r) { return (r.data.kind || 'TMR') === 'TMR' && T.sessionCalc(r.data, st).n > 0; }), vEl = C.getView();
     var groups = [];
@@ -1121,8 +1140,10 @@
       }
       html += '</div>';
     }
+    var focusWas = groupFocus(vEl);
     vEl.innerHTML = html + '</div>';
     U.bindChartTips(vEl);
+    restoreGroupFocus(vEl, focusWas);
     var switchTrendGroup = function (nextG) {
       if (!nextG) return;
       trendGroup = nextG;

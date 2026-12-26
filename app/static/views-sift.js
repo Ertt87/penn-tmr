@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
   var T = root.TMR, Ch = root.Charts, S = root.Store, U = root.UI, V = root.Views, C = V._;
-  var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show, uid = U.uid;
+  var $ = U.$, $$ = U.$$, esc = U.esc, show = U.show, uid = U.uid;
   var nbsp = U.nbsp, shortDate = U.shortDate, cls = U.cls, tag = U.tag, cvClass = U.cvClass;
   var options = U.options, bindSelect = U.bindSelect, trays = U.trays, manureTrays = U.manureTrays;
 
@@ -55,6 +55,8 @@
       S.save(rec);
     };
     var touch = function () {
+      // Просев сохраняется сам; несохранённым здесь остаётся только непонятный текст.
+      C.dirtyForm = U.hasBadNum(vEl);
       clearTimeout(editTimer);
       editTimer = setTimeout(commit, 2500);
       updateLive();
@@ -66,15 +68,15 @@
       var refIntake = isRef && s.date && s.group ? S.intakeFor(s.date, s.group) : null;
       var hasIntRef = Boolean(refIntake && T.isNum(refIntake.refpct));
       return '<div class="sample" data-i="' + i + '"><div class="sample-head">' +
-        (isRef ? '<span class="pt">Остатки</span>' : '<label class="pt">Точка <input type="text" inputmode="numeric" data-f="point" value="' + show(x.point) + '" aria-label="Номер точки"></label>') +
+        (isRef ? '<span class="pt">Остатки</span>' : '<label class="pt">Точка <input type="text" inputmode="numeric" data-num="" data-f="point" value="' + show(x.point) + '" aria-label="Номер точки"></label>') +
         '<span class="spacer"></span><span class="total"></span><button class="x" type="button" data-del="' + i + '" title="Убрать пробу" aria-label="Убрать пробу">×</button></div>' +
-        (isRef ? '<div class="ref-extra ref-3"><label class="field"><span>Часов после раздачи</span><input type="text" inputmode="decimal" data-f="hours" value="' + show(x.hours) + '" placeholder="24"></label>' +
+        (isRef ? '<div class="ref-extra ref-3"><label class="field"><span>Часов после раздачи</span><input type="text" inputmode="decimal" data-num="" data-f="hours" value="' + show(x.hours) + '" placeholder="24"></label>' +
           '<div class="field"><div class="field-top"><span>Остаток, %</span>' +
           (hasIntRef ? '<button type="button" class="link-pill" data-fillref="' + i + '" title="Подтянуть из потребления">Из потреб.: ' + T.fmt(refIntake.refpct, 1) + '\u00A0%</button>' : '') +
-          '</div><input type="text" inputmode="decimal" data-f="refpct" value="' + show(x.refpct) + '" placeholder="3"></div>' +
-          '<label class="field"><span>СВ остатков, %</span><input type="text" inputmode="decimal" data-f="refdm" value="' + show(x.refdm) + '" placeholder="как у корма"></label></div>' : '') +
+          '</div><input type="text" inputmode="decimal" data-num="" data-f="refpct" value="' + show(x.refpct) + '" placeholder="3"></div>' +
+          '<label class="field"><span>СВ остатков, %</span><input type="text" inputmode="decimal" data-num="" data-f="refdm" value="' + show(x.refdm) + '" placeholder="как у корма"></label></div>' : '') +
         '<div class="sieves">' + T.SIEVES.map(function (name, k) {
-          return '<label class="sv"><span>' + name + ', г</span><input type="text" inputmode="decimal" enterkeyhint="' + (k < 3 ? 'next' : 'done') + '" data-f="w' + k + '" value="' + show(x.w[k]) + '" autocomplete="off"><span class="pct"></span></label>';
+          return '<label class="sv"><span>' + name + ', г</span><input type="text" inputmode="decimal" enterkeyhint="' + (k < 3 ? 'next' : 'done') + '" data-num="" data-f="w' + k + '" value="' + show(x.w[k]) + '" autocomplete="off"><span class="pct"></span></label>';
         }).join('') + '</div></div>';
     };
     var listHtml = function (type) { return s.samples.map(function (x, i) { return x.type === type ? sampleHtml(x, i) : ''; }).join(''); };
@@ -95,15 +97,15 @@
       '<div class="fields fields-3">' +
       '<label class="field"><span id="f-date-lbl">' + (isTmrInit ? 'Дата раздачи' : 'Дата отбора') + '</span><input type="date" id="f-date" value="' + esc(s.date) + '"></label>' +
       '<div class="field"><div class="field-top"><span id="f-target-lbl">' + (isTmrInit ? 'Группа' : (s.kind === 'Дроблёная солома' ? 'Партия / склад' : 'Корм / траншея (яма)')) + '</span><span class="muted small" id="f-gtype-info">' + (isTmrInit ? esc(C.groupTypeBadge(s.group, st, 'sift')) : '') + '</span></div><select id="f-group" aria-labelledby="f-target-lbl">' + (isTmrInit ? options(targetListInit, s.group, targetPhInit, targetAddInit) : C.feedSelectHtml(targetListInit, s.group, targetPhInit, targetAddInit, st)) + '</select></div>' +
-      '<label class="field"><span id="f-load-lbl">' + (isTmrInit ? '№ замеса за день' : '№ пробы за день') + '</span><input type="text" inputmode="numeric" id="f-load" value="' + show(s.loadNo || 1) + '"></label>' +
+      '<label class="field"><span id="f-load-lbl">' + (isTmrInit ? '№ замеса за день' : '№ пробы за день') + '</span><input type="text" inputmode="numeric" data-num="" id="f-load" value="' + show(s.loadNo || 1) + '"></label>' +
       '</div><div id="f-feed-info" class="feed-info" hidden></div><div id="load-warn"></div>' +
       '<details class="more"' + (s.mixer || s.oper || T.isNum(s.dm) || T.isNum(s.ndf) ? ' open' : '') + '><summary id="f-more-sum">' + (isTmrInit ? 'Параметры замеса: миксер, оператор, СВ, NDF' : 'Параметры корма: СВ, NDF, комментарий') + '</summary><div class="fields" style="margin-top:10px">' +
       '<label class="field f-tmr-only"' + (!isTmrInit ? ' hidden' : '') + '><span>Миксер</span><select id="f-mixer">' + C.mixerOptionsHtml(st, s.mixer) + '</select></label>' +
       '<label class="field f-tmr-only"' + (!isTmrInit ? ' hidden' : '') + '><span>Оператор</span><select id="f-oper">' + options(st.opers, s.oper, '—', 'новый оператор') + '</select></label>' +
-      '<label class="field"><span>СВ корма, %</span><input type="text" inputmode="decimal" data-s="dm" value="' + show(s.dm) + '" placeholder="46,5"></label>' +
-      '<label class="field"><span>NDF, % СВ</span><input type="text" inputmode="decimal" data-s="ndf" value="' + show(s.ndf) + '" placeholder="30"></label>' +
-      '<label class="field f-tmr-only"' + (!isTmrInit ? ' hidden' : '') + '><span>Смешивание, мин</span><input type="text" inputmode="decimal" data-s="mixmin" value="' + show(s.mixmin) + '" placeholder="после загрузки"></label>' +
-      '<label class="field f-tmr-only"' + (!isTmrInit ? ' hidden' : '') + '><span>Загрузка, кг</span><input type="text" inputmode="decimal" data-s="loadkg" value="' + show(s.loadkg) + '"></label>' +
+      '<label class="field"><span>СВ корма, %</span><input type="text" inputmode="decimal" data-num="" data-s="dm" value="' + show(s.dm) + '" placeholder="46,5"></label>' +
+      '<label class="field"><span>NDF, % СВ</span><input type="text" inputmode="decimal" data-num="" data-s="ndf" value="' + show(s.ndf) + '" placeholder="30"></label>' +
+      '<label class="field f-tmr-only"' + (!isTmrInit ? ' hidden' : '') + '><span>Смешивание, мин</span><input type="text" inputmode="decimal" data-num="" data-s="mixmin" value="' + show(s.mixmin) + '" placeholder="после загрузки"></label>' +
+      '<label class="field f-tmr-only"' + (!isTmrInit ? ' hidden' : '') + '><span>Загрузка, кг</span><input type="text" inputmode="decimal" data-num="" data-s="loadkg" value="' + show(s.loadkg) + '"></label>' +
       '<label class="field wide"><span>Комментарий</span><input type="text" id="f-comment" value="' + esc(s.comment || '') + '"></label></div></details></div>' +
 
       '<div class="card"><h2>Пробы свежего корма <small id="cnt"></small></h2><div class="progress" id="progress"></div>' +
@@ -166,7 +168,7 @@
       if (T.isNum(dmVal) || clearIfMissing) {
         s.dm = T.isNum(dmVal) ? dmVal : null;
         var dmInp = $('[data-s="dm"]', vEl);
-        if (dmInp) dmInp.value = show(s.dm);
+        U.setNum(dmInp, s.dm);
       }
     }
 
@@ -210,7 +212,7 @@
           ' — при выгрузке в Excel их пробы объединятся.</span><button class="btn btn-sm" type="button" id="fix-load">Поставить №\u00A0' + next + '</button></div>';
         $('#fix-load').onclick = function () {
           s.loadNo = next;
-          $('#f-load').value = show(next);
+          U.setNum($('#f-load'), next);
           paintLoadWarning();
           touch();
         };
@@ -277,7 +279,7 @@
     var syncDraftLoadNo = function () {
       if (S.state.draft && S.state.draft.id === id) {
         s.loadNo = S.nextLoadNo(s.date, s.group, s.kind, id);
-        $('#f-load').value = show(s.loadNo);
+        U.setNum($('#f-load'), s.loadNo);
       }
     };
 
@@ -294,7 +296,8 @@
           if (isTmrNow) S.ensureInList('groups', v);
           else {
             var yrStr = (prompt('Год закладки (урожая, необязательно):', String(new Date().getFullYear())) || '').trim();
-            var yrNum = num(yrStr);
+            var yrNum = T.parseNumInput(yrStr);
+            if (yrNum === undefined) S.toast('Год закладки не распознан и не записан');
             var yrVal = (yrNum !== null && yrNum >= 2000 && yrNum <= 2100) ? Math.round(yrNum) : null;
             S.upsertFeed({ name: v, crop: T.defaultCropForKind(s.kind), storage: s.kind === 'Дроблёная солома' ? '' : 'bunker', harvestYear: yrVal });
             st = S.settings();
@@ -326,11 +329,11 @@
     };
     bindSelect($('#f-mixer'), 'mixers', function (v) { s.mixer = v; touch(); });
     bindSelect($('#f-oper'), 'opers', function (v) { s.oper = v; touch(); });
-    $('#f-load').oninput = function (e) { var v = num(e.target.value); s.loadNo = v && v > 0 ? Math.round(v) : 1; touch(); };
+    $('#f-load').oninput = function (e) { var v = U.fieldNum(e.target, s.loadNo); s.loadNo = v && v > 0 ? Math.round(v) : 1; touch(); };
     $('#f-comment').oninput = function (e) { s.comment = e.target.value; touch(); };
     $$('[data-s]', vEl).forEach(function (inp) {
       inp.oninput = function () {
-        var k = inp.dataset.s, v = num(inp.value);
+        var k = inp.dataset.s, v = U.fieldNum(inp, s[k]);
         if (v !== null && (v < 0 || ((k === 'dm' || k === 'ndf') && v > 100))) {
           S.toast((k === 'dm' || k === 'ndf') ? 'Значение должно быть от 0 до 100 %' : 'Значение не может быть отрицательным');
           return;
@@ -355,7 +358,9 @@
     });
 
     var guardReport = function (e) {
-      if (!T.sessionCalc(s, st).n) {
+      if (U.stopOnBadNum(vEl)) {
+        e.preventDefault();
+      } else if (!T.sessionCalc(s, st).n) {
         e.preventDefault();
         S.toast('Сначала введите массы хотя бы одной пробы');
       } else {
@@ -365,9 +370,15 @@
     $('#to-report').onclick = guardReport;
     $('#lb-report').onclick = guardReport;
 
-    var redraw = function (focusIdx) {
+    var keepSamples = function () {
+      var keyOf = function (el) { return [s.samples[+el.closest('.sample').dataset.i], el.dataset.f]; };
+      var fresh = U.keepBadNums($('#fresh'), keyOf), refs = U.keepBadNums($('#refs'), keyOf);
+      return function () { fresh(); refs(); };
+    };
+    var redraw = function (keep, focusIdx) {
       $('#fresh').innerHTML = listHtml('fresh');
       $('#refs').innerHTML = listHtml('ref');
+      keep();
       updateLive();
       if (focusIdx !== undefined) {
         var el = $('.sample[data-i="' + focusIdx + '"] [data-f="w0"]', vEl);
@@ -387,8 +398,9 @@
       } else {
         x = { type: 'fresh', point: (pts.length ? Math.max.apply(null, pts) : 0) + 1, w: [null, null, null, null] };
       }
+      var keep = keepSamples();
       s.samples.push(x);
-      redraw(s.samples.length - 1);
+      redraw(keep, s.samples.length - 1);
       touch();
     };
     $('#add-fresh').onclick = function () { addSample('fresh'); };
@@ -396,7 +408,8 @@
     vEl.oninput = function (e) {
       var inp = e.target, box = inp.closest && inp.closest('.sample');
       if (!box || !inp.dataset.f) return;
-      var x = s.samples[+box.dataset.i], f = inp.dataset.f, v = num(inp.value);
+      var x = s.samples[+box.dataset.i], f = inp.dataset.f;
+      var v = U.fieldNum(inp, f.charAt(0) === 'w' ? x.w[+f.charAt(1)] : x[f]);
       if (v !== null && (v < 0 || ((f === 'refpct' || f === 'refdm') && v > 100))) {
         S.toast(f === 'refdm' ? 'СВ остатков должно быть от 0 до 100 %' : (f === 'refpct' ? 'Остаток должен быть от 0 до 100 %' : 'Значение не может быть отрицательным'));
         return;
@@ -412,7 +425,10 @@
         if (xRef && itF && T.isNum(itF.refpct)) {
           xRef.refpct = Math.round(itF.refpct * 10) / 10;
           if (itF.row && T.isNum(itF.row.refdm)) xRef.refdm = itF.row.refdm;
-          redraw();
+          var box = fillBtn.closest('.sample');
+          U.setNum($('[data-f="refpct"]', box), xRef.refpct);
+          U.setNum($('[data-f="refdm"]', box), xRef.refdm);
+          redraw(keepSamples());
           touch();
           S.toast('Подтянуто из потребления: ' + T.fmt(xRef.refpct, 1) + ' %');
         }
@@ -422,13 +438,15 @@
       if (!b) return;
       var i = +b.dataset.del, x = s.samples[i];
       if (x.w.some(T.isNum) && !confirm('Убрать эту пробу?')) return;
+      var keep = keepSamples();
       s.samples.splice(i, 1);
-      redraw();
+      redraw(keep);
       touch();
     };
     vEl.onkeydown = function (e) {
       if (e.key !== 'Enter' || !e.target.dataset || !e.target.dataset.f) return;
       e.preventDefault();
+      if (U.isBadNum(e.target)) { U.stopOnBadNum(e.target.parentNode); return; }
       var box = e.target.closest('.sample'), inputs = $$('input', box), k = inputs.indexOf(e.target);
       if (k < inputs.length - 1) { inputs[k + 1].focus(); inputs[k + 1].select(); return; }
       var x = s.samples[+box.dataset.i];
@@ -442,6 +460,7 @@
       clearTimeout(editTimer); editTimer = null; C.editFlush = null;
       if (S.state.recs[id]) { rec.deleted = true; S.save(rec); }
       S.state.draft = null;
+      C.dirtyForm = false;
       S.toast('Замес удалён');
       location.hash = '#/history';
     };

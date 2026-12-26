@@ -2,7 +2,7 @@
 (function (root) {
   'use strict';
   var T = root.TMR, S = root.Store, U = root.UI, V = root.Views, C = V._;
-  var $ = U.$, $$ = U.$$, esc = U.esc, num = U.num, show = U.show;
+  var $ = U.$, $$ = U.$$, esc = U.esc, show = U.show;
   var uid = U.uid;
   var tag = U.tag, options = U.options, bindSelect = U.bindSelect;
   var manureTrays = U.manureTrays;
@@ -116,7 +116,7 @@
       '<div class="fields fields-3">' +
       '<label class="field"><span>Дата</span><input type="date" id="w-date" value="' + esc(cur.date) + '"></label>' +
       '<div class="field"><div class="field-top"><span>Группа</span><span class="muted small" id="w-gtype-info">' + esc(C.groupTypeBadge(cur.group, st, 'walk')) + '</span></div><select id="w-group" aria-label="Группа">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></div>' +
-      '<label class="field"><span>Часов после раздачи</span><input type="text" inputmode="decimal" id="w-hours" value="' + show(cur.afterFeedHours) + '" placeholder="1,5–2"></label>' +
+      '<label class="field"><span>Часов после раздачи</span><input type="text" inputmode="decimal" data-num="" id="w-hours" value="' + show(cur.afterFeedHours) + '" placeholder="1,5–2"></label>' +
       '</div>' +
 
       '<div class="sample" style="margin-top:14px">' +
@@ -130,9 +130,9 @@
       '<div class="actions"><button class="btn btn-sm" type="button" id="w-rum-undo">↶ Отменить</button><button class="btn btn-sm" type="button" id="w-rum-reset">Сброс</button></div></div>' +
       '<details class="more"><summary>Ручной ввод чисел и жеваний на ком</summary>' +
       '<div class="fields fields-3" style="margin-top:10px">' +
-      '<label class="field"><span>Жуют, гол.</span><input type="text" inputmode="numeric" data-rum="chewing" value="' + show(cur.chewing) + '" placeholder="0"></label>' +
-      '<label class="field"><span>Не жуют, гол.</span><input type="text" inputmode="numeric" data-rum="resting" value="' + show(cur.resting) + '" placeholder="0"></label>' +
-      '<label class="field"><span>Жеваний на 1 ком</span><input type="text" inputmode="numeric" id="w-bolus" value="' + show(cur.chewsPerBolus) + '" placeholder="' + T.fmt(initWNorm.bolus[0], 0) + '–' + T.fmt(initWNorm.bolus[1], 0) + '"></label>' +
+      '<label class="field"><span>Жуют, гол.</span><input type="text" inputmode="numeric" data-num="Введите число, например 12" data-rum="chewing" value="' + show(cur.chewing) + '" placeholder="0"></label>' +
+      '<label class="field"><span>Не жуют, гол.</span><input type="text" inputmode="numeric" data-num="Введите число, например 8" data-rum="resting" value="' + show(cur.resting) + '" placeholder="0"></label>' +
+      '<label class="field"><span>Жеваний на 1 ком</span><input type="text" inputmode="numeric" data-num="Введите число, например 55" id="w-bolus" value="' + show(cur.chewsPerBolus) + '" placeholder="' + T.fmt(initWNorm.bolus[0], 0) + '–' + T.fmt(initWNorm.bolus[1], 0) + '"></label>' +
       '</div></details></div>' +
 
       '<div class="sample" style="margin-top:12px">' +
@@ -148,7 +148,7 @@
       '<details class="more"><summary>Ручной ввод по баллам и расшифровка 1–5</summary>' +
       '<div class="fields" style="margin-top:10px">' +
       [0, 1, 2, 3, 4].map(function (k) {
-        return '<label class="field"><span>Балл ' + (k + 1) + ' (' + scoreFull[k] + ')</span><input type="text" inputmode="numeric" data-sc="' + k + '" value="' + (cur.scores[k] || '') + '" placeholder="0"></label>';
+        return '<label class="field"><span>Балл ' + (k + 1) + ' (' + scoreFull[k] + ')</span><input type="text" inputmode="numeric" data-num="Введите число, например 5" data-sc="' + k + '" value="' + (cur.scores[k] || '') + '" placeholder="0"></label>';
       }).join('') +
       '</div>' +
       '<ul class="steps small muted" style="margin-top:10px">' +
@@ -181,8 +181,8 @@
       $('#w-rum-reset').disabled = tot <= 0;
       if (!skipInputs) {
         var inpC = $('[data-rum="chewing"]', vEl), inpR = $('[data-rum="resting"]', vEl);
-        if (inpC) inpC.value = T.isNum(cur.chewing) ? String(cw) : '';
-        if (inpR) inpR.value = T.isNum(cur.resting) ? String(rs) : '';
+        U.setNum(inpC, T.isNum(cur.chewing) ? cw : null);
+        U.setNum(inpR, T.isNum(cur.resting) ? rs : null);
       }
       if (walkReady) saveWalkDraft();
       live();
@@ -199,8 +199,7 @@
         btn.querySelector('.sc-cnt').textContent = val;
         btn.classList.toggle('has-cnt', val > 0);
         if (!skipInputs) {
-          var inp = $('[data-sc="' + k + '"]', vEl);
-          if (inp) inp.value = val ? String(val) : '';
+          U.setNum($('[data-sc="' + k + '"]', vEl), val || null);
         }
       });
       $('#w-sc-stat').textContent = tot ? (tot + '\u00A0леп. · ср. ' + T.fix(sumPts / tot, 2)) : '';
@@ -323,6 +322,7 @@
     };
 
     var submitWalk = function (goToGroup) {
+      if (U.stopOnBadNum(vEl)) return;
       st = S.settings();
       cur.stage = T.groupTypeFor(cur.group, st);
       var c = T.walkCalc(cur, st);
@@ -376,7 +376,7 @@
       C.dirtyForm = true;
       dropBacks();
     });
-    $('#w-hours').oninput = function (e) { cur.afterFeedHours = num(e.target.value); C.dirtyForm = true; saveWalkDraft(); live(); };
+    $('#w-hours').oninput = function (e) { cur.afterFeedHours = U.fieldNum(e.target, cur.afterFeedHours); C.dirtyForm = true; saveWalkDraft(); live(); };
 
     $('#w-tap-chew').onclick = function () {
       cur.chewing = (T.isNum(cur.chewing) ? Math.max(0, Math.round(cur.chewing)) : 0) + 1;
@@ -415,13 +415,13 @@
     };
     $$('[data-rum]', vEl).forEach(function (inp) {
       inp.oninput = function () {
-        cur[inp.dataset.rum] = num(inp.value);
+        cur[inp.dataset.rum] = U.fieldNum(inp, cur[inp.dataset.rum]);
         rumHist = [];
         C.dirtyForm = true;
         syncRumControls(true);
       };
     });
-    $('#w-bolus').oninput = function (e) { cur.chewsPerBolus = num(e.target.value); C.dirtyForm = true; saveWalkDraft(); live(); };
+    $('#w-bolus').oninput = function (e) { cur.chewsPerBolus = U.fieldNum(e.target, cur.chewsPerBolus); C.dirtyForm = true; saveWalkDraft(); live(); };
 
     $$('[data-tapsc]', vEl).forEach(function (btn) {
       btn.onclick = function () {
@@ -455,7 +455,7 @@
     };
     $$('[data-sc]', vEl).forEach(function (inp) {
       inp.oninput = function () {
-        var v = num(inp.value);
+        var v = U.fieldNum(inp, cur.scores[+inp.dataset.sc]);
         cur.scores[+inp.dataset.sc] = T.isNum(v) ? v : 0;
         scoreHist = [];
         C.dirtyForm = true;
@@ -514,11 +514,11 @@
       '<div class="grid cols"><div><div class="card"><h2>' + (manureEdit ? 'Правка записи' : 'Новая промывка') + '</h2><div class="fields">' +
       '<label class="field"><span>Дата</span><input type="date" id="m-date" value="' + esc(cur.date) + '"></label>' +
       '<div class="field"><div class="field-top"><span>Группа</span><span class="muted small" id="m-gtype-info">' + esc(C.groupTypeBadge(cur.group, st, 'manure')) + '</span></div><select id="m-group" aria-label="Группа">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></div>' +
-      '<label class="field"><span>Коров в пробе</span><input type="text" inputmode="numeric" id="m-cows" value="' + show(cur.cows) + '" placeholder="10–12"></label>' +
-      '<label class="field"><span>Крахмал в навозе, %</span><input type="text" inputmode="decimal" id="m-starch" value="' + show(cur.starch) + '" placeholder="лаборатория"></label></div>' +
+      '<label class="field"><span>Коров в пробе</span><input type="text" inputmode="numeric" data-num="Введите число, например 10" id="m-cows" value="' + show(cur.cows) + '" placeholder="10–12"></label>' +
+      '<label class="field"><span>Крахмал в навозе, %</span><input type="text" inputmode="decimal" data-num="" id="m-starch" value="' + show(cur.starch) + '" placeholder="лаборатория"></label></div>' +
       '<div class="sample" style="margin-top:14px"><div class="sample-head"><span class="pt">Остаток на ситах, г</span><span class="spacer"></span><span class="total" id="m-total"></span></div>' +
       '<div class="sieves s3">' + [0, 1, 2].map(function (k) {
-        return '<label class="sv"><span>' + ['верхнее', 'среднее', 'нижнее'][k] + '<br>' + esc(M.sieves[k] || '') + '</span><input type="text" inputmode="decimal" enterkeyhint="' + (k < 2 ? 'next' : 'done') + '" data-w="' + k + '" value="' + show(cur.w[k]) + '" autocomplete="off"><span class="pct"></span></label>';
+        return '<label class="sv"><span>' + ['верхнее', 'среднее', 'нижнее'][k] + '<br>' + esc(M.sieves[k] || '') + '</span><input type="text" inputmode="decimal" enterkeyhint="' + (k < 2 ? 'next' : 'done') + '" data-num="" data-w="' + k + '" value="' + show(cur.w[k]) + '" autocomplete="off"><span class="pct"></span></label>';
       }).join('') + '</div></div>' +
       '<div class="field" style="margin-top:6px"><span>Что видно на ситах</span><div class="marks">' + T.MARKS.map(function (m) {
         return '<label class="mark' + (cur.marks[m[0]] ? ' is-on' : '') + '"><input type="checkbox" data-mark="' + m[0] + '"' + (cur.marks[m[0]] ? ' checked' : '') + '>' + m[1] + '</label>';
@@ -575,6 +575,7 @@
     };
 
     var submitManure = function (goToGroup) {
+      if (U.stopOnBadNum(vEl)) return;
       var c = T.manureCalc(cur, st);
       if (!c.valid) { S.toast(c.check); return; }
       var same = recs.filter(function (r) { return r.data.date === cur.date && r.data.group === cur.group && r.id !== manureEdit; })[0];
@@ -603,14 +604,15 @@
       if (mInfo) mInfo.textContent = C.groupTypeBadge(v, S.settings(), 'manure');
       C.dirtyForm = true; live();
     });
-    $('#m-cows').oninput = function (e) { cur.cows = num(e.target.value); C.dirtyForm = true; live(); };
-    $('#m-starch').oninput = function (e) { cur.starch = num(e.target.value); C.dirtyForm = true; live(); };
+    $('#m-cows').oninput = function (e) { cur.cows = U.fieldNum(e.target, cur.cows); C.dirtyForm = true; live(); };
+    $('#m-starch').oninput = function (e) { cur.starch = U.fieldNum(e.target, cur.starch); C.dirtyForm = true; live(); };
     $('#m-comment').oninput = function (e) { cur.comment = e.target.value; C.dirtyForm = true; };
     $$('[data-w]', vEl).forEach(function (inp, k, arr) {
-      inp.oninput = function () { cur.w[+inp.dataset.w] = num(inp.value); C.dirtyForm = true; live(); };
+      inp.oninput = function () { cur.w[+inp.dataset.w] = U.fieldNum(inp, cur.w[+inp.dataset.w]); C.dirtyForm = true; live(); };
       inp.onkeydown = function (e) {
         if (e.key === 'Enter') {
           e.preventDefault();
+          if (U.isBadNum(inp)) { U.stopOnBadNum(inp.parentNode); return; }
           if (arr[k + 1]) { arr[k + 1].focus(); arr[k + 1].select(); } else $('#m-save').focus();
         }
       };

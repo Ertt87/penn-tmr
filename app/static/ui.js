@@ -32,6 +32,72 @@
     el.textContent = msg;
   }
   var show = function (v) { return T.isNum(v) ? String(v).replace('.', ',') : ''; };
+
+  // Числовые поля форм помечены data-num (значение атрибута — своя подсказка). Непонятный текст («12O», «80+»)
+  // числом не становится и не сохраняется; красным поле делаем после ухода с него, чтобы не мешать набирать «46,».
+  var NUM_HINT = 'Введите число, например 46,5';
+  var numHint = function (inp) { return inp.getAttribute('data-num') || NUM_HINT; };
+  var isBadNum = function (inp) { return T.parseNumInput(inp.value) === undefined; };
+  var numInputs = function (box) {
+    return $$('input[data-num]', box).filter(function (el) { return !el.closest('[hidden]'); });
+  };
+  // Значение поля по мере набора. Пока текст непонятен, действует то, что было до правки (before).
+  function fieldNum(inp, before) {
+    if (inp._before === undefined) inp._before = before === undefined ? null : before;
+    var v = T.parseNumInput(inp.value);
+    if (v === undefined) return inp._before;
+    numError(inp, '');
+    return v;
+  }
+  // Значение от программы: прежний текст и ошибка к нему не относятся.
+  function setNum(inp, v) {
+    if (!inp) return;
+    inp.value = show(v);
+    delete inp._before;
+    numError(inp, '');
+  }
+  var hasBadNum = function (box) { return numInputs(box).some(isBadNum); };
+  // Перед сохранением: первое непонятное поле краснеет и получает курсор. true — сохранять нельзя.
+  function stopOnBadNum(box) {
+    var inp = numInputs(box).filter(isBadNum)[0];
+    if (!inp) return false;
+    var more = inp.closest('details');
+    if (more) more.open = true;
+    numError(inp, numHint(inp));
+    inp.focus();
+    inp.select();
+    S.toast(numHint(inp));
+    return true;
+  }
+  // Перерисовка блока не должна стирать непонятный текст: вызвать до неё, а возвращённую функцию — после.
+  function keepBadNums(box, keyOf) {
+    var kept = $$('input[data-num]', box).filter(isBadNum).map(function (el) {
+      return { key: keyOf(el), value: el.value, before: el._before };
+    });
+    return function () {
+      $$('input[data-num]', box).forEach(function (el) {
+        var key = keyOf(el);
+        kept.forEach(function (k) {
+          if (k.key[0] !== key[0] || k.key[1] !== key[1]) return;
+          el.value = k.value;
+          el._before = k.before;
+          numError(el, numHint(el));
+        });
+      });
+    };
+  }
+  document.addEventListener('focusout', function (e) {
+    var inp = e.target;
+    if (!inp || !inp.getAttribute || inp.getAttribute('data-num') === null) return;
+    // Chrome шлёт это и при удалении поля перерисовкой: после неё проверяем, что поле ещё на экране.
+    setTimeout(function () {
+      if (!inp.isConnected) return;
+      if (!isBadNum(inp)) { delete inp._before; numError(inp, ''); return; }
+      numError(inp, numHint(inp));
+      // У сит и повторностей нет места для подписи под полем.
+      if (!inp.closest('.field')) S.toast(numHint(inp));
+    }, 0);
+  });
   var pad2 = function (n) { return String(n).padStart(2, '0'); };
   var todayIso = function () { var d = new Date(); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); };
   var shortDate = function (iso) { var a = iso.split('-'); return a[2] + '.' + a[1]; };
@@ -204,6 +270,12 @@
     esc: esc,
     num: num,
     numError: numError,
+    fieldNum: fieldNum,
+    setNum: setNum,
+    isBadNum: isBadNum,
+    hasBadNum: hasBadNum,
+    stopOnBadNum: stopOnBadNum,
+    keepBadNums: keepBadNums,
     show: show,
     pad2: pad2,
     todayIso: todayIso,

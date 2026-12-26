@@ -1683,6 +1683,15 @@ test('Число из поля: непонятный текст не стано�
   assert.strictEqual(T.parseNumInput('30+40'), undefined);
 });
 
+test('Поля СВ, просева и промывки: начало строки числом не считается', () => {
+  // Буква О вместо нуля, единицы измерения, двойная запятая — всё это не число, а не «первые цифры».
+  ['12O', '12О', '34,5%', '100 г', '46,,5', '1.2.3'].forEach((s) => assert.strictEqual(T.parseNumInput(s), undefined, s));
+  // Запятая и незаконченное «46,» ошибкой не считаются.
+  assert.strictEqual(T.parseNumInput('34,5'), 34.5);
+  assert.strictEqual(T.parseNumInput('46.'), 46);
+  assert.strictEqual(T.parseNumInput('1 200'), 1200);
+});
+
 test('v2.3.3 график смен: разбор записей, пары миксеров и заполнение по схеме', () => {
   const map = T.shiftCrewMap([
     { id: 'shift_2026-12-01', data: { date: '2026-12-01', crew: { 'Хозяин 18': 'Смотров', 'Koblik 18': 'Сидоров' } } },

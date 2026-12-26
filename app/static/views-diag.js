@@ -586,6 +586,17 @@
     });
   }
 
+  function scrollToDiag(el, block) {
+    el.scrollIntoView({ block: block, inline: 'nearest', behavior: root.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }
+
+  function focusEventTitle(vEl, fromMeasure) {
+    var title = $('#ev-title', vEl);
+    title.focus({ preventScroll: true });
+    if (fromMeasure) scrollToDiag($('.diag-ev-form', vEl), 'start');
+    else title.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
   function viewDiag() {
     var st = S.settings(), vEl = C.getView();
     var diag = S.diagnose(diagDays, todayIso());
@@ -694,6 +705,7 @@
           };
           showEventForm = true;
           viewDiag();
+          focusEventTitle(vEl, true);
         };
       });
       $$('[data-insp-refs]', vEl).forEach(function (a) {
@@ -707,6 +719,7 @@
           evDraft = { date: p[1] || todayIso(), eventType: 'fix', title: '', group: p[0] || '', mixer: '', feed: '', isFix: true, note: '' };
           showEventForm = true;
           viewDiag();
+          focusEventTitle(vEl, true);
         };
       });
       if ($('#d-clear-root', vEl)) $('#d-clear-root', vEl).onclick = function () { activeRootId = null; viewDiag(); };
@@ -721,8 +734,24 @@
         };
       }
       if ($('#d-only-bad', vEl)) $('#d-only-bad', vEl).onclick = function () { onlyBadGroups = !onlyBadGroups; viewDiag(); };
-      if ($('#d-toggle-ev', vEl)) $('#d-toggle-ev', vEl).onclick = function () { showEventForm = !showEventForm; if (showEventForm && !evDraft) evDraft = { date: diag.anchorDate || todayIso(), eventType: 'pit_layer', title: '', group: '', mixer: '', feed: '', isFix: false, note: '' }; viewDiag(); };
-      if ($('#ev-cancel', vEl)) $('#ev-cancel', vEl).onclick = function () { showEventForm = false; evDraft = null; viewDiag(); };
+      if ($('#d-toggle-ev', vEl)) $('#d-toggle-ev', vEl).onclick = function () {
+        showEventForm = !showEventForm;
+        if (showEventForm && !evDraft) evDraft = { date: diag.anchorDate || todayIso(), eventType: 'pit_layer', title: '', group: '', mixer: '', feed: '', isFix: false, note: '' };
+        viewDiag();
+        if (showEventForm) focusEventTitle(vEl, false);
+      };
+      if ($('#ev-cancel', vEl)) $('#ev-cancel', vEl).onclick = function () {
+        var causeKey = evDraft && evDraft.linkedCauseKey;
+        showEventForm = false;
+        evDraft = null;
+        viewDiag();
+        if (!causeKey) return;
+        var trigger = $$('[data-rc-fix]', vEl).filter(function (b) { return b.dataset.rcFix === causeKey; })[0];
+        if (trigger) {
+          trigger.focus({ preventScroll: true });
+          scrollToDiag(trigger.closest('[data-rc]'), 'start');
+        }
+      };
       if ($('#ev-isfix', vEl)) $('#ev-isfix', vEl).onchange = function (e) { var lbl = $('#ev-fix-lbl', vEl); if (lbl) lbl.classList.toggle('is-on', !!e.target.checked); };
       if ($('#ev-save', vEl)) {
         $('#ev-save', vEl).onclick = function () {

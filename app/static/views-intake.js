@@ -824,6 +824,7 @@
           }
         };
         var refreshDraftAfterRestore = function (forceDirty) {
+          if (!intakeSheetState) return;
           var hasUnsaved = rows.some(function (rw) {
             if (!rw.existingId) return true;
             if (rw.dirtyFields && Object.keys(rw.dirtyFields).some(function (k) { return Boolean(rw.dirtyFields[k]); })) return true;

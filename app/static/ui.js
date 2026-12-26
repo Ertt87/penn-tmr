@@ -124,6 +124,10 @@
   function tag(text, title) {
     return text && text !== '—' ? '<span class="tag ' + cls(text) + '"' + (title ? ' title="' + esc(title) + '"' : '') + '>' + esc(nbsp(text)) + '</span>' : '';
   }
+  // Рядом может стоять красный CV (однородность), поэтому «В норме» уточняем: это про структуру.
+  function structTag(struct, title) {
+    return struct === 'В норме' ? '<span class="tag good"' + (title ? ' title="' + esc(title) + '"' : '') + '>Структура в норме</span>' : tag(struct, title);
+  }
   function cvClass(v, st) {
     return !T.isNum(v) ? '' : v <= st.p.cvTarget ? 'good' : v <= st.p.cvLimit ? 'warn' : 'bad';
   }
@@ -232,7 +236,7 @@
     }
     return '<a class="item" href="#/s/' + esc(encodeURIComponent(rec.id)) + '" title="' + esc(tipParts.join(' · ')) + '"><div><div class="item-title">' + esc(title) + '</div><div class="item-meta">' + esc(line2) +
       (rec.author ? ' · ' + esc(rec.author) : '') + '</div></div><div>' + right + '</div><div class="item-tags">' +
-      (c.n ? tag(c.struct, structTip) + (c.kind === 'TMR' ? tag(c.unif, unifTip) : '') + tag(c.sort, sortTip) : '<span class="tag" title="В замесе пока нет заполненных проб">нет проб</span>') + '</div></a>';
+      (c.n ? structTag(c.struct, structTip) + (c.kind === 'TMR' ? tag(c.unif, unifTip) : '') + tag(c.sort, sortTip) : '<span class="tag" title="В замесе пока нет заполненных проб">нет проб</span>') + '</div></a>';
   }
 
   var tipTimer = null;
@@ -312,6 +316,7 @@
     nbsp: nbsp,
     cls: cls,
     tag: tag,
+    structTag: structTag,
     cvClass: cvClass,
     options: options,
     bindSelect: bindSelect,

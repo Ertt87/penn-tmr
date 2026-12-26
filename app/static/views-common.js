@@ -876,10 +876,7 @@
       '<th class="row-act"><span class="sr-only">Действия</span></th></tr>';
   };
 
-  // Рядом может стоять красный CV (однородность), поэтому «В норме» уточняем: это про структуру.
-  C.structTag = function (struct, title) {
-    return struct === 'В норме' ? '<span class="tag good"' + (title ? ' title="' + esc(title) + '"' : '') + '>Структура в норме</span>' : tag(struct, title);
-  };
+  C.structTag = U.structTag;
 
   C.sessionTableRowHtml = function (r, st, calcOpt) {
     var s = r.data || {}, c = calcOpt || T.sessionCalc(s, st), encId = esc(encodeURIComponent(r.id));

@@ -89,7 +89,7 @@
         bSet.className = 'nav-badge is-bad';
         var bParts = [];
         if (peCnt > 0) bParts.push('отклонено при синхронизации: ' + peCnt);
-        if (qCnt > 0) bParts.push('в карантине: ' + qCnt);
+        if (qCnt > 0) bParts.push('отложенных правок: ' + qCnt);
         bSet.title = 'Проверьте Настройки — ' + bParts.join(', ');
         bSet.hidden = false;
       } else if (hasUpd) {
@@ -368,8 +368,10 @@
       var peAfter = S.pushErrors ? S.pushErrors() : [];
       if (peAfter.length > 0) {
         S.toast('Отклонено сервером записей: ' + peAfter.length + '. Подробности в Настройках.');
+      } else if (!S.state.online && S.state.serverError) {
+        S.toast('Компьютер фермы на связи, но ответил ошибкой ' + S.state.serverError + '. Записи хранятся в устройстве и уйдут позже. Если не проходит, перезапустите на нём программу.');
       } else if (!S.state.online) {
-        S.toast('Нет связи с компьютером фермы. Записи хранятся в устройстве и уйдут позже.');
+        S.toast('Нет связи с компьютером фермы. Проверьте, что он включён и это устройство в его сети. Записи хранятся в устройстве и уйдут позже.');
       } else if (S.state.outbox.length) {
         S.toast(S.state.lastPushError || 'Отправляю записи…');
       } else {

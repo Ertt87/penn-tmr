@@ -354,7 +354,7 @@
         var dmMain = tmrDm ? T.fix(tmrDm.dm, 1) + '\u00A0%' : '—';
         var dmSub = tmrDm ? (tmrDm.source === 'СВ кормов' ? 'СВ кормов · ' : 'из просева · ') + agoLabel(tmrDm.date) : 'не мерили';
 
-        var siftMain = tm ? nbsp(tm.calc.struct) : '—';
+        var siftMain = tm ? (tm.calc.struct === 'В норме' ? 'Структура в норме' : nbsp(tm.calc.struct)) : '—';
         var siftSub = tm ? ((tm.calc.unif !== '—' ? (T.isNum(tm.calc.worst) ? 'CV ' + T.fix(tm.calc.worst, 1) + '\u00A0% · ' : tm.calc.unif.toLowerCase() + ' · ') : '') + agoLabel(tm.rec.data.date)) : 'не сеяли';
         var siftCls = tm ? (cls(tm.calc.unif) === 'bad' || cls(tm.calc.struct) === 'bad' ? ' t-bad' : (cls(tm.calc.sort) === 'bad' ? ' t-warn' : '')) : '';
 
@@ -534,7 +534,7 @@
         title: (r.data.kind || 'TMR') + ' · ' + (r.data.group || 'без группы'),
         meta: T.ruDate(r.data.date) + ' · Просев (' + c.n + '\u00A0проб)' + (r.author ? ' · ' + r.author : ''),
         right: c.kind === 'TMR' && T.isNum(c.worst) ? '<span class="tag ' + cvClass(c.worst, st) + '">CV ' + T.fix(c.worst, 1) + '\u00A0%</span>' : '',
-        tags: tag(c.struct) + (c.kind === 'TMR' ? tag(c.unif) : '')
+        tags: C.structTag(c.struct) + (c.kind === 'TMR' ? tag(c.unif) : '')
       };
     });
     addRecent(dmRecs, function (r) {

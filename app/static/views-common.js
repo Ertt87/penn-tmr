@@ -876,6 +876,11 @@
       '<th class="row-act"><span class="sr-only">Действия</span></th></tr>';
   };
 
+  // Рядом может стоять красный CV (однородность), поэтому «В норме» уточняем: это про структуру.
+  C.structTag = function (struct, title) {
+    return struct === 'В норме' ? '<span class="tag good"' + (title ? ' title="' + esc(title) + '"' : '') + '>Структура в норме</span>' : tag(struct, title);
+  };
+
   C.sessionTableRowHtml = function (r, st, calcOpt) {
     var s = r.data || {}, c = calcOpt || T.sessionCalc(s, st), encId = esc(encodeURIComponent(r.id));
     var P = (st && st.p) || T.defaults().p;
@@ -952,7 +957,7 @@
       if (c.kind === 'TMR' && c.unif && c.unif !== '—') eParts.push('однородность: ' + c.unif.toLowerCase());
       if (c.sort) eParts.push(c.sort);
       evalTitle = eParts.join(' · ');
-      evalCell = '<div class="item-tags" style="margin-top:0">' + tag(c.struct, structTip) + (c.sort ? tag(c.sort, sortTip) : '') + '</div>';
+      evalCell = '<div class="item-tags" style="margin-top:0">' + C.structTag(c.struct, structTip) + (c.sort ? tag(c.sort, sortTip) : '') + '</div>';
     } else {
       evalTitle = 'В замесе пока нет заполненных проб';
       evalCell = '<span class="muted small">нет проб</span>';

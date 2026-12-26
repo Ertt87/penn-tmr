@@ -27,7 +27,7 @@
   var lastNavKey = 'home';
   var revertingHash = false;
   var renderSeq = 0;
-  var pendingRemoteRender = false;
+  var pendingRender = false;
   var TITLES = {
     home: 'Анализ кормления',
     add: 'Что внести — Анализ кормления',
@@ -161,7 +161,7 @@
 
   function render(fromRemote) {
     renderSeq++;
-    pendingRemoteRender = false;
+    pendingRender = false;
     V.flushEdit();
     U.hideChartTip();
     view.oninput = view.onclick = view.onkeydown = null;
@@ -267,7 +267,7 @@
 
   S.setOnRemote(function () {
     if (isEditingInView() || V.isDirty()) {
-      pendingRemoteRender = true;
+      pendingRender = true;
       S.toast('Пришли новые данные с другого устройства');
       return;
     }
@@ -275,9 +275,9 @@
   });
 
   view.addEventListener('focusout', function () {
-    if (!pendingRemoteRender) return;
+    if (!pendingRender) return;
     setTimeout(function () {
-      if (pendingRemoteRender && !isEditingInView() && !V.isDirty()) {
+      if (pendingRender && !isEditingInView() && !V.isDirty()) {
         render(true);
       }
     }, 0);
@@ -322,7 +322,10 @@
         if (nowWide !== lastWide) applyNavHighlight(lastNavKey);
         lastWide = nowWide;
         lastCols = nowCols;
-        if (/^#\/(group|trends|s|dm)(\/|$)/.test(location.hash)) render(true);
+        if (!/^#\/(group|trends|s|dm)(\/|$)/.test(location.hash)) return;
+        // Заполненную форму не перерисовываем: разметку подстроят стили, остальное — после сохранения или ухода.
+        if (isEditingInView() || V.isDirty()) pendingRender = true;
+        else render(true);
       }
     }, 200);
   });

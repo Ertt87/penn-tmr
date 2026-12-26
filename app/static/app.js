@@ -332,7 +332,12 @@
 
   document.getElementById('top-user').onclick = function () {
     if (!S.state.user) return;
-    if (confirm('Сменить пользователя «' + S.state.user + '»?')) {
+    // При несохранённой форме вопрос тот же, что при уходе с экрана.
+    var ask = V.isDirty()
+      ? 'Есть несохранённые данные. Уйти без сохранения и сменить пользователя «' + S.state.user + '»?'
+      : 'Сменить пользователя «' + S.state.user + '»?';
+    if (confirm(ask)) {
+      V.flushEdit();   // автосохранение просева — ещё под прежним именем
       S.state.user = '';
       S.LS.set('tmr.user', '');
       render(false);

@@ -62,26 +62,26 @@
           if (mixerEditIdx === i) {
             return '<div class="group-cfg-row is-editing"><div class="cfg-edit-row">' +
               '<input type="text" id="me-name" value="' + esc(m) + '" placeholder="Название миксера" aria-label="Название миксера">' +
-              '<input type="text" inputmode="decimal" id="me-vol" class="mixer-vol-inp" value="' + show(vol) + '" placeholder="м³" aria-label="Объём в м³">' +
-              '<input type="text" inputmode="numeric" id="me-max" class="mixer-vol-inp" value="' + show(maxKg) + '" placeholder="макс. кг" aria-label="Макс. загрузка в кг">' +
+              '<input type="text" inputmode="decimal" id="me-vol" data-num="Введите объём числом, например 18" class="mixer-vol-inp" value="' + show(vol) + '" placeholder="м³" aria-label="Объём в м³">' +
+              '<input type="text" inputmode="numeric" id="me-max" data-num="Введите кг числом, например 9000" class="mixer-vol-inp" value="' + show(maxKg) + '" placeholder="макс. кг" aria-label="Макс. загрузка в кг">' +
               '<div class="actions"><button class="btn btn-sm btn-primary" type="button" id="me-save">Сохранить</button><button class="btn btn-sm" type="button" id="me-cancel">Отмена</button></div>' +
               '</div></div>';
           }
           return '<div class="group-cfg-row"><span class="group-cfg-name">' + esc(m) + '</span>' +
-            '<div class="group-cfg-acts"><label class="mixer-vol-wrap"><input type="text" inputmode="decimal" class="mixer-vol-inp" data-mvol="' + esc(m) + '" value="' + show(vol) + '" placeholder="объём" aria-label="Объём ' + esc(m) + ' в м³"><span class="muted small">м³</span></label>' +
-            '<label class="mixer-vol-wrap"><input type="text" inputmode="numeric" class="mixer-vol-inp" data-mmax="' + esc(m) + '" value="' + show(maxKg) + '" placeholder="макс. кг" aria-label="Макс. загрузка ' + esc(m) + ' в кг"><span class="muted small">кг</span></label>' +
+            '<div class="group-cfg-acts"><label class="mixer-vol-wrap"><input type="text" inputmode="decimal" class="mixer-vol-inp" data-num="Введите объём числом, например 18" data-mvol="' + esc(m) + '" value="' + show(vol) + '" placeholder="объём" aria-label="Объём ' + esc(m) + ' в м³"><span class="muted small">м³</span></label>' +
+            '<label class="mixer-vol-wrap"><input type="text" inputmode="numeric" class="mixer-vol-inp" data-num="Введите кг числом, например 9000" data-mmax="' + esc(m) + '" value="' + show(maxKg) + '" placeholder="макс. кг" aria-label="Макс. загрузка ' + esc(m) + ' в кг"><span class="muted small">кг</span></label>' +
             '<button class="btn btn-sm" type="button" data-editmix="' + i + '">Изм.</button>' +
             '<button class="btn btn-sm btn-danger" type="button" data-rm="mixers:' + i + '" aria-label="Убрать ' + esc(m) + '">×</button></div></div>';
         }).join('') + '</div>' : '<p class="muted small" style="margin:0 0 10px">Добавьте вертикальные смесители, их объём (м³) и макс. загрузку (кг) — приложение рассчитает % загрузки бункера (макс. масса подтягивается и из Kepler).</p>') +
         '<div class="add-row" style="flex-wrap:wrap"><input type="text" id="m-add-inp" placeholder="Новый миксер…">' +
-        '<input type="text" inputmode="decimal" id="m-add-vol" class="mixer-vol-inp" placeholder="Объём, м³" aria-label="Объём нового миксера в м³">' +
-        '<input type="text" inputmode="numeric" id="m-add-max" class="mixer-vol-inp" placeholder="Макс. кг" aria-label="Макс. загрузка нового миксера в кг">' +
+        '<input type="text" inputmode="decimal" id="m-add-vol" data-num="Введите объём числом, например 18" class="mixer-vol-inp" placeholder="Объём, м³" aria-label="Объём нового миксера в м³">' +
+        '<input type="text" inputmode="numeric" id="m-add-max" data-num="Введите кг числом, например 9000" class="mixer-vol-inp" placeholder="Макс. кг" aria-label="Макс. загрузка нового миксера в кг">' +
         '<button class="btn" type="button" id="m-add-btn">Добавить</button></div>' +
         '<p class="small muted" style="margin:8px 0 0">Норма загрузки вертикальных миксеров: <b>40–85 %</b> (оптимум 60–85 %; &lt; 30 % недогруз, 30–40 % малый замес, 85–95 % на пределе, &gt; 95 % перегруз). Источники: ' + esc(T.VERTICAL_MIXER_FILL_SOURCE) + '.</p></div>';
     };
     var pFields = function (arr) {
       return '<div class="fields">' + arr.map(function (p) {
-        return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-p="' + p[0] + '" value="' + show(st.p[p[0]]) + '"></label>';
+        return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-num="" data-p="' + p[0] + '" value="' + show(st.p[p[0]]) + '"></label>';
       }).join('') + '</div>';
     };
     var P_SIFT = [['cvTarget', 'Цель CV, не более, %'], ['cvLimit', 'Допустимый CV, не более, %'], ['nMin', 'Минимум проб для оценки'], ['nRec', 'Рекомендуемое число проб'],
@@ -99,7 +99,7 @@
       ['refHeif12Min', 'Остатки (тёлки > 12 мес.), от, %'], ['refHeif12Max', 'Остатки (тёлки > 12 мес.), до, %']];
     var wFields = function (arr) {
       return '<div class="fields">' + arr.map(function (p) {
-        return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-w="' + p[0] + '" value="' + show(st.w[p[0]]) + '"></label>';
+        return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-num="" data-w="' + p[0] + '" value="' + show(st.w[p[0]]) + '"></label>';
       }).join('') + '</div>';
     };
     var W_RUM = [['rumTarget', 'Жвачка (дойные / сух / ≥ 9 м.), ≥, %'], ['rumMin', 'Жвачка (дойные / сух), тревога <, %'], ['rumCowsMin', 'Мин. коров для жвачки'],
@@ -151,9 +151,9 @@
               '<label class="field" id="ef-storage-wrap"' + (noSt ? ' hidden' : '') + '><span>Хранение</span><select id="ef-storage">' + T.DM_STORAGES.map(function (p) { return '<option value="' + p[0] + '"' + (p[0] === (f.storage || 'bunker') ? ' selected' : '') + '>' + esc(p[1]) + '</option>'; }).join('') + '</select></label>' +
               '<label class="field" id="ef-year-wrap"' + (isTmrFeed ? ' hidden' : '') + '><span>Год закладки</span><select id="ef-year">' + C.yearOptionsHtml(f.harvestYear, '— не указан —') + '</select></label>' +
               '<label class="field" id="ef-group-wrap"' + (!isTmrFeed ? ' hidden' : '') + '><span>Группа стада</span><select id="ef-group">' + options(st.groups, f.group || '', '— группа —') + '</select></label>' +
-              '<label class="field"><span>СВ в рационе (Kepler), %</span><input type="text" inputmode="decimal" id="ef-rat" value="' + show(f.rationDm) + '" placeholder="34,0"></label>' +
-              '<label class="field"><span>Своя норма от, %</span><input type="text" inputmode="decimal" id="ef-min" value="' + show(f.minDm) + '" placeholder="по Penn State"></label>' +
-              '<label class="field"><span>Своя норма до, %</span><input type="text" inputmode="decimal" id="ef-max" value="' + show(f.maxDm) + '" placeholder="по Penn State"></label></div>' +
+              '<label class="field"><span>СВ в рационе (Kepler), %</span><input type="text" inputmode="decimal" data-num="" id="ef-rat" value="' + show(f.rationDm) + '" placeholder="34,0"></label>' +
+              '<label class="field"><span>Своя норма от, %</span><input type="text" inputmode="decimal" data-num="" id="ef-min" value="' + show(f.minDm) + '" placeholder="по Penn State"></label>' +
+              '<label class="field"><span>Своя норма до, %</span><input type="text" inputmode="decimal" data-num="" id="ef-max" value="' + show(f.maxDm) + '" placeholder="по Penn State"></label></div>' +
               '<div class="actions" style="margin-top:10px"><button class="btn btn-sm btn-primary" type="button" id="ef-save">Сохранить</button><button class="btn btn-sm" type="button" id="ef-cancel">Отмена</button></div></div></div>';
           }
           var stLabel = isTmrFeed ? (f.group ? 'готовый TMR · ' + f.group : 'готовый TMR') : (f.crop === 'Дроблёная солома' ? 'сухой корм' : (T.DM_STORAGE_LABEL[f.storage] || f.storage));
@@ -171,9 +171,9 @@
         '<label class="field" id="nf-storage-wrap"><span>Хранение</span><select id="nf-storage">' + T.DM_STORAGES.map(function (p) { return '<option value="' + p[0] + '">' + esc(p[1]) + '</option>'; }).join('') + '</select></label>' +
         '<label class="field" id="nf-year-wrap"><span>Год закладки</span><select id="nf-year">' + C.yearOptionsHtml(new Date().getFullYear(), '— не указан —') + '</select></label>' +
         '<label class="field" id="nf-group-wrap" hidden><span>Группа стада</span><select id="nf-group">' + options(st.groups, st.groups[0] || '', '— группа —') + '</select></label>' +
-        '<label class="field"><span>СВ в рационе (Kepler), %</span><input type="text" inputmode="decimal" id="nf-rat" placeholder="34,0"></label>' +
-        '<label class="field"><span>Своя норма от, %</span><input type="text" inputmode="decimal" id="nf-min" placeholder="по Penn State"></label>' +
-        '<label class="field"><span>Своя норма до, %</span><input type="text" inputmode="decimal" id="nf-max" placeholder="по Penn State"></label></div>' +
+        '<label class="field"><span>СВ в рационе (Kepler), %</span><input type="text" inputmode="decimal" data-num="" id="nf-rat" placeholder="34,0"></label>' +
+        '<label class="field"><span>Своя норма от, %</span><input type="text" inputmode="decimal" data-num="" id="nf-min" placeholder="по Penn State"></label>' +
+        '<label class="field"><span>Своя норма до, %</span><input type="text" inputmode="decimal" data-num="" id="nf-max" placeholder="по Penn State"></label></div>' +
         '<div class="actions" style="margin-top:10px"><button class="btn btn-primary" type="button" id="nf-add">Добавить корм</button></div></details></div>';
       tabBodyHtml = '<div class="grid cols-2">' + groupsCardHtml() + mixersCardHtml() + '</div>' +
         feedsHtml +
@@ -231,7 +231,7 @@
           }).join('') + '</tr>';
         }).join('') + '</tbody></table></div>' +
         '<details class="more"><summary>Изменить «свои нормы»</summary><div class="fields" style="margin-top:10px">' + T.SIEVES.map(function (s, i) {
-          return '<label class="field"><span>' + s + ', от</span><input type="text" inputmode="decimal" data-own="' + (2 * i) + '" value="' + show(own[2 * i]) + '"></label><label class="field"><span>' + s + ', до</span><input type="text" inputmode="decimal" data-own="' + (2 * i + 1) + '" value="' + show(own[2 * i + 1]) + '"></label>';
+          return '<label class="field"><span>' + s + ', от</span><input type="text" inputmode="decimal" data-num="" data-own="' + (2 * i) + '" value="' + show(own[2 * i]) + '"></label><label class="field"><span>' + s + ', до</span><input type="text" inputmode="decimal" data-num="" data-own="' + (2 * i + 1) + '" value="' + show(own[2 * i + 1]) + '"></label>';
         }).join('') + '</div></details>' +
         '<details class="more"><summary>Нормы для объёмистых кормов и дроблёной соломы</summary><div class="tbl-wrap" tabindex="0" role="region" aria-label="Нормы для объёмистых кормов" style="margin-top:10px"><table><thead><tr><th>Вид корма</th>' + T.SIEVES.map(function (s) { return '<th>' + s + ', %</th>'; }).join('') + '</tr></thead><tbody>' +
         Object.keys(st.forage).map(function (k) {
@@ -253,7 +253,7 @@
         '<div class="card"><h2>Контроль СВ кормов <small>Penn State Extension</small></h2>' +
         '<div class="fields fields-3">' +
         [['adjThr', 'Порог обновления СВ в Kepler, ±п.п.'], ['repDiffMax', 'Макс. разброс повторностей, п.п.'], ['remindDays', 'Напоминать о замере через, дн.']].map(function (p) {
-          return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-dmcfg="' + p[0] + '" value="' + show(st.dm[p[0]]) + '"></label>';
+          return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-num="" data-dmcfg="' + p[0] + '" value="' + show(st.dm[p[0]]) + '"></label>';
         }).join('') + '</div>' +
         '<details class="more"><summary>Справочная таблица норм СВ (Penn State Extension)</summary><div class="tbl-wrap" tabindex="0" role="region" aria-label="Справочная таблица норм СВ" style="margin-top:10px"><table><thead><tr><th class="l">Корм / культура</th><th>Траншея / курган</th><th>Рукав</th><th>Рулоны в плёнке</th></tr></thead><tbody>' +
         '<tr><td class="l">Кукурузный силос</td><td>30–35\u00A0%</td><td>30–40\u00A0%</td><td>—</td></tr>' +
@@ -273,7 +273,7 @@
         [['topMax', 'Верхнее (дойные / мол. 3–9), ≤, %'], ['topFreshMax', 'Верхнее (новотел), ≤, %'], ['topDryMax', 'Верхнее (сух / тёлки ≥ 9), ≤, %'],
           ['midMax', 'Среднее (дойные / новотел), ≤, %'], ['midDryMax', 'Среднее (сух 1 / тёлки ≥ 9), ≤, %'],
           ['botMin', 'Нижнее сито, ≥, %'], ['starchMax', 'Крахмал, ориентир до, %'], ['lagDays', 'Корм за сколько дней']].map(function (p) {
-          return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-m="' + p[0] + '" value="' + show(st.m[p[0]]) + '"></label>';
+          return '<label class="field"><span>' + p[1] + '</span><input type="text" inputmode="decimal" data-num="" data-m="' + p[0] + '" value="' + show(st.m[p[0]]) + '"></label>';
         }).join('') + '</div><div class="cfg-subhead">Подписи сит</div><div class="fields fields-3">' +
         [0, 1, 2].map(function (i) { return '<label class="field"><span>' + ['Верхнее', 'Среднее', 'Нижнее'][i] + ' сито: подпись</span><input type="text" data-msieve="' + i + '" value="' + esc(st.m.sieves[i] || '') + '"></label>'; }).join('') + '</div>' +
         '<p class="small muted" style="margin:10px 0 0">Стандарт Nasco Digestion Analyzer: 4,76 мм (3/16"), 3,18 мм (1/8"), 1,59 мм (1/16"). Дойные: верх ≤ 10 %, среднее ≤ 20 %, низ ≥ 50 %; новотельные: верх ≤ 20 %; сухостой 1 и тёлки ≥ 9 мес.: верх ≤ 15 %, среднее ≤ 25 %; сухостой 2: верх ≤ 15 %, среднее ≤ 20 %.</p></div></details>' +
@@ -439,11 +439,14 @@
       };
     }
 
+    // Непонятный текст («12O») не сохраняем и не подменяем: поле краснеет, прежнее значение остаётся в настройках.
+    var badNum = function (inp) { return U.stopOnBadNum(inp.parentNode); };
     var put = function (fn) { var s2 = S.settings(); fn(s2); S.saveSettings(s2); if (root.App && root.App.updateBadges) root.App.updateBadges(); };
     if ($('#who')) $('#who').onclick = function () { S.state.user = ''; S.LS.set('tmr.user', ''); if (root.App && root.App.render) root.App.render(); };
     if ($('#norm')) $('#norm').onchange = function (e) { put(function (s2) { s2.activeNorm = e.target.value; }); viewSettings(); S.toast('Нормы: ' + e.target.value); };
     $$('[data-own]', vEl).forEach(function (inp) {
       inp.onchange = function () {
+        if (badNum(inp)) return;
         var idx = +inp.dataset.own, v = num(inp.value);
         if (v !== null && (v < 0 || v > 100)) { S.toast('Норма должна быть от 0 до 100 %'); inp.value = show(st.normSets['TMR — свои нормы'][idx]); return; }
         put(function (s2) { s2.normSets['TMR — свои нормы'][idx] = v; });
@@ -452,6 +455,7 @@
     });
     $$('[data-p]', vEl).forEach(function (inp) {
       inp.onchange = function () {
+        if (badNum(inp)) return;
         var key = inp.dataset.p, v = num(inp.value), curP = S.settings().p;
         if (v === null || v < 0) { S.toast('Нужно число не меньше 0'); inp.value = show(curP[key]); return; }
         if (key === 'nMin' && v < 2) { S.toast('Минимум проб не может быть меньше 2'); inp.value = show(curP[key]); return; }
@@ -472,6 +476,7 @@
     });
     $$('[data-m]', vEl).forEach(function (inp) {
       inp.onchange = function () {
+        if (badNum(inp)) return;
         var key = inp.dataset.m, v = num(inp.value), curM = S.settings().m;
         if (v === null || v < 0) { S.toast('Нужно число не меньше 0'); inp.value = show(curM[key]); return; }
         if (/^(topMax|topFreshMax|topDryMax|midMax|midDryMax|botMin|starchMax)$/.test(key) && v > 100) { S.toast('Доля не может быть больше 100 %'); inp.value = show(curM[key]); return; }
@@ -485,6 +490,7 @@
     });
     $$('[data-w]', vEl).forEach(function (inp) {
       inp.onchange = function () {
+        if (badNum(inp)) return;
         var key = inp.dataset.w, v = num(inp.value), curW = S.settings().w;
         if (v === null || v < 0) { S.toast('Нужно число не меньше 0'); inp.value = show(curW[key]); return; }
         if (/^(rumTarget|rumMin|rumFreshTarget|rumFreshMin|rumHeif3Target|rumHeif3Min|rumHeif6Target|rumHeif6Min|looseMax|looseFreshMax|spreadThr)$/.test(key) && v > 100) { S.toast('Процент должен быть от 0 до 100'); inp.value = show(curW[key]); return; }
@@ -504,6 +510,7 @@
     });
     $$('[data-dmcfg]', vEl).forEach(function (inp) {
       inp.onchange = function () {
+        if (badNum(inp)) return;
         var key = inp.dataset.dmcfg, v = num(inp.value), curD = S.settings().dm;
         if (v === null || v <= 0) { S.toast('Нужно число больше 0'); inp.value = show(curD[key]); return; }
         if ((key === 'adjThr' || key === 'repDiffMax') && v > 20) { S.toast('Укажите значение до 20 п.п.'); inp.value = show(curD[key]); return; }
@@ -542,6 +549,7 @@
       syncEf();
       $('#ef-cancel').onclick = function () { feedEditIdx = -1; viewSettings(); };
       $('#ef-save').onclick = function () {
+        if (U.stopOnBadNum($('#ef-rat').closest('.dm-feed-edit'))) return;
         var crop = $('#ef-crop').value;
         var isTmr = crop === 'Готовый TMR';
         var noStorage = isTmr || crop === 'Дроблёная солома';
@@ -589,6 +597,7 @@
     }
     if ($('#nf-add')) {
       $('#nf-add').onclick = function () {
+        if (U.stopOnBadNum($('#nf-add').closest('details'))) return;
         var crop = $('#nf-crop').value;
         var isTmr = crop === 'Готовый TMR';
         var noStorage = isTmr || crop === 'Дроблёная солома';
@@ -645,6 +654,7 @@
     }
     $$('[data-mvol]', vEl).forEach(function (inp) {
       inp.onchange = function () {
+        if (badNum(inp)) return;
         var m = inp.dataset.mvol, raw = inp.value.trim(), v = raw ? num(raw) : null;
         if (raw && (v === null || v <= 0 || v > 200)) {
           S.toast('Объём миксера должен быть от 0,1 до 200 м³');
@@ -658,6 +668,7 @@
     });
     $$('[data-mmax]', vEl).forEach(function (inp) {
       inp.onchange = function () {
+        if (badNum(inp)) return;
         var m = inp.dataset.mmax, raw = inp.value.trim(), v = raw ? num(raw) : null;
         if (raw && (v === null || v <= 0 || v > 100000)) {
           S.toast('Макс. загрузка должна быть от 1 до 100 000 кг');
@@ -675,6 +686,7 @@
     if ($('#me-save')) {
       var origMix = st.mixers[mixerEditIdx];
       var saveMixEdit = function () {
+        if (U.stopOnBadNum($('#me-save').closest('.cfg-edit-row'))) return;
         var raw = $('#me-vol').value.trim(), vol = raw ? num(raw) : null;
         if (raw && (vol === null || vol <= 0 || vol > 200)) {
           S.toast('Объём миксера должен быть от 0,1 до 200 м³'); return;
@@ -697,6 +709,7 @@
     }
     if ($('#m-add-inp')) {
       var addMixer = function () {
+        if (U.stopOnBadNum($('#m-add-btn').closest('.add-row'))) return;
         var v = ($('#m-add-inp').value || '').trim();
         if (!v) return;
         var raw = $('#m-add-vol').value.trim(), vol = raw ? num(raw) : null;

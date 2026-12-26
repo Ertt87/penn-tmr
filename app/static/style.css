@@ -540,6 +540,11 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
 .toast { position: fixed; left: 50%; bottom: calc(var(--nav-h) + 76px); transform: translate(-50%, 20px); background: var(--ink); color: #fff; padding: 11px 18px; border-radius: 12px;
   font-size: 14.5px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 60; max-width: 92vw; text-align: center; }
 .toast.is-on { opacity: 1; transform: translate(-50%, 0); }
+/* Телефон: сообщение во всю ширину и поверх шапки — так оно не ложится на кнопки «Отменить», «Вернуть» и нижнюю панель. */
+@media (max-width: 899px) {
+  .toast { left: 12px; right: 12px; top: 6px; bottom: auto; max-width: none; transform: translateY(-20px); box-shadow: 0 6px 18px rgba(0, 0, 0, .35); border: 1px solid rgba(255, 253, 247, .3); }
+  .toast.is-on { transform: translateY(0); }
+}
 
 /* ---------- диагностика МТФ и кормоцех Kepler ---------- */
 .diag-sec { margin-bottom: 16px; }

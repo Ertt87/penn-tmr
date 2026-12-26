@@ -48,6 +48,8 @@
     inp.setSelectionRange(keep.from, keep.to);
   }
 
+  var SINGLE_DRAFT = 'tmr.intakeDraft';
+
   function setIntakeMode(m) {
     if (/^(sheet|refs|single)$/.test(m)) {
       intakeMode = m;
@@ -401,7 +403,7 @@
       };
     };
 
-    var cur = null, openedRev, dmManual = false, headsManual = false, origHeads = null, origFed = null, headsTouched = false, fedTouched = false, prefill = null, tmrDmInfo = null;
+    var cur = null, openedRev, dmManual = false, headsManual = false, origHeads = null, origFed = null, headsTouched = false, fedTouched = false, prefill = null, tmrDmInfo = null, draft = null;
     if (gridMode) {
       var targetDate = C.getWorkDate('intake');
       if (!intakeSheetState || intakeSheetState.date !== targetDate || (!C.dirtyForm && !intakeSheetState.restoredDraft && intakeSheetState.dbSig !== intakeDaySig(targetDate))) {
@@ -412,10 +414,18 @@
       C.dirtyForm = Boolean(C.dirtyForm || (intakeSheetState && intakeSheetState.restoredDraft));
     } else {
       openedRev = intakeEdit ? S.revOf(intakeEdit) : undefined;
-      cur = intakeEdit ? Object.assign({}, S.state.recs[intakeEdit].data) : { date: C.getWorkDate('intake'), group: S.state.lastGroup || '' };
+      draft = intakeEdit ? null : S.LS.get(SINGLE_DRAFT, null);
+      if (draft && !draft.cur) draft = null;
+      cur = intakeEdit ? Object.assign({}, S.state.recs[intakeEdit].data) : (draft ? draft.cur : { date: C.getWorkDate('intake'), group: S.state.lastGroup || '' });
       cur.stage = T.groupTypeFor(cur.group, st);
       dmManual = Boolean(intakeEdit && T.isNum(cur.dm));
       headsManual = Boolean(intakeEdit && T.isNum(cur.heads));
+      if (draft) {
+        dmManual = Boolean(draft.dmManual);
+        headsManual = Boolean(draft.headsManual);
+        headsTouched = Boolean(draft.headsTouched);
+        fedTouched = Boolean(draft.fedTouched);
+      }
       origHeads = intakeEdit ? cur.heads : null;
       origFed = intakeEdit ? cur.fed : null;
       tmrDmInfo = function () {
@@ -441,8 +451,20 @@
         }
       };
       prefill(false);
-      C.dirtyForm = false;
+      C.dirtyForm = Boolean(draft);
     }
+    var ownDraft = Boolean(draft);
+    // Признак несохранённого и черновик «Одной группы». Подставленные программой голов и СВ черновика не создают.
+    var changed = function () {
+      C.dirtyForm = true;
+      if (intakeEdit) return;
+      var has = [cur.fed, cur.ref, cur.refdm, cur.batchKg, cur.mixerFillPct, cur.milk].some(T.isNum) ||
+        Boolean(cur.refNone || cur.mixer || String(cur.comment || '').trim()) ||
+        (headsManual && T.isNum(cur.heads)) || (dmManual && T.isNum(cur.dm));
+      if (has) S.LS.set(SINGLE_DRAFT, { cur: cur, dmManual: dmManual, headsManual: headsManual, headsTouched: headsTouched, fedTouched: fedTouched });
+      else if (ownDraft) S.LS.set(SINGLE_DRAFT, null);
+      ownDraft = has;
+    };
 
     // Остатки по группе решены: внесена масса или отмечено «не взвешивали».
     var refDone = function (rw) { return T.isNum(rw.ref) || rw.refNone === true; };
@@ -496,6 +518,7 @@
         '<div class="card" id="i-list-card"></div></div>';
     } else {
       vEl.innerHTML = '<div class="fade-in">' + headHtml +
+        (draft ? U.draftBanner('i-draft', (cur.group || 'группа не выбрана') + ' за ' + T.ruDate(cur.date)) : '') +
         '<div class="grid cols"><div><div class="card"><h2>' + (intakeEdit ? 'Правка записи' : 'Новая запись') + '</h2><div class="fields">' +
         '<label class="field"><span>Дата</span><input type="date" id="i-date" value="' + esc(cur.date) + '"></label>' +
         '<div class="field"><div class="field-top"><span>Группа</span><span class="muted small" id="i-gtype-info">' + esc(C.groupTypeBadge(cur.group, st, 'intake')) + '</span></div><select id="i-group" aria-label="Группа">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></div>' +
@@ -1995,14 +2018,13 @@
       dmManual = false;
       var inp = $('[data-i="dm"]', vEl);
       if (inp) { inp.value = show(cur.dm); numError(inp, ''); }
-      C.dirtyForm = true;
+      changed();
       live();
       S.toast('СВ из TMR: ' + T.fmt(info.dm, 1) + ' % (' + T.ruDate(info.date) + ')');
     };
     $('#i-date').onchange = function (e) {
       cur.date = e.target.value;
       if (!intakeEdit && cur.date) C.setWorkDate('intake', cur.date);
-      C.dirtyForm = true;
       if (!intakeEdit && (!dmManual || !headsManual)) {
         prefill(true);
         if (!headsManual) {
@@ -2014,13 +2036,14 @@
           if (dmInp) dmInp.value = show(cur.dm);
         }
       }
+      changed();
       updateTmrDmBtn();
       live();
     };
     bindSelect($('#i-group'), 'groups', function (v) {
       cur.group = v; S.state.lastGroup = v; S.LS.set('tmr.lastGroup', v);
-      C.dirtyForm = true;
       prefill(true);
+      changed();
       paintGroupType();
       if (!headsManual) {
         var hInp = $('[data-i="heads"]', vEl);
@@ -2048,8 +2071,8 @@
     if ($('#i-mixer')) {
       bindSelect($('#i-mixer'), 'mixers', function (v) {
         cur.mixer = v;
-        C.dirtyForm = true;
         syncSingleMixerPct();
+        changed();
         live();
       });
     }
@@ -2065,7 +2088,7 @@
       paintRefNone(!cur.refNone);
       var rInp = $('[data-i="ref"]', vEl);
       if (rInp && cur.refNone) { rInp.value = ''; numError(rInp, ''); }
-      C.dirtyForm = true;
+      changed();
       live();
     };
     $$('[data-i]', vEl).forEach(function (inp) {
@@ -2096,11 +2119,11 @@
           delete cur.fedEstimatedNote;
         }
         if (key === 'batchKg') syncSingleMixerPct();
-        C.dirtyForm = true;
+        changed();
         live();
       };
     });
-    $('#i-comment').oninput = function (e) { cur.comment = e.target.value; C.dirtyForm = true; };
+    $('#i-comment').oninput = function (e) { cur.comment = e.target.value; changed(); };
     $('#i-save').onclick = function () {
       var badInp = $$('[data-i]', vEl).filter(function (inp) { return readNum(inp, inp.dataset.i) === undefined; })[0];
       if (badInp) {
@@ -2142,6 +2165,7 @@
         if (!dmManual) auto.dm = cur.dm;
       }
       S.save({ id: id, kind: 'intake', data: cur, rev: openedRev, base: auto });
+      if (!intakeEdit) S.LS.set(SINGLE_DRAFT, null);
       pruneSheetDraftGroup(cur.date, cur.group);
       intakeSheetState = null;
       intakeEdit = null;
@@ -2156,6 +2180,12 @@
       pruneSheetDraftGroup(cur.date, cur.group);
       intakeSheetState = null;
       intakeEdit = null; C.dirtyForm = false; viewIntake();
+    };
+    if ($('#i-draft-del')) $('#i-draft-del').onclick = function () {
+      if (!confirm('Удалить черновик записи?')) return;
+      S.LS.set(SINGLE_DRAFT, null);
+      C.dirtyForm = false;
+      viewIntake();
     };
     if ($('#i-jump')) $('#i-jump').onclick = function () { var c = $('#i-list-card'); if (c) c.scrollIntoView({ behavior: 'smooth' }); };
     renderList();

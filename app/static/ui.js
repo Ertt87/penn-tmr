@@ -31,6 +31,11 @@
     }
     el.textContent = msg;
   }
+  // Полоска «это черновик»: что восстановлено и кнопка удаления (id кнопки — id + '-del').
+  function draftBanner(id, what) {
+    return '<div class="warn-inline" id="' + id + '" style="margin-top:0;margin-bottom:14px"><span>Восстановлен черновик: <b>' + esc(what) +
+      '</b>. Он ещё не сохранён.</span><button class="btn btn-sm" type="button" id="' + id + '-del">Удалить черновик</button></div>';
+  }
   var show = function (v) { return T.isNum(v) ? String(v).replace('.', ',') : ''; };
 
   // Числовые поля форм помечены data-num (значение атрибута — своя подсказка). Непонятный текст («12O», «80+»)
@@ -270,6 +275,7 @@
     esc: esc,
     num: num,
     numError: numError,
+    draftBanner: draftBanner,
     fieldNum: fieldNum,
     setNum: setNum,
     isBadNum: isBadNum,

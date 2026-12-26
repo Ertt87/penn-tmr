@@ -9,6 +9,7 @@
 
   var walkEdit = null, walkLimit = 10, walkLastSavedGroup = '', walkPresetGroup = '';
   var manureEdit = null, manureLimit = 10, manureLastSavedGroup = '', manurePresetGroup = '', manureFormGroup = '';
+  var MANURE_DRAFT = 'tmr.manureDraft';
   function setWalkGroup(g) { walkPresetGroup = g || ''; }
   function setManureGroup(g) { manurePresetGroup = g || ''; }
   C.onReset(function () { walkEdit = null; walkPresetGroup = ''; manureEdit = null; manurePresetGroup = ''; manureFormGroup = ''; });
@@ -490,13 +491,30 @@
     if (C.filters.manure && groupsSeen.indexOf(C.filters.manure) < 0) C.filters.manure = '';
 
     // manureFormGroup держит группу формы до ухода с экрана: после сохранения и при перерисовке она не меняется на прежнюю.
+    var preset = manurePresetGroup;
     var initGroup = manurePresetGroup || manureFormGroup || S.state.lastGroup || '';
     manurePresetGroup = '';
-    if (!manureEdit) manureFormGroup = initGroup;
-    var cur = manureEdit ? JSON.parse(JSON.stringify(S.state.recs[manureEdit].data)) : { date: C.getWorkDate('manure'), group: initGroup, w: [null, null, null], marks: {} };
+    var draft = manureEdit ? null : S.LS.get(MANURE_DRAFT, null);
+    if (draft && !Array.isArray(draft.w)) draft = null;
+    // Черновик другой группы в выбранную не подставляем.
+    if (draft && preset && draft.group !== preset &&
+        !confirm('Есть черновик промывки: группа «' + (draft.group || 'не выбрана') + '» за ' + T.ruDate(draft.date) +
+          '. Продолжить его? «Отмена» — новая запись, черновик заменится, когда начнёте ввод.')) draft = null;
+    if (!manureEdit) manureFormGroup = draft ? draft.group : initGroup;
+    var cur = manureEdit ? JSON.parse(JSON.stringify(S.state.recs[manureEdit].data)) : (draft || { date: C.getWorkDate('manure'), group: initGroup, w: [null, null, null], marks: {} });
     var openedRev = manureEdit ? S.revOf(manureEdit) : undefined;
     cur.w = cur.w || [null, null, null]; cur.marks = cur.marks || {};
-    C.dirtyForm = false;
+    C.dirtyForm = Boolean(draft);
+    var ownDraft = Boolean(draft);
+    var changed = function () {
+      C.dirtyForm = true;
+      if (manureEdit) return;
+      var has = cur.w.some(T.isNum) || T.isNum(cur.cows) || T.isNum(cur.starch) || Boolean(String(cur.comment || '').trim()) ||
+        Object.keys(cur.marks).some(function (k) { return cur.marks[k]; });
+      if (has) S.LS.set(MANURE_DRAFT, cur);
+      else if (ownDraft) S.LS.set(MANURE_DRAFT, null);
+      ownDraft = has;
+    };
 
     var savedBanner = manureLastSavedGroup
       ? '<div class="insight good" style="margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">' +
@@ -511,6 +529,7 @@
         (recs.length ? '<button class="btn btn-sm only-phone" type="button" id="m-jump">К записям ↓</button>' : '') +
         (activeGroupLink ? '<a class="btn" href="#/group/' + encodeURIComponent(activeGroupLink) + '">Общая картина по группе</a>' : '') + '</div>' : '') + '</div>' +
       savedBanner +
+      (draft ? U.draftBanner('m-draft', 'промывка, ' + (cur.group || 'группа не выбрана') + ' за ' + T.ruDate(cur.date)) : '') +
       '<div class="grid cols"><div><div class="card"><h2>' + (manureEdit ? 'Правка записи' : 'Новая промывка') + '</h2><div class="fields">' +
       '<label class="field"><span>Дата</span><input type="date" id="m-date" value="' + esc(cur.date) + '"></label>' +
       '<div class="field"><div class="field-top"><span>Группа</span><span class="muted small" id="m-gtype-info">' + esc(C.groupTypeBadge(cur.group, st, 'manure')) + '</span></div><select id="m-group" aria-label="Группа">' + options(st.groups, cur.group, '— группа —', 'новая группа') + '</select></div>' +
@@ -584,6 +603,7 @@
       if (!manureEdit && cur.date) C.setWorkDate('manure', cur.date);
       if (same && manureEdit) { same.deleted = true; S.save(same); }
       S.save({ id: id, kind: 'manure', data: cur, rev: openedRev });
+      if (!manureEdit) S.LS.set(MANURE_DRAFT, null);
       manureEdit = null;
       C.dirtyForm = false;
       S.toast('Сохранено');
@@ -596,19 +616,19 @@
       }
     };
 
-    $('#m-date').onchange = function (e) { cur.date = e.target.value; if (!manureEdit && cur.date) C.setWorkDate('manure', cur.date); C.dirtyForm = true; live(); };
+    $('#m-date').onchange = function (e) { cur.date = e.target.value; if (!manureEdit && cur.date) C.setWorkDate('manure', cur.date); changed(); live(); };
     bindSelect($('#m-group'), 'groups', function (v) {
       cur.group = v; S.state.lastGroup = v; S.LS.set('tmr.lastGroup', v);
       if (!manureEdit) manureFormGroup = v;
       var mInfo = $('#m-gtype-info');
       if (mInfo) mInfo.textContent = C.groupTypeBadge(v, S.settings(), 'manure');
-      C.dirtyForm = true; live();
+      changed(); live();
     });
-    $('#m-cows').oninput = function (e) { cur.cows = U.fieldNum(e.target, cur.cows); C.dirtyForm = true; live(); };
-    $('#m-starch').oninput = function (e) { cur.starch = U.fieldNum(e.target, cur.starch); C.dirtyForm = true; live(); };
-    $('#m-comment').oninput = function (e) { cur.comment = e.target.value; C.dirtyForm = true; };
+    $('#m-cows').oninput = function (e) { cur.cows = U.fieldNum(e.target, cur.cows); changed(); live(); };
+    $('#m-starch').oninput = function (e) { cur.starch = U.fieldNum(e.target, cur.starch); changed(); live(); };
+    $('#m-comment').oninput = function (e) { cur.comment = e.target.value; changed(); };
     $$('[data-w]', vEl).forEach(function (inp, k, arr) {
-      inp.oninput = function () { cur.w[+inp.dataset.w] = U.fieldNum(inp, cur.w[+inp.dataset.w]); C.dirtyForm = true; live(); };
+      inp.oninput = function () { cur.w[+inp.dataset.w] = U.fieldNum(inp, cur.w[+inp.dataset.w]); changed(); live(); };
       inp.onkeydown = function (e) {
         if (e.key === 'Enter') {
           e.preventDefault();
@@ -618,7 +638,7 @@
       };
     });
     $$('[data-mark]', vEl).forEach(function (cb) {
-      cb.onchange = function () { cur.marks[cb.dataset.mark] = cb.checked; cb.parentNode.classList.toggle('is-on', cb.checked); C.dirtyForm = true; live(); };
+      cb.onchange = function () { cur.marks[cb.dataset.mark] = cb.checked; cb.parentNode.classList.toggle('is-on', cb.checked); changed(); live(); };
     });
     $('#m-save').onclick = function () { submitManure(false); };
     $('#m-save-go').onclick = function () { submitManure(true); };
@@ -627,6 +647,12 @@
       if (!confirm('Удалить промывку?')) return;
       var r = S.state.recs[manureEdit]; r.deleted = true; S.save(r);
       manureEdit = null; C.dirtyForm = false; viewManure();
+    };
+    if ($('#m-draft-del')) $('#m-draft-del').onclick = function () {
+      if (!confirm('Удалить черновик промывки?')) return;
+      S.LS.set(MANURE_DRAFT, null);
+      C.dirtyForm = false;
+      viewManure();
     };
     if ($('#m-jump')) $('#m-jump').onclick = function () { var c = $('#m-list-card'); if (c) c.scrollIntoView({ behavior: 'smooth' }); };
     renderList();

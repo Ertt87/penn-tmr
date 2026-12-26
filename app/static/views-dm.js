@@ -6,8 +6,11 @@
   var todayIso = U.todayIso, shortDate = U.shortDate, uid = U.uid;
   var tag = U.tag, options = U.options, bindSelect = U.bindSelect;
 
-  var dmEdit = null, dmLimit = 10, dmBoardFilter = 'all';
-  C.onReset(function () { dmEdit = null; });
+  var dmEdit = null, dmLimit = 10, dmBoardFilter = 'all', dmPreset = '';
+  C.onReset(function () { dmEdit = null; dmPreset = ''; });
+  // Корм из адреса (#/dm/<корм>): черновик другого корма в него не подставляем.
+  function setDmPreset(f) { dmPreset = f || ''; }
+  var DRAFT = 'tmr.dmDraft';
 
   function viewDm() {
     if (C.pendingEdit.kind === 'dm') { dmEdit = C.pendingEdit.id; C.pendingEdit = { kind: '', id: '' }; }
@@ -29,6 +32,15 @@
     if (C.filters.dm && allFilterFeeds.indexOf(C.filters.dm) < 0) C.filters.dm = '';
 
     var cur, openedRev;
+    var defTare = T.isNum(S.state.lastTare) && S.state.lastTare > 0 ? S.state.lastTare : null;
+    var preset = dmPreset;
+    dmPreset = '';
+    var saved = dmEdit ? null : S.LS.get(DRAFT, null);
+    var draft = saved && saved.cur && Array.isArray(saved.cur.reps) && saved.cur.reps.length ? saved : null;
+    if (draft && preset && draft.cur.feed !== preset &&
+        !confirm('Есть черновик замера СВ: «' + (draft.cur.feed || 'корм не выбран') + '» за ' + T.ruDate(draft.cur.date) +
+          '. Продолжить его? «Отмена» — новый замер, черновик заменится, когда начнёте ввод.')) draft = null;
+    var rationTyped = Boolean(draft && draft.ration);
     if (dmEdit) {
       cur = JSON.parse(JSON.stringify(S.state.recs[dmEdit].data));
       openedRev = S.revOf(dmEdit);
@@ -44,11 +56,13 @@
       }
       cur.reps = Array.isArray(cur.reps) && cur.reps.length ? cur.reps : [{ tare: null, wet: null, dry: null }];
       cur.tags = cur.tags || {};
+    } else if (draft) {
+      cur = draft.cur;
+      cur.tags = cur.tags || {};
     } else {
       var fCfg = C.filters.dm ? S.findFeed(C.filters.dm) : null;
       var fLast = C.filters.dm ? recs.filter(function (r) { return r.data.feed === C.filters.dm; })[0] : null;
       var startTmr = Boolean(C.filters.dm && ((fCfg && fCfg.crop === 'Готовый TMR') || (fLast && fLast.data.crop === 'Готовый TMR') || isTmrFeed(C.filters.dm)));
-      var defTare = T.isNum(S.state.lastTare) && S.state.lastTare > 0 ? S.state.lastTare : null;
       if (startTmr) {
         var initGrp = (fCfg && fCfg.group) || (fLast && fLast.data.group) || tmrGroupFromName(C.filters.dm) || S.state.lastGroup || st.groups[0] || '';
         var tmrName = initGrp ? ('TMR · ' + initGrp) : '';
@@ -88,7 +102,19 @@
         };
       }
     }
-    C.dirtyForm = false;
+    C.dirtyForm = Boolean(draft);
+    var ownDraft = Boolean(draft);
+    // Черновик — только то, что ввёл человек: выбранные корм, дата и подставленная тара черновика не создают.
+    var saveDmDraft = function () {
+      if (dmEdit) return;
+      var has = cur.reps.some(function (r) { return T.isNum(r.wet) || T.isNum(r.dry) || (T.isNum(r.tare) && r.tare !== defTare); }) ||
+        T.isNum(cur.dm) || (rationTyped && T.isNum(cur.rationDm)) || Boolean(String(cur.comment || '').trim()) ||
+        Object.keys(cur.tags).some(function (k) { return cur.tags[k]; });
+      if (has) S.LS.set(DRAFT, { cur: cur, ration: rationTyped });
+      else if (ownDraft) S.LS.set(DRAFT, null);
+      ownDraft = has;
+    };
+    var changed = function () { C.dirtyForm = true; saveDmDraft(); };
 
     var storageOptionsHtml = function (crop, val) {
       var list = T.dmStoragesForCrop(crop);
@@ -120,6 +146,7 @@
         (dayItems.length ? '<button class="btn" type="button" id="dm-copy">Сводка за ' + esc(T.ruDate(summaryDate)) + '</button>' +
           (S.state.info.telegram ? '<button class="btn btn-corn" type="button" id="dm-tg">В чат фермы</button>' : '<button class="btn btn-primary" type="button" id="dm-share">В Telegram</button>') : '') + '</div>' : '') +
       '</div>' +
+      (draft ? U.draftBanner('dm-draft', (cur.feed || 'замер СВ, корм не выбран') + ' за ' + T.ruDate(cur.date)) : '') +
       '<div class="grid cols"><div><div class="card"><h2>' + (dmEdit ? 'Правка замера' : 'Новый замер СВ') + '</h2><div class="fields">' +
       '<label class="field"><span>Дата</span><input type="date" id="dm-date" value="' + esc(cur.date) + '"></label>' +
       '<label class="field"><span>Вид корма</span><select id="dm-crop">' + T.DM_CROPS.map(function (c) { return '<option' + (c === cur.crop ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') + '</select></label>' +
@@ -153,16 +180,18 @@
     var keepReps = function () {
       return U.keepBadNums($('#dm-reps'), function (el) { return [cur.reps[+el.closest('.dm-rep').dataset.rep], el.dataset.rf]; });
     };
+    var paintAddRep = function () {
+      var addBtn = $('#dm-add-rep');
+      if (!addBtn) return;
+      addBtn.hidden = cur.reps.length >= 4;
+      addBtn.textContent = '＋ ' + (cur.reps.length + 1) + '-я повторность';
+    };
     var redrawReps = function (keep) {
       var box = $('#dm-reps');
       if (!box) return;
       box.innerHTML = cur.reps.map(function (rep, idx) { return repRowHtml(rep, idx, cur.reps.length); }).join('');
       keep();
-      var addBtn = $('#dm-add-rep');
-      if (addBtn) {
-        addBtn.hidden = cur.reps.length >= 4;
-        addBtn.textContent = '＋ ' + (cur.reps.length + 1) + '-я повторность';
-      }
+      paintAddRep();
       live();
     };
 
@@ -456,6 +485,7 @@
       var id = dmEdit || uid();
       if (!dmEdit && cur.date) C.setWorkDate('dm', cur.date);
       S.save({ id: id, kind: 'dm', data: recData, rev: openedRev });
+      if (!dmEdit) S.LS.set(DRAFT, null);
       if (cur.crop !== 'Готовый TMR') {
         S.state.lastFeed = cur.feed;
         S.LS.set('tmr.lastFeed', cur.feed);
@@ -471,7 +501,7 @@
       viewDm();
     };
 
-    $('#dm-date').onchange = function (e) { cur.date = e.target.value; if (!dmEdit && cur.date) C.setWorkDate('dm', cur.date); C.dirtyForm = true; live(); };
+    $('#dm-date').onchange = function (e) { cur.date = e.target.value; if (!dmEdit && cur.date) C.setWorkDate('dm', cur.date); changed(); live(); };
     $('#dm-feed').onchange = function () {
       var sel = $('#dm-feed');
       if (sel.value === '__add') {
@@ -512,11 +542,11 @@
           U.setNum($('#dm-ration'), cur.rationDm);
         }
       }
-      C.dirtyForm = true;
+      changed();
       live();
     };
-    $('#dm-crop').onchange = function (e) { cur.crop = e.target.value; syncCropControls(true); C.dirtyForm = true; live(); };
-    $('#dm-storage').onchange = function (e) { cur.storage = e.target.value; C.dirtyForm = true; live(); };
+    $('#dm-crop').onchange = function (e) { cur.crop = e.target.value; syncCropControls(true); changed(); live(); };
+    $('#dm-storage').onchange = function (e) { cur.storage = e.target.value; changed(); live(); };
     bindSelect($('#dm-group'), 'groups', function (v) {
       cur.group = v;
       S.state.lastGroup = v;
@@ -529,7 +559,7 @@
           U.setNum($('#dm-ration'), cur.rationDm);
         }
       }
-      C.dirtyForm = true;
+      changed();
       live();
     });
     $$('#dm-mode button').forEach(function (b) {
@@ -542,6 +572,7 @@
         });
         $('#dm-dry-box').hidden = cur.method !== 'dry';
         $('#dm-direct-box').hidden = cur.method !== 'direct';
+        if (ownDraft) saveDmDraft();
         live();
       };
     });
@@ -550,7 +581,7 @@
       if (!box || !inp.dataset.rf) return;
       var rep = cur.reps[+box.dataset.rep];
       rep[inp.dataset.rf] = U.fieldNum(inp, rep[inp.dataset.rf]);
-      C.dirtyForm = true;
+      changed();
       live();
     };
     $('#dm-reps').onclick = function (e) {
@@ -558,7 +589,7 @@
       if (!btn || cur.reps.length <= 1) return;
       var keep = keepReps();
       cur.reps.splice(+btn.dataset.rdel, 1);
-      C.dirtyForm = true;
+      changed();
       redrawReps(keep);
     };
     $('#dm-add-rep').onclick = function () {
@@ -566,14 +597,14 @@
       var prevTare = cur.reps[cur.reps.length - 1] ? cur.reps[cur.reps.length - 1].tare : null;
       var keep = keepReps();
       cur.reps.push({ tare: prevTare, wet: null, dry: null });
-      C.dirtyForm = true;
+      changed();
       redrawReps(keep);
     };
-    $('#dm-direct').oninput = function (e) { cur.dm = U.fieldNum(e.target, cur.dm); C.dirtyForm = true; live(); };
-    $('#dm-ration').oninput = function (e) { cur.rationDm = U.fieldNum(e.target, cur.rationDm); C.dirtyForm = true; live(); };
-    $('#dm-comment').oninput = function (e) { cur.comment = e.target.value; C.dirtyForm = true; };
+    $('#dm-direct').oninput = function (e) { cur.dm = U.fieldNum(e.target, cur.dm); changed(); live(); };
+    $('#dm-ration').oninput = function (e) { cur.rationDm = U.fieldNum(e.target, cur.rationDm); rationTyped = true; changed(); live(); };
+    $('#dm-comment').oninput = function (e) { cur.comment = e.target.value; changed(); };
     $$('[data-dmtag]', vEl).forEach(function (cb) {
-      cb.onchange = function () { cur.tags[cb.dataset.dmtag] = cb.checked; cb.parentNode.classList.toggle('is-on', cb.checked); C.dirtyForm = true; live(); };
+      cb.onchange = function () { cur.tags[cb.dataset.dmtag] = cb.checked; cb.parentNode.classList.toggle('is-on', cb.checked); changed(); live(); };
     });
     $('#dm-save').onclick = function () { submitDm(false); };
     $('#dm-save-apply').onclick = function () { submitDm(true); };
@@ -616,10 +647,18 @@
     }
 
     if ($('#dm-jump')) $('#dm-jump').onclick = function () { var c = $('#dm-board'); if (c && c.innerHTML) c.scrollIntoView({ behavior: 'smooth' }); else if ($('#dm-list-card')) $('#dm-list-card').scrollIntoView({ behavior: 'smooth' }); };
+    if ($('#dm-draft-del')) $('#dm-draft-del').onclick = function () {
+      if (!confirm('Удалить черновик замера СВ?')) return;
+      S.LS.set(DRAFT, null);
+      C.dirtyForm = false;
+      viewDm();
+    };
+    paintAddRep();
     renderBoardAndChart();
     renderList();
     live();
   }
 
+  V.setDmPreset = setDmPreset;
   V.viewDm = viewDm;
 })(window);

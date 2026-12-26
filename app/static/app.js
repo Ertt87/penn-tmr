@@ -193,6 +193,7 @@
       }
       if (key === 'dm' && parts[1]) {
         try { V.setDmFeed(decodeURIComponent(parts.slice(1).join('/'))); } catch (e) { /* испорченный адрес */ }
+        if (!fromRemote && V.setDmPreset) V.setDmPreset(decodeId(parts.slice(1).join('/')));
       }
       if (key === 'walk' && parts[1] && V.setWalkGroup) {
         try { V.setWalkGroup(decodeURIComponent(parts.slice(1).join('/'))); } catch (e) { /* испорченный адрес */ }

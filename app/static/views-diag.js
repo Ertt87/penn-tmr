@@ -16,6 +16,8 @@
   var showEventForm = false;
   var evDraft = null;
   var evTouched = false;      // человек что-то ввёл в форму меры
+  var evRestored = false;     // форма открыта из черновика
+  var EV_DRAFT = 'tmr.eventDraft';
   var showBriefModal = false;
   var briefCopied = false;
 
@@ -34,6 +36,9 @@
 
   C.onReset(function () {
     showEventForm = false;
+    evDraft = null;           // набранное остаётся в черновике и вернётся с экраном
+    evTouched = false;
+    evRestored = false;
     showBriefModal = false;
     briefCopied = false;
     activeRootId = null;
@@ -47,6 +52,8 @@
   function dropEventDraft() {
     evDraft = null;
     evTouched = false;
+    evRestored = false;
+    S.LS.set(EV_DRAFT, null);
     C.dirtyForm = false;
   }
   // Новая заготовка меры (from — откуда её открыли). Набранное для другой причины или ячейки без вопроса не заменяем.
@@ -247,7 +254,8 @@
     var formHtml = '';
     if (showEventForm) {
       var ed = evDraft || { date: diag.anchorDate || todayIso(), eventType: 'pit_layer', title: '', group: '', mixer: '', feed: '', isFix: false, note: '' };
-      formHtml = '<div class="diag-ev-form"><div class="fields">' +
+      formHtml = '<div class="diag-ev-form">' +
+        (evRestored ? U.draftBanner('ev-draft', 'событие или мера за ' + T.ruDate(ed.date)) : '') + '<div class="fields">' +
         '<label class="field"><span>Дата</span><input type="date" id="ev-date" value="' + esc(ed.date) + '"></label>' +
         '<label class="field"><span>Тип события</span><select id="ev-type">' + T.EVENT_TYPES.map(function (p) {
           return '<option value="' + p[0] + '"' + (ed.eventType === p[0] ? ' selected' : '') + '>' + esc(p[1]) + '</option>';
@@ -745,6 +753,15 @@
         '<button type="button" data-dtab="kepler"' + (diagTab === 'kepler' ? ' class="is-on"' : '') + '>Кормоцех Kepler<span class="tab-cnt">Tier ' + esc(ks.activeTier) + '</span></button>' +
       '</div>';
 
+    // После перезагрузки и возврата на экран поднимаем черновик меры.
+    if (diagTab === 'diag' && !evDraft && /^#\/diag/.test(location.hash)) {
+      var kept = S.LS.get(EV_DRAFT, null);
+      if (kept && kept.date) {
+        evDraft = kept;
+        evTouched = evRestored = showEventForm = C.dirtyForm = true;
+      }
+    }
+
     vEl.innerHTML = '<div class="fade-in">' + headHtml +
       (diagTab === 'diag' ? renderDiagMain(diag, st) : renderKeplerMain(ks, st)) +
       renderBriefingModal(diag) + '</div>';
@@ -908,6 +925,13 @@
         if (key === 'group') U.numError(e.target, '');
         evTouched = true;
         C.dirtyForm = true;
+        S.LS.set(EV_DRAFT, evHasText() ? evDraft : null);
+      };
+      if ($('#ev-draft-del', vEl)) $('#ev-draft-del', vEl).onclick = function () {
+        if (!confirm('Удалить черновик меры?')) return;
+        showEventForm = false;
+        dropEventDraft();
+        viewDiag();
       };
       if ($('#ev-isfix', vEl)) $('#ev-isfix', vEl).onchange = function (e) { var lbl = $('#ev-fix-lbl', vEl); if (lbl) lbl.classList.toggle('is-on', !!e.target.checked); };
       if ($('#ev-save', vEl)) {

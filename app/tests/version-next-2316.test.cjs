@@ -7,8 +7,8 @@
  * Вкладка 2.3.15 по умолчанию — текущие core/storage/store с NEED_SERVER = '2.3.15'.
  * TMR_OLD_STATIC_DIR=<папка static настоящей 2.3.15> подключает старые модули и сериализатор строки ведомости.
  * Серверы 2.3.15 и 2.3.16 — текущий сервер с подменённым номером версии.
- * TMR_2316_STATIC_DIR подключает настоящие модули 2.3.16. Без него подменяется номер вкладки.
- * Общие проверки отказа и досылки применяются и к переходу 2.3.16 -> 2.3.17.
+ * TMR_2316_STATIC_DIR и TMR_2317_STATIC_DIR подключают настоящие модули 2.3.16 и 2.3.17. Без них подменяется номер вкладки.
+ * Общие проверки отказа и досылки применяются и к переходам 2.3.16 -> 2.3.17 и 2.3.17 -> 2.3.18.
  */
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -22,6 +22,7 @@ const APP_DIR = path.join(__dirname, '..');
 const STATIC_DIR = path.join(APP_DIR, 'static');
 const OLD = '2.3.15';
 const RELEASE_2316 = '2.3.16';
+const RELEASE_2317 = '2.3.17';
 
 function sourceVersion(file, re) {
   const found = fs.readFileSync(file, 'utf8').match(re);
@@ -53,6 +54,7 @@ function versionedSource(version, dir) {
 }
 const oldSource = versionedSource(OLD, process.env.TMR_OLD_STATIC_DIR);
 const source2316 = versionedSource(RELEASE_2316, process.env.TMR_2316_STATIC_DIR);
+const source2317 = versionedSource(RELEASE_2317, process.env.TMR_2317_STATIC_DIR);
 const newSource = (name) => fs.readFileSync(path.join(STATIC_DIR, name + '.js'), 'utf8');
 
 function sheetItem(tab, row, date, id, rev) {
@@ -201,9 +203,9 @@ const withSource = () => ({
   date: '2026-12-22', group: 'A', heads: 5, fed: 200, dm: 50, ref: 4, milk: 30, milkDp: { kg: 150, heads: 5 }
 });
 
-test('номер версии сервера и клиента один: 2.3.17', async () => {
+test('номер версии сервера и клиента один: 2.3.18', async () => {
   assert.equal(CLIENT_VERSION, SERVER_VERSION);
-  assert.equal(SERVER_VERSION, '2.3.17');
+  assert.equal(SERVER_VERSION, '2.3.18');
   assert.ok(newerThan(SERVER_VERSION, OLD), SERVER_VERSION + ' должна быть новее ' + OLD);
   const srv = await startServer();
   try {
@@ -299,7 +301,10 @@ test('вкладка 2.3.15 на сервере 2.3.16: 426, надой и ег�
   oldTabAfterUpdate(OLD, oldSource, RELEASE_2316, source2316));
 
 test('вкладка 2.3.16 на сервере 2.3.17: 426 с предложением обновить страницу, после обновления очередь досылается', () =>
-  oldTabAfterUpdate(RELEASE_2316, source2316, SERVER_VERSION, newSource));
+  oldTabAfterUpdate(RELEASE_2316, source2316, RELEASE_2317, source2317));
+
+test('вкладка 2.3.17 на сервере 2.3.18: 426 с предложением обновить страницу, после обновления очередь досылается', () =>
+  oldTabAfterUpdate(RELEASE_2317, source2317, SERVER_VERSION, newSource));
 
 const offlineCases = [
   { name: 'устаревшая правка поголовья', edit: 'heads' },
@@ -526,4 +531,7 @@ test('вкладка 2.3.16 и сервер 2.3.15: очередь ждёт об
   newTabOnOldServer(OLD, RELEASE_2316, source2316));
 
 test('вкладка 2.3.17 и сервер 2.3.16: очередь ждёт обновления сервера', () =>
-  newTabOnOldServer(RELEASE_2316, SERVER_VERSION, newSource));
+  newTabOnOldServer(RELEASE_2316, RELEASE_2317, source2317));
+
+test('вкладка 2.3.18 и сервер 2.3.17: очередь ждёт обновления сервера', () =>
+  newTabOnOldServer(RELEASE_2317, SERVER_VERSION, newSource));

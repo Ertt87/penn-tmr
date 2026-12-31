@@ -791,7 +791,9 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
 .cmp-groups .h-flt-btn > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cgp-extra { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 2px 0 4px; }
 .cgp-extra .link-pill { display: inline-flex; align-items: center; gap: 6px; }
-.cmp-tools { display: flex; gap: 6px; margin-left: auto; }
+.cmp-tools { display: flex; gap: 6px; margin-left: auto; max-width: 100%; }
+#cmp-panel-toggle { min-width: 166px; color: var(--green); }
+#cmp-panel-toggle:hover { border-color: var(--green-2); }
 .cmp-tool { display: inline-grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--line); border-radius: 10px; background: #fff; color: var(--green); cursor: pointer; }
 .cmp-tool:hover { border-color: var(--green-2); }
 .cmp-tool.is-on { background: var(--green); border-color: var(--green); color: #FFFDF7; }
@@ -811,7 +813,10 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
 .cmp-sign.has-hint { position: static; cursor: help; }
 .cmp-sign.has-hint > span { border-bottom: 1px dotted var(--muted); }
 .cmp-sign.has-hint::after { left: 0; right: auto; top: auto; bottom: 100%; max-width: min(340px, 100%); }
-.cmp-plot { position: relative; }
+.cmp-chart { position: relative; padding-top: calc(var(--tip-h) + 4px); }
+.cmp-how { display: flex; align-items: center; justify-content: center; text-align: center; height: var(--foot-h); margin-top: 4px; line-height: 1.25; }
+.cmp-chart.tip-below .cmp-how { visibility: hidden; }
+.cmp-chart.tip-below .cmp-tip { bottom: 0; }
 .cmp-svg { display: block; touch-action: pan-y; cursor: crosshair; max-width: 100%; -webkit-user-select: none; user-select: none; }
 .cmp-main.is-zoomed { cursor: grab; } .cmp-main.is-drag { cursor: grabbing; }
 .cmp-line { transition: opacity .12s; }
@@ -824,19 +829,23 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
 .cmp-svg.has-hot .cmp-line.is-hot path[fill="none"]:not(.cmp-gap) { stroke-width: 3.5; }
 .cmp-main .cmp-over { cursor: pointer; }
 .cmp-l-day, .cmp-l-cross { pointer-events: none; }
-.cmp-tip { position: absolute; top: 6px; z-index: 3; pointer-events: none; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 8px 11px; font-size: 12.5px; box-shadow: 0 8px 22px rgba(30, 42, 34, .18); max-width: 100%; }
-.cmp-tip-d { display: block; margin-bottom: 3px; }
-.cmp-tip-rows.is-two { columns: 2; column-gap: 18px; } .cmp-tip-rows.is-three { columns: 3; column-gap: 18px; }
-.cmp-tip-rows > div { display: flex; align-items: center; gap: 6px; break-inside: avoid; line-height: 1.5; white-space: nowrap; }
-.cmp-tip-rows > div > b { margin-left: auto; padding-left: 12px; }
-/* Длинное пояснение обрезается, а не выталкивает число за край экрана. */
-.cmp-tip-rows > div > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; } .cmp-tip-rows > div > svg { flex: none; }
-.cmp-tip-rows small { color: var(--muted); }
-.cmp-tip-rows .is-hot span { font-weight: 700; }
-.cmp-tip-wx { margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--soft); color: var(--muted); }
+/* Место под цифры не зависит от дня. Дата остаётся видна при прокрутке групп. */
+.cmp-tip { position: absolute; inset-inline: 0; bottom: calc(100% - var(--tip-h)); z-index: 2; display: flex; align-items: center; gap: 10px; height: var(--tip-h); border: 1px solid var(--line); border-radius: 10px; padding: 4px 10px; font-size: 13px; line-height: 22px; background: var(--card); }
+.cmp-tip-d { flex: none; text-align: center; color: var(--green); }
+.cmp-tip.can-scroll .cmp-tip-d::after { content: '↕ прокрутка'; display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
+.cmp-tip-rows { position: relative; display: flex; flex-wrap: wrap; gap: 0 16px; align-content: start; max-height: 100%; overflow-y: auto; min-width: 0; padding-left: 10px; border-left: 1px solid var(--soft); }
+.cmp-tip-rows > div { display: flex; align-items: center; gap: 5px; max-width: 100%; overflow-wrap: anywhere; }
+.cmp-tip-rows svg, .cmp-tip-rows b { flex: none; }
+.cmp-tip-rows small, .cmp-tip-wx { color: var(--muted); font-size: 12px; }
+.cmp-tip-rows .is-hot { background: var(--soft); box-shadow: 0 0 0 2px var(--soft); border-radius: 4px; }
+.cmp-tip.is-short { padding-block: 1px; }
+.cmp-tip.is-short .cmp-tip-rows { max-height: 22px; }
+.cmp-tip.is-short.can-scroll .cmp-tip-d::after { content: ' ↕'; display: inline; }
 .cmp-minis { display: grid; gap: 10px; }
 .cmp-mini { margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
 .cmp-mini figcaption { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 4px; font-size: 14px; }
+.cmp-mini figcaption > b { overflow-wrap: anywhere; }
+.cmp-mini figcaption > span { flex: none; white-space: nowrap; }
 .cmp-mini svg { display: block; touch-action: pan-y; }
 .cmp-minis-note { grid-column: 1 / -1; margin: 0; }
 /* Таблица открывается прокрученной: поля обёртки пропускали бы цифры левее закреплённого столбца. */
@@ -912,7 +921,13 @@ tr.is-row-err .is-inp { border-color: var(--bad) !important; }
   .cmp-ctl .field:not(.cmp-zeros) > span { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .cmp-wide, .cmp-side > .card-head h2, .cmp-when-p { display: none; }
   .cmp-when b:not(:empty)::before { content: none; }
-  .cmp-side { padding-top: 10px; } .cmp-side > .card-head { margin-bottom: 4px; }
+  .cmp-side { padding-top: 10px; } .cmp-side > .card-head { margin-bottom: 4px; gap: 6px; }
+  .cmp-side .cmp-tools { order: 1; }
+  .cmp-side .cmp-when:has(~ #cmp-panel-toggle) { flex: 1 1 0; }
+  .cmp-side .cmp-when:has(~ #cmp-panel-toggle) .cmp-when-p { display: inline; }
+  .cmp-side .cmp-when b:not(:empty) { display: block; }
+  .cmp-tip { padding-inline: 6px; gap: 6px; }
+  .cmp-tip-rows { padding-left: 6px; column-gap: 10px; }
   .cmp-names { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; margin: 4px -16px 0; padding: 0 16px; }
   .cmp-names button { flex: none; white-space: nowrap; max-width: none; }
   #cmp-zeros-low { margin-top: 10px; }

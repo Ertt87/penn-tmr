@@ -51,6 +51,7 @@
   var zoom = null, lastDay = '';       // видимое окно {a, b} в днях календаря (null — весь период) и последний выбранный день
   var card = null, draft = null;       // открытый день {date, group} и недописанное событие
   var listDay = '', listAll = false;   // день списка групп ('' — последний с данными) и раскрыт ли список целиком
+  var panelClosed = false, plotObserver = null;
   var onPin = null;                    // перерисовать то, что зависит от выделенной группы
   var pending = null;                  // форма события, которую попросили открыть с другого экрана
   var live = null;                     // график, который сейчас на экране
@@ -65,9 +66,21 @@
     pinned = '';
     zoom = null; lastDay = '';
     card = null; draft = null; live = null;
-    listDay = ''; listAll = false;
-    if (onResize) { root.removeEventListener('resize', onResize); onResize = null; }
+    listDay = ''; listAll = false; panelClosed = false;
+    stopWatchingPlot();
   });
+
+  function stopWatchingPlot() {
+    if (onResize) { root.removeEventListener('resize', onResize); onResize = null; }
+    root.removeEventListener('scroll', placeTip);
+    if (plotObserver) { plotObserver.disconnect(); plotObserver = null; }
+  }
+
+  // Обе строки имеют постоянное место. Под шапкой оставляем хотя бы одну строку
+  // значений, затем используем место инструкции под осями. Сам SVG не двигаем.
+  function placeTip() {
+    if (live && live.placeTip) live.placeTip();
+  }
 
   // Пока сравнивать нечего, выбор групп пуст сам собой: такой не запоминаем.
   function save() { if (idx.groups.length) S.LS.set('tmr.compare', state); }
@@ -218,6 +231,7 @@
     pinned = key;
     paintHot(pinned);
     showName();
+    if (live && live.hasList) explainDay();
     if (onPin) onPin();
   }
   // На телефоне названия идут одной строкой с прокруткой вбок: закреплённая группа должна быть в ней видна.
@@ -287,6 +301,7 @@
 
   // ---------- экран ----------
   function viewCompare() {
+    stopWatchingPlot();
     dpBuiltLive = root.DairyPlan.live();
     // До расчётов: в рабочем режиме надои берутся за все дни. В остальных день карточки запросит paintCard.
     if (dpBuiltLive) S.useDairyPlanDates(S.intakes().map(function (r) { return r.data.date; }));
@@ -298,6 +313,7 @@
     var ask = pending;
     pending = null;
     if (ask) {
+      panelClosed = false;
       // off — день или группа могут быть не на графике: такую карточку не закрываем.
       card = { date: ask.date, group: ask.group || AVG_KEY, off: true };
       draft = { date: ask.date, group: ask.groups.length ? CARD_GROUPS : ask.group, groups: ask.groups, eventType: ask.eventType, title: ask.title, mixer: ask.mixer, asked: ask.mixer, note: ask.note };
@@ -384,7 +400,7 @@
     var touch = root.matchMedia && root.matchMedia('(hover: none)').matches;
     // Список групп за день есть у показателей со скачками в общем виде: тогда панель рядом с графиком не пустует.
     var hasList = Boolean(m.jumps) && !each && drawn.some(function (s) { return !s.avg; });
-    if (m.jumps && !each && drawn.length) notes.push('Нажмите на знак или линию, чтобы увидеть разбор дня, на пустое место — список групп за этот день.' + (many ? ' Чтобы выделить группу, нажмите на её название.' : ''));
+    if (m.jumps && !each && drawn.length) notes.push('Нажмите на знак или линию, чтобы увидеть разбор дня.' + (many ? ' Чтобы выделить группу, нажмите на её название.' : ''));
     else if (many) notes.push(touch ? 'Нажмите на линию или название, чтобы выделить группу.' : 'Наведите на линию или название, чтобы выделить группу; нажатие закрепит выделение.');
     if (w3) notes.push('Линия сглажена: каждая точка — среднее за этот день, день до и день после, сам день считается дважды. В таблице цифры за сами дни.');
     var zeroN = 0, refN = 0;
@@ -493,6 +509,11 @@
         return '<label class="mark' + (state[u[0]] ? ' is-on' : '') + '"><input type="checkbox" data-under="' + u[0] + '"' + (state[u[0]] ? ' checked' : '') + '>' + u[1] + '</label>';
       }).join('') + '</div>' : '';
     };
+    var plotHtml = each ? '<div id="cmp-plot" class="cmp-minis"></div>' :
+      '<div class="cmp-chart"><div class="cmp-tip" id="cmp-tip"><b class="cmp-tip-d"></b>' +
+        '<div class="cmp-tip-rows" tabindex="0" role="region" aria-label="Значения за день"></div></div>' +
+        '<div id="cmp-plot" class="cmp-plot"></div>' +
+        '<div class="cmp-how small muted">Нажмите на график, чтобы выбрать день. Прокручивайте значения в полосе.</div></div>';
     vEl.innerHTML = '<div class="fade-in">' + headHtml +
       '<div class="card cmp-ctl"><div class="cmp-top">' +
         '<label class="field cmp-metric"><span>Показатель</span><select id="cmp-metric"><optgroup label="Каждый день">' + metricOpts(false) + '</optgroup><optgroup label="Редкие замеры">' + metricOpts(true) + '</optgroup></select></label>' +
@@ -502,8 +523,9 @@
       '</div></div>' +
       /* Порядок блоков — как на телефоне: график, названия, панель, знаки, полосы. На широком экране панель встаёт справа стилями.
          Без списка панель появляется только с разбором дня и стоит под полосами, как раньше. */
-      '<div class="card cmp-side' + (hasList ? ' has-panel' : '') + '" id="cmp-graph"><div class="card-head"><h2>' + esc(m.label) + '</h2><span class="small muted cmp-when"><span class="cmp-when-p">' + esc(pTxt) + '</span> <b id="cmp-seen"></b></span>' + (drawn.length ? '<div class="cmp-tools">' + toolsHtml + '</div>' : '') + '</div>' +
-        (drawn.length ? '<div id="cmp-plot" class="' + (each ? 'cmp-minis' : 'cmp-plot') + '"></div><div id="cmp-names" class="cmp-names"></div>' : '<div class="empty"><b>' + (series.length ? 'За этот период данных нет' : 'Группы не выбраны') + '</b>' + (series.length ? 'Выберите другой период или показатель.' : 'Откройте «Группы на графике» и отметьте нужные.') + '</div>') +
+      '<div class="card cmp-side" id="cmp-graph"><div class="card-head"><h2>' + esc(m.label) + '</h2><span class="small muted cmp-when"><span class="cmp-when-p">' + esc(pTxt) + '</span> <b id="cmp-seen"></b></span>' + (drawn.length ? '<div class="cmp-tools">' + toolsHtml + '</div>' : '') +
+        (hasList ? '<button type="button" class="btn btn-sm" id="cmp-panel-toggle" aria-controls="cmp-card"></button>' : '') + '</div>' +
+        (drawn.length ? plotHtml + '<div id="cmp-names" class="cmp-names"></div>' : '<div class="empty"><b>' + (series.length ? 'За этот период данных нет' : 'Группы не выбраны') + '</b>' + (series.length ? 'Выберите другой период или показатель.' : 'Откройте «Группы на графике» и отметьте нужные.') + '</div>') +
         (hasList ? '<div id="cmp-card"></div>' : '') +
         (drawn.length ? '<div class="cmp-signs" id="cmp-signs"></div><div id="cmp-zeros-low"></div><div id="cmp-strips" class="cmp-strips">' + (each ? ctx.under() : '') + '</div>' : '') +
         (hasList ? '' : '<div id="cmp-card"></div>') +
@@ -512,9 +534,13 @@
       (drawn.length ? '<div class="card" id="cmp-tbl"></div>' : '') + '</div>';
 
     live = ctx;
+    if (pinned && !lines.some(function (s) { return s.key === pinned; })) pinned = '';
+    if (hasList) {
+      setPanel(ctx, panelClosed);
+      $('#cmp-panel-toggle').onclick = function () { setPanel(ctx, !panelClosed); };
+    }
     placeZeros();
     fitWin(ctx);
-    if (pinned && !lines.some(function (s) { return s.key === pinned; })) pinned = '';
     // Карточка живёт, пока её день и группа на графике. С недописанным событием не закрывается сама.
     if (card) {
       var onGraph = !each && dates.indexOf(card.date) >= 0 && lines.some(function (s) { return s.key === card.group; });
@@ -531,20 +557,27 @@
       ctx.signs();
       if (!each) loadWeather(dates);
       drawTable($('#cmp-tbl'), ctx, place);
-      if (onResize) root.removeEventListener('resize', onResize);
-      var lastW = $('#cmp-plot').clientWidth;
+      var lastW = $('#cmp-plot').clientWidth, lastH = root.innerHeight;
       onResize = function () {
         var box = $('#cmp-plot');
         // Экран стал телефонным или перестал им быть (поворот): короткие названия и место переключателя нулей зависят от этого.
+        if (!box) { stopWatchingPlot(); return; }
         if ((root.innerWidth < 600) !== narrow) { again(); return; }
-        // Стала другой одна высота — панель заново решает, липкая ли она.
-        if ($('#cmp-card')) fitPanel($('#cmp-card'));
-        if (!box || !box.clientWidth || box.clientWidth === lastW) return;
-        lastW = box.clientWidth;
-        paintPlot();
+        if (!box.clientWidth) return;
+        if (box.clientWidth !== lastW || (!each && lastH !== root.innerHeight)) {
+          lastW = box.clientWidth;
+          lastH = root.innerHeight;
+          paintPlot();
+        }
+        if (!each) placeTip();
         if ($('#cmp-card')) fitPanel($('#cmp-card'));
       };
       root.addEventListener('resize', onResize);
+      if (!each) root.addEventListener('scroll', placeTip, { passive: true });
+      if (root.ResizeObserver) {
+        plotObserver = new root.ResizeObserver(onResize);
+        plotObserver.observe($('#cmp-plot'));
+      }
     }
     bindControls(vEl, ctx, P, rg);
     paintCard(ctx);
@@ -852,23 +885,62 @@
   }
 
   function drawChart(box, ctx) {
-    var W = Math.max(280, box.clientWidth), small = W < 560, H = Math.round((small ? 300 : 380) * (state.tall ? 1.7 : 1)), n = ctx.dates.length, m = ctx.m;
-    var T0 = 12, B = 28, L = 42, zoomable = canZoom(ctx);
+    var W = box.clientWidth || 280, small = W < 560, H = Math.round((small ? 300 : 380) * (state.tall ? 1.7 : 1)), n = ctx.dates.length, m = ctx.m;
+    var T0 = 12, B = 28, L = 42, zoomable = canZoom(ctx), tip = $('#cmp-tip');
+    var chart = box.parentNode, values = $('.cmp-tip-rows', tip);
+    var head = $('.top'), nav = $('#nav'), top = head ? head.offsetHeight : 0;
+    var bottom = root.innerHeight - (nav && nav.offsetWidth > root.innerWidth / 2 ? nav.offsetHeight : 0);
+    // В тесном окне достаточно одной строки с каждой стороны в момент переноса.
+    var row = state.tall ? 26 : 32, gapY = 4, room = bottom - top;
+    H = Math.min(H, Math.max(120, room - 2 * (row + gapY)));
+    var full = room < 500 || ctx.series.length <= (small ? 2 : 4) ? 54 : 76;
+    var foot = small && room - H >= 54 + row + 2 * gapY ? 54 : row;
+    chart.style.setProperty('--tip-h', full + 'px');
+    chart.style.setProperty('--foot-h', foot + 'px');
     // Названия справа — только если каждое помещается целиком, иначе они идут под графиком.
     var need = Math.ceil(ctx.series.reduce(function (a, s) { return Math.max(a, textWidth(s.short, box)); }, 0)) + 28;
     var labels = !small && ctx.series.length * 15 <= H - T0 - B && need <= Math.min(260, W * 0.3);
-    var R = labels ? need : 14, PW = W - L - R, strips = $('#cmp-strips');
-    var w, sc, s0, tip, hotKey = '', tipAt = '', frame = 0;
+    var R = labels ? need : 20, PW = W - L - R, strips = $('#cmp-strips');
+    var w, sc, s0, hotKey = '', tipAt = '', frame = 0;
     var X = function (i) { return w.b > w.a ? L + PW * (i - w.a) / (w.b - w.a) : L + PW / 2; };
     var Y = function (v) { return T0 + (H - T0 - B) * (1 - (v - sc.lo) / (sc.hi - sc.lo)); };
     var inWin = function (k) { return k >= s0.from && k <= s0.to; };
 
     // Полосы под графиком — в своём блоке: на узком экране между ним и графиком стоит панель. Ширина и дни у них общие.
-    box.innerHTML = '<svg class="cmp-svg cmp-main" id="cmp-svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" tabindex="0" role="img" aria-label="' + esc(m.label) + '. Стрелки влево и вправо переключают дни, ' + (m.jumps ? 'Enter открывает ' + (ctx.hasList ? 'список групп за день или разбор выделенной группы, ' : 'разбор дня, ') : '') +
-      (zoomable ? 'плюс и минус меняют масштаб, ноль показывает весь период, ' : '') + 'все цифры есть в таблице ниже."></svg><div class="cmp-tip" id="cmp-tip" hidden></div>';
+    box.innerHTML = '<svg class="cmp-svg cmp-main" id="cmp-svg" viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" tabindex="0" role="img" aria-describedby="cmp-tip" aria-label="' + esc(m.label) + '. Стрелки влево и вправо переключают дни, ' + (m.jumps ? 'Enter открывает ' + (ctx.hasList ? 'список групп за день или разбор выделенной группы, ' : 'разбор дня, ') : '') +
+      (zoomable ? 'плюс и минус меняют масштаб, ноль показывает весь период, ' : '') + 'все цифры есть в таблице ниже."></svg>';
     strips.innerHTML = ctx.under() + '<div id="cmp-wx"></div><div id="cmp-dm"></div><div id="cmp-tape"></div>';
     var svg = $('#cmp-svg', box);
-    tip = $('#cmp-tip', box);
+    var fitValues = function () {
+      var selected = $('.is-hot', values);
+      values.scrollTop = selected && selected.offsetTop + selected.offsetHeight > values.clientHeight ? selected.offsetTop : 0;
+      var scrollable = values.scrollHeight > values.clientHeight;
+      if (scrollable !== tip.classList.contains('can-scroll')) {
+        tip.classList.toggle('can-scroll', scrollable);
+        if (ctx.hasList) explainDay();
+      }
+    };
+    ctx.placeTip = function () {
+      var pos = chart.getBoundingClientRect(), space = Math.floor(pos.top + full - top);
+      var below = space < row, height = below ? foot : Math.min(full, space);
+      var wxSvg = tipAt === 'wx' && $('#cmp-wx-svg', strips);
+      var wxBox = wxSvg && wxSvg.getBoundingClientRect();
+      // Полоса погоды на телефоне бывает на несколько экранов ниже графика.
+      // Пока на неё указывают, переносим туда единственную полосу значений.
+      var nearWeather = wxBox && pos.bottom - foot < top && wxBox.bottom > top && wxBox.top < bottom;
+      if (nearWeather) {
+        height = full;
+        var afterDays = wxSvg.parentNode.getBoundingClientRect().bottom + gapY;
+        var y = afterDays + full <= bottom ? afterDays : wxBox.top - gapY - full;
+        tip.style.top = (y - pos.top) + 'px';
+      } else tip.style.top = '';
+      chart.classList.toggle('tip-below', below && !nearWeather);
+      tip.classList.toggle('is-short', height < 54);
+      if (tip.style.height !== height + 'px') {
+        tip.style.height = height + 'px';
+        fitValues();
+      }
+    };
 
     // Подписи дней: под графиком и ещё раз под полосами, когда те стоят далеко от него.
     var dayTicks = function (y) {
@@ -952,7 +1024,7 @@
         else if (!it.mute && free(b, b + tw)) { it.tx = it.x - 12; it.anchor = 'end'; busy.push([b, b + tw]); }
         var color = 'var(--bad)', dy = it.row * 14, tip = it.up ? T0 - 8 + dy : H - B + 6 - dy, ty = it.up ? T0 + 4 + dy : H - B - 3 - dy;
         var left = it.tx === undefined ? it.x - 12 : Math.min(it.x - 12, it.anchor === 'end' ? b : it.tx), right = it.tx === undefined ? it.x + 12 : Math.max(it.x + 12, it.anchor === 'end' ? it.tx : it.tx + tw);
-        h += '<g class="cmp-over"' + (it.s ? ' data-g="' + esc(it.s.key) + '"' : '') + ' data-day="' + ctx.dates[it.k] + '"><title>' + esc(it.txt) + '</title>' +
+        h += '<g class="cmp-over"' + (it.s ? ' data-g="' + esc(it.s.key) + '"' : '') + ' data-day="' + ctx.dates[it.k] + '" aria-label="' + esc(it.txt) + '">' +
           '<rect x="' + left.toFixed(1) + '" y="' + ((it.up ? tip : tip - 11) - 3).toFixed(1) + '" width="' + (right - left).toFixed(1) + '" height="17" fill="transparent"/>' +
           '<path d="M' + it.x.toFixed(1) + ' ' + tip + (it.up ? 'l7 11h-14z' : 'l7 -11h-14z') + '" fill="' + color + '" stroke="var(--card)" stroke-width="1.5" paint-order="stroke"/>' +
           (it.tx === undefined ? '' : '<text x="' + it.tx.toFixed(1) + '" y="' + ty + '" text-anchor="' + it.anchor + '" font-size="12.5" font-weight="700" fill="' + color + '" stroke="var(--card)" stroke-width="4" paint-order="stroke">' + esc(it.txt) + '</text>') + '</g>';
@@ -988,9 +1060,10 @@
       });
     };
     // Вертикаль стоит на дне панели: и у списка групп, и у разбора.
-    ctx.showDay = function () {
+    ctx.showDay = function (painting) {
       var k = ctx.dates.indexOf(panelDay(ctx));
       lineAtDay('.cmp-l-day', inWin(k) ? k : -1);
+      if (!painting) showTip(hoverIdx < 0 ? -1 : k, hotKey, tipAt);
     };
     // Перерисовать только график и ленту. Сам элемент svg остаётся: на нём держатся фокус, палец и перетаскивание.
     ctx.paint = function () {
@@ -1000,7 +1073,7 @@
       svg.classList.toggle('is-zoomed', Boolean(zoom));
       ctx.wx();
       ctx.tape();
-      ctx.showDay();
+      ctx.showDay(true);
       showTip(drag ? -1 : hoverIdx, hotKey, tipAt);
       paintZoom(ctx);
       ctx.signs();
@@ -1023,23 +1096,25 @@
       showName();
     }
 
-    /* from === 'wx' — подсказку вызвали с полосы погоды. Если между полосой и графиком стоит панель,
-       подсказка появляется над полосой, а не на графике, которого может не быть на экране. */
+    // Наведение временное. При переходе к цифрам по диагонали возвращаем день,
+    // выбранный нажатием, даже если мышь успела пройти над соседними датами.
     var showTip = function (k, hot, from) {
+      var wasWeather = tipAt === 'wx';
       hoverIdx = k = inWin(k) ? k : -1;
       hotKey = k < 0 ? '' : hot || '';
       tipAt = k < 0 ? '' : from || '';
-      lineAtDay('.cmp-l-cross', k);
-      var wxSvg = tipAt === 'wx' && $('#cmp-wx-svg', strips), far = wxSvg && strips.offsetTop - box.offsetTop - box.offsetHeight > 60, host = far ? strips : box;
-      if (tip.parentNode !== host) host.appendChild(tip);
-      tip.style.top = '';
-      if (k < 0) { tip.hidden = true; paintHot(pinned); return; }
-      var x = X(k), out = weatherOn(ctx.dates[k]), cnt = avgCount(ctx, k);
+      var day = k < 0 ? panelDay(ctx) : '';
+      if (k < 0) {
+        k = ctx.dates.indexOf(day || lastDay);
+        if (!inWin(k)) k = s0.to;
+      }
+      lineAtDay('.cmp-l-cross', ctx.dates[k] === day ? -1 : k);
+      var out = weatherOn(ctx.dates[k]), cnt = avgCount(ctx, k);
       // У ошибочной записи точки на линии нет, но в подсказке стоит её настоящее число.
       var val = function (s) { return s.over[k] ? s.raw[k] : s.v[k]; };
       var rows = ctx.series.filter(function (s) { return val(s) !== null; }).sort(function (a, b) { return (b.avg ? 1 : 0) - (a.avg ? 1 : 0) || val(b) - val(a); });
-      var key = hot || pinned;
-      tip.innerHTML = '<b class="cmp-tip-d">' + esc(T.ruDate(ctx.dates[k])) + '</b><div class="cmp-tip-rows' + (rows.length > 20 ? ' is-three' : (rows.length > 10 ? ' is-two' : '')) + '">' + (rows.length ? rows.map(function (s) {
+      var key = hotKey || pinned;
+      var html = (rows.length ? rows.map(function (s) {
         var mk = s.marks && s.marks[k], extra = '';
         if (s.avg) extra = cnt.n + ' из ' + ofGroups(cnt.of);
         else if (m.jumps && movedOn(ctx.D, s.key, ctx.dates[k])) extra = 'перевод' + (s.over[k] ? ', проверьте запись' : '');
@@ -1051,15 +1126,14 @@
           var source = s.avg ? agg(ctx.D, m, s.groups, [ctx.dates[k]], ctx.st, s.skip).sources : milkSource(ctx, s.key, ctx.dates[k]);
           extra = [source, extra].filter(Boolean).join(' · ');
         }
-        return '<div' + (s.key === key ? ' class="is-hot"' : '') + '><svg width="14" height="8" aria-hidden="true"><line x1="0" y1="4" x2="14" y2="4" stroke="' + s.color + '" stroke-width="3" stroke-dasharray="' + s.dash + '"/></svg><span>' + esc(s.short) + (extra ? ' <small>' + esc(extra) + '</small>' : '') + '</span><b>' + num(val(s), m.dec) + '</b></div>';
-      }).join('') : '<div>Данных нет</div>') + '</div>' +
+        return '<div' + (s.key === key ? ' class="is-hot"' : '') + '>' + ctx.lineOf(s, 14) + '<span>' + esc(s.short) + (extra ? ' <small>' + esc(extra) + '</small>' : '') + '</span><b>' + num(val(s), m.dec) + '</b></div>';
+      }).join('') : '<div>Данных нет</div>') +
         (cnt.wrong && rows.some(function (s) { return s.avg; }) ? '<div class="cmp-tip-wx">Среднее — ' + withoutWrong(cnt) + '</div>' : '') +
         (!m.src && rows.length && cnt.none ? '<div class="cmp-tip-wx">Нет данных: ' + cnt.none + ' из ' + ofGroups(cnt.of) + '</div>' : '') + (out ? '<div class="cmp-tip-wx">На улице ' + esc(out) + '</div>' : '');
-      tip.hidden = false;
-      var tw = tip.offsetWidth, left = x + 14;
-      if (left + tw > W - 4) left = x - 14 - tw;
-      tip.style.left = Math.max(0, Math.min(left, W - tw)) + 'px';
-      if (far) tip.style.top = (wxSvg.getBoundingClientRect().top - strips.getBoundingClientRect().top - tip.offsetHeight - 6) + 'px';
+      $('.cmp-tip-d', tip).textContent = T.ruDate(ctx.dates[k]);
+      values.innerHTML = html;
+      if (wasWeather || tipAt === 'wx') placeTip();
+      fitValues();
       paintHot(key);
     };
     var dayAt = function (px) { return Math.max(s0.from, Math.min(s0.to, Math.round(w.a + (px - L) / PW * (w.b - w.a)))); };
@@ -1067,6 +1141,9 @@
        или знак скачка (22 px пальцем, 12 px мышью). Без сравнения знак выигрывает, только если нажали в него самого.
        У закреплённой группы знак не ищем: палец рядом с её знаком в соседнем дне открыл бы не тот день. */
     var aim = function (e) {
+      // Текст возле стрелки может заходить в соседние дни. Показываем день самой записи.
+      var over = e.target.closest && e.target.closest('.cmp-over');
+      if (over) return { k: ctx.dates.indexOf(over.dataset.day), key: over.dataset.g || '' };
       var r = svg.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top, k = dayAt(px);
       var far = function (i, v) { return Math.sqrt(Math.pow(X(i) - px, 2) + Math.pow(Y(v) - py, 2)); };
       var line = null, ld = Infinity, mark = null, md = touchy(e) ? 22 : 12;
@@ -1139,7 +1216,7 @@
         if (touchy(e)) return;
       }
       var a = aim(e);
-      showTip(a.k, a.key);
+      if (a.k !== hoverIdx || a.key !== hotKey || tipAt) showTip(a.k, a.key);
     };
     svg.onpointerup = svg.onpointercancel = release;
     svg.onpointerleave = function (e) { if (e.pointerType === 'mouse' && !drag) showTip(-1); };
@@ -1170,7 +1247,6 @@
       var over = e.target.closest && e.target.closest('.cmp-over');
       var day = over ? over.dataset.day : ctx.dates[a.k], g = (over && over.dataset.g) || pinned || (over ? '' : a.key);
       lastDay = day;
-      if (touchy(e)) showTip(-1);          // на телефоне подсказка закрывала бы график, а всё нужное уже в панели
       if (g) openDay(ctx, day, g); else openList(ctx, day);
     };
     svg.onkeydown = function (e) {
@@ -1198,6 +1274,7 @@
       showTip(k);
     };
     ctx.paint();
+    placeTip();
   }
 
   function touchy(e) { return e.pointerType ? e.pointerType !== 'mouse' : Boolean(root.matchMedia && root.matchMedia('(hover: none)').matches); }
@@ -1291,12 +1368,12 @@
     var svg = $('#cmp-wx-svg', box), dayOf = function (e) { return geo.dayAt(e.clientX - svg.getBoundingClientRect().left); };
     svg.onpointerdown = svg.onpointermove = function (e) { geo.tip(dayOf(e)); };
     svg.onpointerleave = function (e) { if (e.pointerType === 'mouse') geo.tip(-1); };
+    svg.onpointercancel = function () { geo.tip(-1); };
     svg.onclick = function (e) {
       var k = dayOf(e);
       lastDay = ctx.dates[k];
       if (!ctx.m.jumps) return;
       // Закреплена группа — её разбор, иначе список групп за день.
-      if (touchy(e)) geo.tip(-1);
       if (pinned || !ctx.hasList) openDay(ctx, ctx.dates[k], pinned || ctx.series[0].key); else openList(ctx, ctx.dates[k]);
     };
   }
@@ -1397,7 +1474,7 @@
   function mayLeave() { return !C.dirtyForm || confirm('Событие не сохранено. Закрыть его без сохранения?'); }
   function openDay(ctx, date, group, byKey) {
     var same = card && card.date === date && card.group === group;
-    if (same && !byKey) { closeCard(ctx); return; }
+    if (same && !byKey && !(ctx.hasList && panelClosed)) { closeCard(ctx); return; }
     if (!same) {
       if (!mayLeave()) return;
       C.dirtyForm = false; draft = null;
@@ -1407,6 +1484,7 @@
     setPin(ctx.series.length > 1 && ctx.series.some(function (s) { return s.key === group; }) ? group : pinned);
     if (ctx.showDay) ctx.showDay();
     paintCard(ctx);
+    if (ctx.hasList && panelClosed) setPanel(ctx, false);
     var el = $('#cmp-card .cmp-day');
     if (!el) return;
     if (byKey) el.focus({ preventScroll: true });
@@ -1429,6 +1507,25 @@
   }
 
   // ---------- панель: список групп за день или разбор дня ----------
+  function explainDay() {
+    var hint = 'Нажмите на пустое место, чтобы выбрать день.';
+    if (pinned) hint = 'Нажмите на график для разбора выделенной группы за день.';
+    else if (panelClosed) hint += ' Список останется скрытым.';
+    else if ($('#cmp-tip').classList.contains('can-scroll')) hint += ' Значения можно прокрутить.';
+    $('.cmp-how').textContent = hint;
+  }
+  // Скрываем саму колонку. Список, разбор и поля незаконченного события остаются в DOM.
+  function setPanel(ctx, closed) {
+    var button = $('#cmp-panel-toggle');
+    panelClosed = closed;
+    $('#cmp-card').hidden = closed;
+    $('#cmp-graph').classList.toggle('has-panel', !closed);
+    button.setAttribute('aria-expanded', String(!closed));
+    button.textContent = (closed ? 'Показать' : 'Скрыть') + ' группы (' + ctx.picked.length + ')';
+    explainDay();
+    if (onResize) onResize();   // Новую ширину и координаты получаем в том же обработчике нажатия.
+  }
+
   // День списка: выбранный, а пока не выбирали — последний, за который посчитано среднее: те же 60 %, без ошибочных записей.
   function listDate(ctx) {
     if (listDay && ctx.dates.indexOf(listDay) >= 0) return listDay;
@@ -1451,6 +1548,8 @@
     listDay = lastDay = date;
     if (ctx.showDay) ctx.showDay();
     paintCard(ctx);
+    if (panelClosed && !byKey) return;
+    if (panelClosed) setPanel(ctx, false);
     var el = $('#cmp-card .cmp-list');
     if (el && byKey) el.focus({ preventScroll: true });
     showPanel(ctx);
@@ -1502,7 +1601,7 @@
      сдвиг ровно такой, чтобы были видны её первые 240 px, а верх графика не ушёл под шапку.
      Графика на экране нет (нажали ниже, в полосах или в таблице) — сначала к началу карточки с графиком. */
   function showPanel(ctx) {
-    var box = $('#cmp-card'), plot = $('#cmp-plot'), head = $('.top'), nav = document.getElementById('nav');
+    var box = $('#cmp-card'), plot = $('.cmp-chart'), head = $('.top'), nav = document.getElementById('nav');
     if (!box || !box.firstChild) return;
     if (!plot || !ctx.hasList) { box.firstChild.scrollIntoView({ block: 'nearest' }); return; }
     var nr = nav ? nav.getBoundingClientRect() : null, lo = (head ? head.getBoundingClientRect().bottom : 0) + 8;
@@ -1854,7 +1953,7 @@
         s.v.map(function (v, i) { return v !== null && i >= s0.from && i <= s0.to && (m.src || n === 1 || lone(s.v, i)) ? '<circle cx="' + X(i).toFixed(1) + '" cy="' + Y(v).toFixed(1) + '" r="3.5" fill="var(--green-2)"/>' : ''; }).join('') +
         // Ошибочная запись: только стрелка у края, число — в подписи при наведении на день.
         s.over.map(function (o, i) {
-          return o && i >= s0.from && i <= s0.to ? '<path class="cmp-over" data-g="' + esc(s.key) + '" data-day="' + dates[i] + '" d="M' + X(i).toFixed(1) + ' ' + (o > 0 ? '1l5 8h-10z' : (h - 2) + 'l5 -8h-10z') + '" fill="var(--bad)"><title>' + esc(s.name + ': ' + bigNum(s.raw[i], m.dec) + ' — проверьте запись') + '</title></path>' : '';
+          return o && i >= s0.from && i <= s0.to ? '<path class="cmp-over" data-g="' + esc(s.key) + '" data-day="' + dates[i] + '" d="M' + X(i).toFixed(1) + ' ' + (o > 0 ? '1l5 8h-10z' : (h - 2) + 'l5 -8h-10z') + '" fill="var(--bad)" aria-label="' + esc(s.name + ': ' + bigNum(s.raw[i], m.dec) + ' — проверьте запись') + '"/>' : '';
         }).join('') +
         '<line class="mc" y1="4" y2="' + (h - 2) + '" stroke="var(--muted)" visibility="hidden"/><circle class="md" r="4" fill="var(--green-2)" stroke="var(--card)" stroke-width="2" visibility="hidden"/></svg></figure>';
     }).join('') + '<p class="small muted cmp-minis-note">Шкала у всех одна: от ' + num(sc.lo, sc.dec) + ' до ' + num(sc.hi, sc.dec) + '. Наведите на день, чтобы увидеть его цифры у всех групп.</p>';
@@ -1867,7 +1966,7 @@
         if (T.isNum(v)) { md.setAttribute('cx', X(i)); md.setAttribute('cy', Y(v)); }
         if (on && s.over[i]) v = s.raw[i];         // настоящее число ошибочной записи
         $('.mv', f).textContent = on ? num(v, m.dec) : num(agg(ctx.D, m, s.groups, dates, ctx.st, s.skip).v, m.dec);
-        $('figcaption small', f).textContent = on ? shortDate(dates[i]) : 'в среднем';
+        $('figcaption small', f).textContent = on ? (s.over[i] ? '⚠ ' : '') + shortDate(dates[i]) : 'в среднем';
       });
     };
     $$('.cmp-mini svg', box).forEach(function (svg) {
@@ -2085,6 +2184,6 @@
   };
   V.hideDairyPlanComparison = function () {
     if (!live || !milkMetric(live.m)) return;
-    ['#cmp-plot', '#cmp-tbl', '#cmp-day-values'].forEach(function (sel) { var el = $(sel); if (el) el.hidden = true; });
+    ['#cmp-plot', '#cmp-tip', '.cmp-how', '#cmp-tbl', '#cmp-day-values'].forEach(function (sel) { var el = $(sel); if (el) el.hidden = true; });
   };
 })(window);

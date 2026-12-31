@@ -39,29 +39,108 @@
     S.LS.set(HOME_GROUPS_KEY, hasAll ? null : selectedArr.slice());
   }
 
+  // Форма живёт до ухода с экрана. При синхронизации меняется только список имён.
+  var disposeWho = null;
+  C.onReset(function () {
+    if (disposeWho) disposeWho();
+    disposeWho = V.refreshWho = null;
+  });
+
   function viewWho() {
-    var st = S.settings(), vEl = C.getView(), hasUsers = st.users.length > 0;
-    vEl.innerHTML = '<div class="fade-in"><div class="hero"><h1>Здравствуйте!</h1><p>' +
-      (hasUsers ? 'Выберите своё имя или введите новое — оно будет подписывать ваши записи. Пароль не нужен.'
-        : 'Введите своё имя — оно будет подписывать ваши записи. Пароль не нужен.') + '</p></div>' +
-      '<div class="card"><h2>Кто вносит данные</h2>' +
-      (hasUsers ? '<div class="actions" id="who-list" style="margin-bottom:10px">' + st.users.map(function (u) {
-        return '<button class="btn" type="button" data-user="' + esc(u) + '">' + esc(u) + '</button>';
-      }).join('') + '</div>' : '') +
+    if (V.refreshWho) { V.refreshWho(); return; }
+    var vEl = C.getView(), hash = root.location.hash;
+    vEl.innerHTML = '<div><div class="hero"><h1>Здравствуйте!</h1><p></p></div>' +
+      '<div class="card"><h2>Кто вносит данные</h2><div class="actions" id="who-list" style="margin-bottom:10px"></div>' +
       '<div class="add-row"><input type="text" id="who-new" placeholder="Имя и фамилия, например: Иванова А."><button class="btn btn-primary" type="button" id="who-add">Войти</button></div></div></div>';
-    var pick = function (name) {
+    var input = $('#who-new'), add = $('#who-add'), list = $('#who-list');
+    var users, press, dbId, epoch;
+    function changedBase() {
+      var s = S.state, i = s.info || {};
+      return (dbId && (dbId !== s.dbId || (i.dbId && dbId !== i.dbId))) ||
+        (epoch && (epoch !== s.epoch || (i.epoch && epoch !== String(i.epoch))));
+    }
+    function refresh() {
+      var next = S.settings().users, reset = changedBase();
+      if (reset) input.value = '';
+      dbId = S.state.dbId;
+      epoch = S.state.epoch;
+      // Перестановка даже соседних кнопок способна сдвинуть цель до нативного click.
+      if (press && (reset || (press.name && next.indexOf(press.name) < 0))) press.cancelled = true;
+      if (press ? !press.cancelled : input.value.trim()) return;
+      if (!reset && JSON.stringify(users) === JSON.stringify(next)) return;
+      users = next;
+      $('.hero p', vEl).textContent = users.length
+        ? 'Выберите своё имя или введите новое — оно будет подписывать ваши записи. Пароль не нужен.'
+        : 'Введите своё имя — оно будет подписывать ваши записи. Пароль не нужен.';
+      list.hidden = !users.length;
+      list.innerHTML = users.map(function (u) {
+        return '<button class="btn" type="button" data-user="' + esc(u) + '">' + esc(u) + '</button>';
+      }).join('');
+      $$('[data-user]', list).forEach(function (b) { bind(b, b.dataset.user); });
+    }
+    function pick(button, saved) {
+      if (!button.isConnected || S.state.user || document.hidden || root.location.hash !== hash) return;
+      var p = press;
+      press = null;
+      if ((p && (p.cancelled || p.button !== button || p.value !== (saved || input.value))) || changedBase() ||
+          (button !== add && (!saved || button.dataset.user !== saved || S.settings().users.indexOf(saved) < 0))) {
+        refresh();
+        return;
+      }
+      var name = saved || input.value;
       name = (name || '').trim();
-      if (!name) { S.toast('Введите имя'); return; }
+      if (!name) { refresh(); S.toast('Введите имя'); return; }
       S.state.user = name;
       S.LS.set('tmr.user', name);
       S.ensureInList('users', name);
       S.updateUserBadge();
       if (root.App && root.App.render) root.App.render();
+    }
+    function cancel() {
+      if (!press || press.cancelled) return;
+      press.cancelled = true;
+      refresh();
+    }
+    function pointerEnd(e) {
+      if (!press || press.id !== e.pointerId) return;
+      if (e.type === 'pointercancel' || !press.button.contains(document.elementFromPoint(e.clientX, e.clientY))) cancel();
+    }
+    function bind(button, saved) {
+      function begin(id) {
+        press = { button: button, name: saved, value: saved || input.value, id: id };
+      }
+      button.onpointerdown = function (e) {
+        if (e.isPrimary && e.button === 0) begin(e.pointerId);
+      };
+      button.onkeydown = function (e) {
+        if (e.key !== ' ' && e.key !== 'Enter') return;
+        if (e.repeat) e.preventDefault();
+        else begin();
+      };
+      button.onblur = function () { if (press && press.button === button && press.id === undefined) cancel(); };
+      button.onclick = function () { pick(button, saved); };
+    }
+    function escape(e) { if (e.key === 'Escape') cancel(); }
+    function hidden() { if (document.hidden) cancel(); }
+    var events = { pointerup: pointerEnd, pointercancel: pointerEnd, blur: cancel, pagehide: cancel, keydown: escape };
+    Object.keys(events).forEach(function (key) { root.addEventListener(key, events[key]); });
+    document.addEventListener('visibilitychange', hidden);
+    V.refreshWho = refresh;
+    disposeWho = function () {
+      Object.keys(events).forEach(function (key) { root.removeEventListener(key, events[key]); });
+      document.removeEventListener('visibilitychange', hidden);
     };
-    $$('[data-user]', vEl).forEach(function (b) { b.onclick = function () { pick(b.dataset.user); }; });
-    $('#who-add').onclick = function () { pick($('#who-new').value); };
-    $('#who-new').onkeydown = function (e) { if (e.key === 'Enter') pick(e.target.value); };
-    if (!hasUsers) setTimeout(function () { var inp = $('#who-new'); if (inp) inp.focus(); }, 0);
+    bind(add);
+    input.onpointerdown = function (e) {
+      if (e.isPrimary && e.button === 0) press = { button: input, id: e.pointerId };
+    };
+    input.onclick = function () { press = null; refresh(); };
+    input.oninput = function () { if (!input.value.trim()) refresh(); };
+    input.onkeydown = function (e) {
+      if (e.key === 'Enter' && !e.repeat && !e.isComposing) { press = null; pick(add); }
+    };
+    refresh();
+    if (!users.length) input.focus();
   }
 
   // Сводка по хозяйству нужна и экрану, и счётчику в меню — считается один раз на каждую версию данных.
@@ -72,9 +151,12 @@
     return snapCache;
   }
 
+  // Карточки «Диагностики» про раздачу корма: их причину плитка группы называет в строке «Потребление».
+  var FEED_CARDS = ['MIXER_IDLE', 'MISSED', 'FEWER', 'UNDERFED', 'SHIFT', 'NORM_CUT', 'SCALES'];
+
   function computeHomeSnapshot(st, today) {
     var allSessions = S.sessions(), dmRecs = S.dms(), intakeRecs = S.intakes(), walkRecs = S.walks(), manureRecs = S.manures();
-    var intakeAll = S.intakeAllCalc();
+    var intakeAll = S.intakeFixed ? S.intakeFixed(today) : S.intakeAllCalc();
     var intakeMap = {};
     intakeAll.forEach(function (c) {
       var g = c.row.group;
@@ -93,11 +175,8 @@
       if (r.data.date === tmrLastDay[g].date) tmrLastDay[g].items.push({ rec: r, s: r.data, c: c });
     });
     Object.keys(tmrLastDay).forEach(function (g) {
-      var arr = tmrLastDay[g].items.slice().sort(function (a, b) {
-        return ((a.s.loadNo || 1) - (b.s.loadNo || 1)) || String(a.s.createdAt || '').localeCompare(String(b.s.createdAt || ''));
-      });
-      var agg = T.dayFeedSummary(arr.map(function (x) { return { s: x.s, c: x.c }; }), st);
-      if (agg) tmrByGroup[g] = { rec: arr[arr.length - 1].rec, calc: agg.c };
+      var agg = T.siftDay(tmrLastDay[g].items, st);
+      if (agg) tmrByGroup[g] = { rec: agg.items[agg.items.length - 1].rec, calc: agg.c };
     });
 
     var walkByGroup = {};
@@ -143,7 +222,40 @@
       return days === 0 ? 'сегодня' : days === 1 ? 'вчера' : (days > 0 && days <= 60 ? days + '\u00A0дн. назад' : T.ruDate(iso));
     };
 
-    var alerts = [];
+    var alerts = [], intakeAlerts = {}, cardLevel = {}, feedCause = {}, siftHits = {};
+    var diag = S.diagnose(14, today);
+    // Карточка объединяет группы, но для каждой строки нужны её дата, причина и уровень клетки.
+    // Просев в уровень плитки здесь не берём: о нём судит правило самой плитки.
+    diag.roots.forEach(function (root) {
+      root.groups.forEach(function (hit) {
+        if (root.code === 'SIFT') { siftHits[hit.group] = hit; return; }
+        var cell = diag.cells[hit.group + '|' + hit.date];
+        // Пометки о весах цвета не имеют — тогда уровень карточки. Простой миксера — одно событие на многие группы:
+        // выше «проверить» он плитку не поднимает, красный остаётся за причинами самой группы.
+        var reason = cell && cell.reasons.filter(function (r) { return r.code === root.code; })[0];
+        var idle = root.code === 'MIXER_IDLE';
+        var level = idle ? 'warn' : (reason && reason.level !== 'info' ? reason.level : root.level);
+        if (cardLevel[hit.group] !== 'bad') cardLevel[hit.group] = level;
+        var was = feedCause[hit.group];
+        // Своя красная причина называется вместо простоя, даже если это остатки
+        if (FEED_CARDS.indexOf(root.code) >= 0 || (level === 'bad' && was && was.idle)) {
+          if (!was || (was.level !== 'bad' && level === 'bad') || (was.level === level && hit.date > was.date)) {
+            feedCause[hit.group] = { level: level, date: hit.date, name: root.name, text: hit.text, idle: idle };
+          }
+        }
+        if (root.code !== 'ATE_LESS' && root.code !== 'LEFTOVERS') return;
+        var alert = {
+          cls: level, day: T.dayNum(hit.date),
+          href: '#/intake', intakeDate: hit.date, text: hit.group + ' · ' + T.ruDate(hit.date) + ' · ' + hit.text,
+          act: 'В ведомость →'
+        };
+        alerts.push(alert);
+        var previous = intakeAlerts[hit.group];
+        if (!previous || (previous.cls !== 'bad' && alert.cls === 'bad') || (previous.cls === alert.cls && alert.day > previous.day)) {
+          intakeAlerts[hit.group] = alert;
+        }
+      });
+    });
     var adjItems = dmItems.filter(function (x) { return x.needsAdj; });
     adjItems.forEach(function (x) {
       var lc = x.last.calc, ld = x.last.data;
@@ -155,25 +267,29 @@
         act: 'В СВ →'
       });
     });
+    var recent = function (date) { return T.dayNum(today) - T.dayNum(date) <= 14; };
+    // Тревога о просеве: what — что не так, m — замес, о котором она (запись и расчёт), sort — итог с сортировкой или пусто.
+    var siftAlert = function (g, what, date, m, sort, cv) {
+      var det = [];
+      if (T.isNum(cv)) det.push('CV\u00A0' + T.fix(cv, 1) + '\u00A0% (> ' + T.fmt(st.p.cvLimit, 0) + ')');
+      if (m.s.mixer) det.push(m.s.mixer + (m.c.mixerFill ? ' (' + T.fmt(m.c.mixerFill.fillPct, 0) + '\u00A0%)' : ''));
+      if (sort) det.push(sort.replace(/^Сортировка:\s*/, ''));
+      alerts.push({
+        cls: 'bad', day: T.dayNum(date), href: '#/group/' + encodeURIComponent(g),
+        text: g + ': ' + what + (det.length ? ' · ' + det.join(' · ') : '') + ' · ' + agoLabel(date), act: 'Группа →'
+      });
+    };
     allGroups.forEach(function (g) {
       var tm = tmrByGroup[g];
-      if (tm) {
-        var dTm = T.dayNum(today) - T.dayNum(tm.rec.data.date);
-        if (dTm <= 14 && (tm.calc.unif === 'Неоднородно' || (tm.calc.sort && /^Сортировка/.test(tm.calc.sort)))) {
-          var isUnifBad = tm.calc.unif === 'Неоднородно';
-          var tDet = [];
-          if (isUnifBad && T.isNum(tm.calc.worst)) tDet.push('CV\u00A0' + T.fix(tm.calc.worst, 1) + '\u00A0% (> ' + T.fmt(st.p.cvLimit, 0) + ')');
-          if (tm.rec.data.mixer) tDet.push(tm.rec.data.mixer + (tm.calc.mixerFill ? ' (' + T.fmt(tm.calc.mixerFill.fillPct, 0) + '\u00A0%)' : ''));
-          if (tm.calc.sort && /^Сортировка/.test(tm.calc.sort)) tDet.push(tm.calc.sort.replace(/^Сортировка:\s*/, ''));
-          alerts.push({
-            cls: 'bad',
-            day: T.dayNum(tm.rec.data.date),
-            href: '#/group/' + encodeURIComponent(g),
-            text: g + ': ' + (isUnifBad ? 'смешивание неоднородно' : 'сортировка корма') + (tDet.length ? ' · ' + tDet.join(' · ') : '') + ' · ' + agoLabel(tm.rec.data.date),
-            act: 'Группа →'
-          });
-        }
+      var sort = tm && recent(tm.rec.data.date) && /^Сортировка/.test(tm.calc.sort || '') ? tm.calc.sort : '';
+      // Неоднородность — только у групп карточки: нормальный просев этой группы или миксера тревогу снимает.
+      var hit = siftHits[g], sameDay = false;
+      if (hit && recent(hit.date)) {
+        var sf = diag.cells[g + '|' + hit.date].sift;
+        sameDay = Boolean(tm && tm.rec.data.date === hit.date);
+        siftAlert(g, 'смешивание неоднородно', hit.date, sf, sameDay ? sort : '', sf.c.worst);
       }
+      if (sort && !sameDay) siftAlert(g, 'сортировка корма', tm.rec.data.date, { s: tm.rec.data, c: tm.calc }, sort, null);
       var wk = walkByGroup[g];
       if (wk) {
         var dWk = T.dayNum(today) - T.dayNum(wk.rec.data.date);
@@ -199,7 +315,7 @@
       var mn = manureByGroup[g];
       if (mn) {
         var dMn = T.dayNum(today) - T.dayNum(mn.rec.data.date);
-        if (dMn <= 14 && (cls(mn.calc.verdict) === 'bad' || mn.calc.starchHigh)) {
+        if (dMn <= 14 && T.manureOff(mn.calc)) {
           var mnParts = [], mnN = mn.calc.norms || [st.m.topMax, st.m.midMax, st.m.botMin];
           if (mn.calc.fl[0]) mnParts.push('верх ' + T.fmt(mn.calc.p[0], 1) + '\u00A0% (>\u00A0' + T.fmt(mnN[0], 0) + ')');
           if (mn.calc.fl[1]) mnParts.push('сред ' + T.fmt(mn.calc.p[1], 1) + '\u00A0% (>\u00A0' + T.fmt(mnN[1], 0) + ')');
@@ -215,45 +331,25 @@
           });
         }
       }
-      var ic = intakeMap[g];
-      var icDev = ic ? (T.isNum(ic.effDev) ? ic.effDev : ic.dev) : null;
-      var icBase = ic ? (ic.prevCnt >= 2 ? ic.prevAvg7 : ic.avg7) : null;
-      if (ic && T.isNum(icDev) && icDev < -5 && T.dayNum(today) - T.dayNum(ic.row.date) <= 7) {
-        var icDet = T.signed(icDev, 1) + '\u00A0%';
-        if (T.isNum(ic.dmi) && T.isNum(icBase)) icDet += ' (' + T.fix(ic.dmi, 1) + ' vs ' + T.fix(icBase, 1) + '\u00A0кг СВ)';
-        if (T.isNum(ic.refpct)) icDet += ' · ост. ' + T.fix(ic.refpct, 1) + '\u00A0%';
-        alerts.push({
-          cls: 'warn',
-          day: T.dayNum(ic.row.date),
-          href: '#/group/' + encodeURIComponent(g),
-          text: g + ': потребление ' + icDet + ' · ' + agoLabel(ic.row.date),
-          act: 'Группа →'
-        });
-      }
     });
-    var badMixers = {};
-    intakeAll.forEach(function (c) {
-      var mf = c.mixerFill;
-      if (!mf || mf.level !== 'bad' || !c.row.date) return;
-      var age = T.dayNum(today) - T.dayNum(c.row.date);
-      if (!T.isNum(age) || age < 0 || age > 3) return;
-      var mx = mf.mixer || 'Миксер';
-      var key = c.row.date + '|' + mx;
-      if (!badMixers[key]) {
-        badMixers[key] = { date: c.row.date, mixer: mx, pct: mf.pct, batchKg: mf.batchKg, label: mf.label, groups: [] };
-      }
-      if (c.row.group && badMixers[key].groups.indexOf(c.row.group) < 0) badMixers[key].groups.push(c.row.group);
+    // Перегруз берём из клеток «Диагностики»: там учтены и замесы Kepler, и ведомость, и исправность весов.
+    var overloads = {};
+    diag.cellList.forEach(function (c) {
+      var age = T.dayNum(today) - T.dayNum(c.date);
+      if (!(age >= 0 && age < 3)) return;
+      var reason = c.reasons.filter(function (r) { return r.code === 'OVERLOAD'; })[0];
+      if (!reason) return;
+      var key = c.date + '|' + c.mixer;
+      var o = overloads[key] || (overloads[key] = { date: c.date, mixer: c.mixer || 'Миксер', groups: [] });
+      if (!o.reason || reason.fill > o.reason.fill) o.reason = reason;
+      o.groups.push(c.group);
     });
-    Object.keys(badMixers).forEach(function (k) {
-      var bm = badMixers[k];
-      var grpTxt = bm.groups.slice(0, 2).join(', ') + (bm.groups.length > 2 ? ' +' + (bm.groups.length - 2) : '');
+    Object.keys(overloads).forEach(function (k) {
+      var o = overloads[k];
+      var grpTxt = o.groups.slice(0, 2).join(', ') + (o.groups.length > 2 ? ' +' + (o.groups.length - 2) : '');
       alerts.push({
-        cls: 'bad',
-        day: T.dayNum(bm.date),
-        href: '#/intake',
-        intakeDate: bm.date,
-        text: bm.mixer + ': ' + bm.label.toLowerCase() + ' ' + T.fmt(bm.pct, 0) + '\u00A0%' +
-          (bm.batchKg ? ' (' + T.fmt(bm.batchKg, 0) + '\u00A0кг' + (grpTxt ? ', ' + grpTxt : '') + ')' : '') + ' · ' + agoLabel(bm.date),
+        cls: o.reason.level, day: T.dayNum(o.date), href: '#/intake', intakeDate: o.date,
+        text: o.mixer + ' · ' + o.reason.text + ' · ' + grpTxt + ' · ' + agoLabel(o.date),
         act: 'В ведомость →'
       });
     });
@@ -288,7 +384,7 @@
     });
     return {
       allSessions: allSessions, dmRecs: dmRecs, intakeRecs: intakeRecs, walkRecs: walkRecs, manureRecs: manureRecs,
-      intakeAll: intakeAll, intakeMap: intakeMap, tmrByGroup: tmrByGroup, walkByGroup: walkByGroup, manureByGroup: manureByGroup,
+      cells: diag.cells, cardLevel: cardLevel, feedCause: feedCause, siftHits: siftHits, intakeAlerts: intakeAlerts, intakeMap: intakeMap, tmrByGroup: tmrByGroup, walkByGroup: walkByGroup, manureByGroup: manureByGroup,
       allGroups: allGroups, dmItems: dmItems, forageItems: forageItems, adjItems: adjItems, staleItems: staleItems,
       todayIntakeGroups: todayIntakeGroups, hasIntakeToday: hasIntakeToday, hasAny: hasAny,
       agoLabel: agoLabel, alerts: alerts
@@ -346,10 +442,18 @@
         var gType = T.groupTypeFor(g, st);
         typeCounts[gType] = (typeCounts[gType] || 0) + 1;
 
-        var intakeMain = ic && T.isNum(ic.dmi) ? T.fix(ic.dmi, 1) + '\u00A0кг СВ' : (ic && T.isNum(ic.feddm) ? 'розд. ' + T.fix(ic.feddm, 1) + '\u00A0кг' : '—');
-        var intakeSub = ic ? ((T.isNum(ic.refpct) ? 'ост. ' + T.fix(ic.refpct, 1) + '\u00A0% · ' : '') + (ic.mixerFill ? 'микс. ' + T.fmt(ic.mixerFill.pct, 0) + '\u00A0% · ' : '') + agoLabel(ic.row.date)) : 'не вносили';
-        var icDev2 = ic ? (T.isNum(ic.effDev) ? ic.effDev : ic.dev) : null;
-        var intakeCls = (ic && ((T.isNum(icDev2) && icDev2 < -5) || (ic.mixerFill && ic.mixerFill.level === 'bad'))) ? ' t-warn' : '';
+        // Числа — из клетки «Диагностики» за день последней строки: раздача по загрузке или исправленная — «≈».
+        // Клетка без расчёта — раздача неизвестна или загружена не вся. Нет клетки за этот день — числа ведомости.
+        var cell = ic && snap.cells[g + '|' + ic.row.date], calc = cell ? cell.intake : (ic && ic.noFeed ? null : ic);
+        var approx = (cell && cell.feed && cell.feed.est) || (ic && ic.fix && (ic.fix.kind === 'load' || ic.fix.kind === 'est')) ? '≈\u00A0' : '';
+        var noFeedMain = (cell && cell.feed && cell.feed.unknown) || (ic && ic.fix && ic.fix.kind === 'unknown') ? 'раздача неизвестна'
+          : ((cell && cell.feed && cell.feed.part) || (ic && ic.fix && ic.fix.kind === 'part') ? 'раздача не вся' : 'вес не подтв.');
+        var intakeMain = !ic ? '—' : (!calc ? noFeedMain
+          : (T.isNum(calc.dmi) ? approx + T.fix(calc.dmi, 1) + '\u00A0кг СВ' : (T.isNum(calc.feddm) ? approx + 'розд. ' + T.fix(calc.feddm, 1) + '\u00A0кг' : '—')));
+        var intakeFeSub = ic && T.isNum(ic.fe) ? 'FE\u00A0' + T.fmt(ic.fe, 2) + ' · ' : '';
+        var intakeSub = ic ? (intakeFeSub + (calc && T.isNum(calc.refpct) ? 'ост. ' + approx + T.fix(calc.refpct, 1) + '\u00A0% · ' : '') + (ic.mixerFill ? 'микс. ' + T.fmt(ic.mixerFill.pct, 0) + '\u00A0% · ' : '') + agoLabel(ic.row.date)) : 'не вносили';
+        var cause = snap.feedCause[g], causeName = cause ? cause.name.charAt(0).toLowerCase() + cause.name.slice(1) : '';
+        var intakeAlert = snap.intakeAlerts[g], intakeCls = intakeAlert ? ' t-' + intakeAlert.cls : '';
 
         var dmMain = tmrDm ? T.fix(tmrDm.dm, 1) + '\u00A0%' : '—';
         var dmSub = tmrDm ? (tmrDm.source === 'СВ кормов' ? 'СВ кормов · ' : 'из просева · ') + agoLabel(tmrDm.date) : 'не мерили';
@@ -360,7 +464,7 @@
 
         var manMain = mn ? mn.calc.verdict : '—';
         var manSub = mn ? ((T.isNum(mn.rec.data.starch) ? 'крахмал ' + T.fmt(mn.rec.data.starch, 1) + '\u00A0% · ' : '') + agoLabel(mn.rec.data.date)) : 'не промывали';
-        var manCls = mn ? (cls(mn.calc.verdict) === 'bad' || mn.calc.starchHigh ? ' t-bad' : '') : '';
+        var manCls = mn && T.manureOff(mn.calc) ? ' t-bad' : '';
 
         var walkMain = '—', walkSub = 'не проводили', walkCls = '';
         if (wk) {
@@ -372,13 +476,16 @@
           walkCls = wc.level === 'bad' ? ' t-bad' : (wc.level === 'warn' ? ' t-warn' : '');
         }
 
-        var isBad = (tm && (cls(tm.calc.unif) === 'bad' || cls(tm.calc.sort) === 'bad')) ||
+        var card = snap.cardLevel[g];
+        // Открытая карточка просева — тоже «смешивание неоднородно», даже если после неё был замер с одной пробой
+        var isBad = Boolean(snap.siftHits[g]) || (tm && (cls(tm.calc.unif) === 'bad' || cls(tm.calc.sort) === 'bad')) ||
           (wk && wk.calc.level === 'bad') ||
-          (mn && (cls(mn.calc.verdict) === 'bad' || mn.calc.starchHigh));
+          (mn && T.manureOff(mn.calc)) ||
+          card === 'bad';
         var isWarn = (tm && (cls(tm.calc.struct) === 'bad' || T.dayNum(today) - T.dayNum(tm.rec.data.date) > 14)) ||
           (wk && wk.calc.level === 'warn') ||
-          (ic && T.isNum(icDev2) && icDev2 < -5);
-        var hasData = Boolean(ic || tmrDm || tm || wk || mn);
+          card === 'warn';
+        var hasData = Boolean(ic || tmrDm || tm || wk || mn || card || snap.siftHits[g]);
         if (hasData) withDataCnt++;
         var gLevel = isBad ? 'bad' : isWarn ? 'warn' : hasData ? 'good' : '';
         if (gLevel === 'bad') badGroupsCnt++;
@@ -391,7 +498,9 @@
         var cardHtml = '<a class="card group-card ' + gLevel + '" href="#/group/' + encodeURIComponent(g) + '">' +
           '<h2><span class="gc-title"><span>' + esc(g) + '</span><span class="gc-type">' + esc(gTypeLbl) + '</span></span>' + gTag + '</h2>' +
           '<div class="gm-grid">' +
-          '<div class="gm-cell"><span>Потребление</span><b class="' + intakeCls + '">' + esc(intakeMain) + '</b><small title="' + esc(intakeSub) + '">' + esc(intakeSub) + '</small></div>' +
+          '<div class="gm-cell"><span>Потребление</span><b class="' + intakeCls + '">' + esc(intakeMain) + '</b><small title="' + esc(intakeSub) + '">' + esc(intakeSub) + '</small>' +
+          // Цвет — на вложенном span: у самого small его перебивает правило .gm-cell > small
+          (cause ? '<small style="white-space:normal" title="' + esc(cause.text) + '"><span class="t-' + cause.level + '">' + esc(causeName) + '</span> · ' + esc(agoLabel(cause.date)) + '</small>' : '') + '</div>' +
           '<div class="gm-cell"><span>СВ TMR</span><b>' + esc(dmMain) + '</b><small title="' + esc(dmSub) + '">' + esc(dmSub) + '</small></div>' +
           '<div class="gm-cell"><span>Просев TMR</span><b class="' + siftCls + '">' + esc(siftMain) + '</b><small title="' + esc(siftSub) + '">' + esc(siftSub) + '</small></div>' +
           '<div class="gm-cell"><span>Промывка</span><b class="' + manCls + '">' + esc(manMain) + '</b><small title="' + esc(manSub) + '">' + esc(manSub) + '</small></div>' +
@@ -559,13 +668,14 @@
       };
     });
     addRecent(intakeRecs, function (r) {
-      var c = S.intakeCalcOf(r);
+      var c = S.intakeCalcOf(r, today);
+      var approx = c.fix && (c.fix.kind === 'load' || c.fix.kind === 'est') ? '≈\u00A0' : '';
       return {
         href: '#/intake',
         title: c.row.group || 'Потребление',
-        meta: T.ruDate(c.row.date) + ' · Потребление · ' + show(c.row.heads) + '\u00A0гол.' + (r.author ? ' · ' + r.author : ''),
-        right: T.isNum(c.dmi) ? '<b>' + T.fix(c.dmi, 1) + '\u00A0кг СВ</b>' : '',
-        tags: (c.verdict ? tag(c.verdict) : '') + (T.isNum(c.refpct) ? '<span class="tag">остаток ' + T.fix(c.refpct, 1) + '\u00A0%</span>' : '')
+        meta: T.ruDate(c.row.date) + ' · Потребление · ' + show(c.row.heads) + '\u00A0гол.' + (T.isNum(c.fe) ? ' · FE\u00A0' + T.fmt(c.fe, 2) : '') + (r.author ? ' · ' + r.author : ''),
+        right: T.isNum(c.dmi) ? '<b>' + approx + T.fix(c.dmi, 1) + '\u00A0кг СВ</b>' : (c.noFeed ? '<span class="muted small">вес не подтв.</span>' : ''),
+        tags: (c.verdict ? tag(c.verdict) : '') + (T.isNum(c.refpct) ? '<span class="tag">остаток ' + approx + T.fix(c.refpct, 1) + '\u00A0%</span>' : '')
       };
     });
     addRecent(walkRecs, function (r) {
@@ -785,7 +895,7 @@
       card('#/shifts', 'График смен', 'Кто из механизаторов работал на каждом миксере: для разбора работы по сменам.', 'смена') + '</div>' +
       '<div class="sec-head" style="margin-top:20px"><h2>Аналитика и справка</h2></div>' +
       '<div class="grid cols-2">' +
-      card('#/diag', 'Диагностика МТФ', 'Светофорная матрица Группы × Дни, коренные причины и кормоцех Kepler.', 'МТФ') +
+      card('#/diag', 'Диагностика МТФ', 'Что случилось по дням и группам, и кормоцех Kepler.', 'МТФ') +
       card('#/summary', 'Сравнение групп', 'Один показатель по любым группам в динамике: график, цифры и выгрузка в Excel.', '≷') +
       card('#/help', 'Методика и нормы', 'Как отбирать пробы, нормы Penn State и подсказки по всем разделам.', '?') +
       '</div></div>';

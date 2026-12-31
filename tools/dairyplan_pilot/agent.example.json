@@ -1,0 +1,21 @@
+{
+  "journal": "data/agent.sqlite",
+  "evidenceDir": "evidence",
+  "inputs": {"combined": "reports/Combined.tsv"},
+  "format": {
+    "encoding": "utf-8",
+    "date_format": "%Y-%m-%d",
+    "time_format": "%H:%M:%S",
+    "decimal_mark": "."
+  },
+  "receiver": {
+    "url": "http://127.0.0.1:18090",
+    "dbId": "COPY_DB_ID_FROM_RECEIVER",
+    "epoch": "COPY_EPOCH_FROM_RECEIVER",
+    "tokenFile": "secrets/agent.token"
+  },
+  "pollSeconds": 15,
+  "timeoutSeconds": 5,
+  "maxCheckDelayMinutes": 60,
+  "versions": []
+}

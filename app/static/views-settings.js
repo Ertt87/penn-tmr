@@ -1,4 +1,4 @@
-/* Экран настроек: группы, корма, миксеры, Kepler, бэкапы, Excel, корзина. */
+/* Экран настроек: группы, корма, миксеры, Kepler, погода, бэкапы, Excel, корзина. */
 (function (root) {
   'use strict';
   var T = root.TMR, S = root.Store, U = root.UI, V = root.Views, C = V._;
@@ -8,14 +8,30 @@
 
   var keplerDirCache = null, keplerDraftMap = null;
   var lastUpdateCheck = null;
+  var places = null;                   // список населённых пунктов для погоды: грузится, когда начали искать
   var feedEditIdx = -1, groupEditIdx = -1, mixerEditIdx = -1;
   var settingsTab = 'farm';
   var grpSearch = '', feedSearch = '', kpSearch = '', kpFilter = 'all';
+  var pendingJsonPlan = null, pendingJsonConflicts = null;
   function setSettingsTab(t) { if (/^(farm|integrations|norms|data)$/.test(t)) settingsTab = t; }
-  C.onReset(function () { keplerDraftMap = null; feedEditIdx = -1; groupEditIdx = -1; mixerEditIdx = -1; });
+  C.onReset(function () { keplerDraftMap = null; feedEditIdx = -1; groupEditIdx = -1; mixerEditIdx = -1; pendingJsonPlan = null; pendingJsonConflicts = null; });
+
+  var loadJsonLabel = 'Загрузить из JSON';
+
+  function importHint(info) {
+    var text = 'Кнопка «' + loadJsonLabel + '» принимает только копию записей в формате JSON.';
+    if (info.pilotReceiver === true && (info.launchMode === 'exe' || info.launchMode === 'source')) {
+      text += ' Для переноса из XLSX укажите отдельный пустой профиль, созданный через <code>admin init</code>. Если он открыт командой <code>serve</code>, остановите её через Ctrl+C. ';
+      text += info.launchMode === 'exe'
+        ? 'Пример для PowerShell из папки <code>01-receiver</code><br><code>.\\TMR-Pilot.exe --import "C:\\TMR\\Журнал.xlsx" --profile "C:\\TMR\\Перенос"</code><br>Пошаговая инструкция в <code>docs/dairyplan-xlsx.md</code> в распакованном комплекте.'
+        : 'Запустите локально receiver.py с аргументами <code>--import "Журнал.xlsx" --profile "Перенос"</code>.';
+    }
+    return '<p class="small" style="overflow-wrap:anywhere">' + text + '</p>';
+  }
 
   function viewSettings() {
     var st = S.settings(), vEl = C.getView();
+    var info = S.state.info || {}, pilot = info.pilotReceiver === true;
     if (groupEditIdx >= st.groups.length) groupEditIdx = -1;
     if (mixerEditIdx >= st.mixers.length) mixerEditIdx = -1;
     if (feedEditIdx >= st.feeds.length) feedEditIdx = -1;
@@ -39,6 +55,10 @@
               '<select id="ge-type" aria-label="Тип группы">' +
               T.GROUP_TYPES.map(function (tp) { return '<option value="' + tp[0] + '"' + (tp[0] === curGt ? ' selected' : '') + '>' + esc(tp[1]) + '</option>'; }).join('') +
               '</select>' +
+              '<div class="warn-inline" id="ge-warn" role="status" hidden style="flex:1 1 100%;margin-top:0">' +
+              'Записи, присланные под прежним названием, сервер не переименует. Если устройство без связи внесёт запись ' +
+              'по старому списку групп, после отправки она останется отдельной строкой под прежним названием. ' +
+              'Сначала дождитесь, пока все устройства отправят записи.</div>' +
               '<div class="actions"><button class="btn btn-sm btn-primary" type="button" id="ge-save">Сохранить</button><button class="btn btn-sm" type="button" id="ge-cancel">Отмена</button></div>' +
               '</div></div>';
           }
@@ -180,7 +200,14 @@
         '<div class="grid cols-2">' + chipList('opers', 'Операторы', 'Кто готовит корм.') + chipList('users', 'Кто вносит данные', 'Имена появляются при первом входе.') + '</div>';
     } else if (tab === 'integrations') {
       var phoneAccessHtml = (function () {
-        var info = S.state.info || {}, addrs = info.addrs || [], port = info.port;
+        if (pilot) {
+          return '<p>Откройте в браузере на ПК приёмника адрес из консоли' +
+            (info.port ? ' <b>http://127.0.0.1:' + esc(String(info.port)) + '/</b>' : '') +
+            '. Приёмник слушает только этот компьютер. С телефона и других ПК веб-интерфейс недоступен.</p>' +
+            '<p>Веб-интерфейс работает по локальному HTTP. Отдельный HTTPS-прокси пилота предназначен только для обмена агента DairyPlan и не открывает веб-интерфейс.</p>' +
+            '<p class="small muted" style="margin:0"><b>Остановка.</b> В консоли демо введите <kbd>Q</kbd> и нажмите Enter или нажмите Ctrl+C. Для отдельно запущенного приёмника <code>serve</code> нажмите Ctrl+C в его консоли.</p>';
+        }
+        var addrs = info.addrs || [], port = info.port;
         var out = '';
         if (addrs.length) {
           out += '<p style="margin:0 0 8px">Откройте на телефоне в той же сети Wi-Fi:</p><ul style="margin:0 0 10px;padding-left:20px">';
@@ -203,10 +230,20 @@
         out += '<div class="actions"><button class="btn" type="button" id="refresh-net">Обновить адреса</button></div>';
         out += '<p class="small muted" style="margin:10px 0 0">' +
           (port ? 'Если телефон не подключается, откройте входящий порт ' + esc(String(port)) + ' в брандмауэре Windows (см. ПРОЧТИ.md). ' : '') +
-          'На ПК приложение работает в фоновом режиме — иконка «Анализ кормления» возле часов (правый клик → Выход).</p>';
+          'Если «Анализ кормления» запущен со значком возле часов, нажмите его правой кнопкой и выберите «Выход». При запуске в консоли нажмите Ctrl+C в окне сервера.</p>';
         return out;
       })();
-      tabBodyHtml = '<div class="card" id="kepler-card"><h2>Интеграция с Kepler (раздачи корма) <span id="kp-status-tag">' +
+      tabBodyHtml = '<div class="card dp-card" id="dp-settings"></div>';
+      if (pilot) {
+        tabBodyHtml += '<div class="card"><h2>Интеграция с Kepler (раздачи корма)</h2><p style="margin:0">Загрузка из Kepler отключена в пилоте. Раздачу и поголовье внесите вручную в <a href="#/intake/sheet">суточной ведомости</a>.</p></div>' +
+          '<div class="card"><h2>Погода на улице</h2><p style="margin:0">В пилоте загрузка погоды отключена. Температура с метеостанций в сравнении групп не отображается.</p></div>' +
+          '<div class="grid cols-2">' +
+          '<div class="card"><h2>Чат фермы в Telegram</h2><p style="margin:0">Бот и отправка в чат фермы через приёмник в пилоте недоступны.</p></div>' +
+          '<div class="card"><h2>Доступ на ПК приёмника</h2>' + phoneAccessHtml + '</div></div>';
+      } else if (info.pilotReceiver !== false) {
+        tabBodyHtml += '<div class="card"><p style="margin:0">Сведения о доступе и интеграциях появятся после получения ответа от сервера.</p></div>';
+      } else {
+      tabBodyHtml += '<div class="card" id="kepler-card"><h2>Интеграция с Kepler (раздачи корма) <span id="kp-status-tag">' +
         (S.state.info && S.state.info.kepler ? '<span class="tag good">Подключено</span>' : '<span class="tag">Не подключено</span>') + '</span></h2>' +
         '<p class="small muted" style="margin:0 0 10px">Автоматическая загрузка суточных раздач (<b>Роздано, кг</b>) и поголовья (<b>Голов</b>) в раздел «Потребление». Утренние остатки вводятся вручную.</p>' +
         '<div class="fields fields-2">' +
@@ -217,10 +254,14 @@
         '<button class="btn" type="button" id="kp-load-groups"' + (S.state.info && S.state.info.kepler ? '' : ' hidden') + '>Обновить список групп</button>' +
         '<button class="btn btn-danger" type="button" id="kp-clear"' + (S.state.info && S.state.info.kepler ? '' : ' hidden') + '>Отключить</button>' +
         '</div><div id="kp-map-box"></div></div>' +
+        '<div class="card"><h2>Погода на улице <span id="wx-tag"></span></h2>' +
+        '<p class="small muted" style="margin:0 0 10px">Температура за каждый день — под графиком в разделе <a href="#/summary">«Сравнение групп»</a>. Данные берутся с ближайшей метеостанции; из программы уходит только её номер.</p>' +
+        '<div id="wx-body"><p class="small muted" style="margin:0">Загружаю…</p></div></div>' +
         '<div class="grid cols-2">' +
         '<div class="card"><h2>Чат фермы в Telegram</h2><p style="margin:0">' + (S.state.info.telegram ? '<span class="tag good">Бот настроен</span> — в отчёте есть кнопка «Отправить в чат фермы».' :
-          '<span class="tag warn">Бот не настроен</span></p><ol class="steps" style="margin-top:10px"><li>В Telegram напишите @BotFather, создайте бота и получите его ключ.</li><li>Добавьте бота в чат фермы.</li><li>На компьютере с базой откройте файл <b>config.json</b> (образец — config.example.json), впишите ключ и номер чата.</li><li>Перезапустите приложение.</li></ol><p class="small muted" style="margin:0">Без бота работает кнопка «Поделиться в Telegram»: вы сами выбираете чат.') + '</p></div>' +
+          '<span class="tag warn">Бот не настроен</span></p><ol class="steps" style="margin-top:10px"><li>В Telegram напишите @BotFather, создайте бота и получите его ключ.</li><li>Добавьте бота в чат фермы.</li><li>На компьютере с базой укажите в разделе <code>telegram</code> файла <b>config.json</b> ключ <code>token</code> и номер чата <code>chat_id</code>.</li><li>Перезапустите приложение.</li></ol><p class="small muted" style="margin:0">Кнопка «Поделиться в Telegram» открывает отправку на вашем устройстве.') + '</p></div>' +
         '<div class="card"><h2>Доступ с телефона</h2>' + phoneAccessHtml + '</div></div>';
+      }
     } else if (tab === 'norms') {
       tabBodyHtml = '<div class="card"><h2>Нормы для TMR</h2><label class="field" style="max-width:360px"><span>Действующий набор</span><select id="norm">' + Object.keys(st.normSets).map(function (k) { return '<option' + (k === st.activeNorm ? ' selected' : '') + '>' + esc(k) + '</option>'; }).join('') + '</select></label>' +
         '<div class="tbl-wrap" tabindex="0" role="region" aria-label="Нормы для TMR" style="margin-top:12px"><table><thead><tr><th>Набор</th>' + T.SIEVES.map(function (s) { return '<th>' + s + ', %</th>'; }).join('') + '</tr></thead><tbody>' +
@@ -284,7 +325,9 @@
         '<p class="small muted" style="margin:10px 0 0">Индекс жвачки Penn State: дойные и сухостой ≥ 60\u00A0% (тревога < 50\u00A0%), новотельные ≥ 55\u00A0% (< 45\u00A0%), 6–9 мес. ≥ 55\u00A0%, 3–6 мес. ≥ 50\u00A0%; 55–70 жеваний на 1 ком (3–6 мес.: 45–65). Шкала навоза 1–5: новотел 2,2–3,0 (1–2 б. ≤ 35 %); дойные и 3–6 мес. 2,5–3,2; сух 2 и 6–9 мес. 2,8–3,5; сух 1 и ≥ 9 мес. 3,0–3,8.</p></div></details>';
     } else {
       tabBodyHtml = '<div class="grid cols-2">' +
-        '<div class="card"><h2>Экспорт и перенос</h2><div class="actions"><button class="btn btn-primary" type="button" id="xlsx">Скачать книгу Excel</button><button class="btn" type="button" id="backup">Сохранить записи в файл</button><label class="btn">Загрузить записи из файла<input type="file" id="restore" accept="application/json,.json" hidden></label></div>' +
+        '<div class="card"><h2>Экспорт и перенос</h2><div class="actions"><button class="btn btn-primary" type="button" id="xlsx">Скачать книгу Excel</button><button class="btn" type="button" id="backup">Сохранить в JSON</button><button class="btn" type="button" id="load-json">' + loadJsonLabel + '</button><input type="file" id="restore" accept="application/json,.json" hidden></div>' +
+        '<div id="json-import-box"></div>' +
+        importHint(info) +
         '<p class="small muted" style="margin:10px 0 0">Книга Excel открывается как «Анализ кормления» со всеми листами и формулами; сборка занимает до полуминуты.</p>' +
         '<details class="more" id="xlsx-cfg-details"><summary>Выбрать период, разделы и группы для книги Excel</summary><div id="xlsx-cfg-box" style="margin-top:10px"></div></details></div>' +
         '<div class="card"><h2>Профиль и система</h2><p style="margin:0 0 10px">Записи подписываются именем: <b>' + esc(S.state.user) + '</b></p><button class="btn" type="button" id="who">Сменить имя</button>' +
@@ -295,6 +338,78 @@
         '<details class="more" id="trash-box"><summary>Корзина (удалённые записи)</summary><div id="trash-body" class="small muted" style="margin-top:8px">Раскройте, чтобы посмотреть удалённые записи.</div></details></div>';
     }
 
+    var drafts = S.intakeDraftArchives ? S.intakeDraftArchives() : [];
+    var formDrafts = S.formDraftArchives ? S.formDraftArchives() : [];
+    var rollbacks = S.rollbackArchive ? S.rollbackArchive() : [];
+    var formKindNames = { dm: 'СВ кормов', walk: 'Обход группы', manure: 'Промывка навоза', sift: 'Просев' };
+    var formDraftSummary = function (entry) {
+      var d = entry.draft || {}, inner = d.cur || d.data || d;
+      var parts = [formKindNames[entry.kind] || entry.kind];
+      if (inner.date) parts.push(T.ruDate(inner.date));
+      if (inner.feed) parts.push(inner.feed);
+      else if (inner.group) parts.push(inner.group);
+      if (d.epoch) parts.push('эпоха ' + d.epoch);
+      return parts.join(' · ');
+    };
+    var archivesHtml = drafts.length || formDrafts.length || rollbacks.length ? '<div class="card" id="data-safety-archive" style="margin-bottom:14px">' +
+      '<h2>Архив для сверки</h2>' +
+      (drafts.length ? '<p>Черновики потребления из прежней или неопознанной базы: ' + drafts.length + '.</p>' : '') +
+      (formDrafts.length ? '<p>Отложенные черновики форм (СВ, обходы, промывка, просевы): ' + formDrafts.length + '.</p>' +
+        '<div class="hist-list" style="margin-bottom:10px">' + formDrafts.slice(-15).reverse().map(function (entry) {
+          var whenA = entry.at ? (T.ruDate(String(entry.at).slice(0, 10)) + ' ' + String(entry.at).slice(11, 16)) : '';
+          return '<div class="hist-item"><div><strong>' + esc(formDraftSummary(entry)) + '</strong>' +
+            (whenA ? '<small>отложен: ' + esc(whenA) + '</small>' : '') + '</div></div>';
+        }).join('') + '</div>' : '') +
+      rollbacks.map(function (entry) {
+        if (entry.reason === 'generation') {
+          return '<p>Поколение базы изменилось (эпоха ' + esc(entry.epoch) + ' → ' + esc(entry.toEpoch) +
+            '). Такое бывает после восстановления базы или при расхождении контрольных меток её истории. ' +
+            'Ревизия при сверке: ' + esc(entry.fromRev) + ' → ' + esc(entry.toRev) +
+            '. После восстановления номера ревизий могут использоваться повторно. ' +
+            'Сохранено строк из прежней копии на этом устройстве: ' + entry.records.length + '.</p>';
+        }
+        return '<p>Ревизия базы уменьшилась без смены эпохи: ' + esc(entry.fromRev) + ' → ' + esc(entry.toRev) +
+          '. Более новых клиентских строк: ' + entry.records.length + '.</p>';
+      }).join('') +
+      '<button type="button" class="btn btn-sm" id="data-safety-download">Скачать архив для сверки</button></div>' : '';
+
+    var staleVer = S.serverVersionMismatch ? S.serverVersionMismatch() : ((S.state.info && S.state.info.version && S.state.info.version !== S.NEED_SERVER) ? S.state.info.version : '');
+    var versionMismatchHtml = staleVer ? ('<div class="card" id="version-mismatch-banner" style="border-left:6px solid var(--bad);margin-bottom:14px">' +
+      '<h2>Несовпадение версий <span class="tag bad">v' + esc(staleVer) + ' ↔ v' + esc(S.NEED_SERVER || '') + '</span></h2>' +
+      '<p class="small" style="margin:6px 0 10px">' +
+      (S.compareVer && S.compareVer(staleVer, S.NEED_SERVER) > 0
+        ? 'Программа на компьютере фермы обновлена до v' + esc(staleVer) + '. Обновите страницу перед сохранением, восстановлением или заменой JSON.'
+        : 'На компьютере фермы запущена более старая версия v' + esc(staleVer) + ' (вкладка v' + esc(S.NEED_SERVER || '') + '). Обновите или перезапустите программу на компьютере фермы — запись и восстановление приостановлены.') +
+      '</p>' +
+      (S.compareVer && S.compareVer(staleVer, S.NEED_SERVER) > 0
+        ? '<div class="actions"><button type="button" class="btn btn-sm btn-primary" id="ver-reload-btn">Обновить страницу</button></div>'
+        : '') + '</div>') : '';
+
+    var scList = S.syncConflicts ? S.syncConflicts() : [];
+    var scCodeLabel = { samples: 'Пробы просева', reps: 'Повторности / СВ', deleted: 'Удалённая запись',
+      kepler_stale: 'Сводка Kepler', intake_draft: 'Черновик ведомости' };
+    var isStaleConflict = function (c) {
+      return Boolean(c.staleBase || !c.dbId || !c.epoch || !Number.isInteger(c.serverRev) || c.serverRev < 0 ||
+        (S.state.dbId && c.dbId !== S.state.dbId) || (S.state.epoch && String(c.epoch) !== String(S.state.epoch)));
+    };
+    var syncConflictsHtml = scList.length ? ('<div class="card" id="sync-conflicts-banner" style="border-left:6px solid var(--bad);margin-bottom:14px">' +
+      '<h2>Конфликты синхронизации <span class="tag bad">' + scList.length + '</span></h2>' +
+      '<p class="small" style="margin:6px 0 10px">При синхронизации часть правок не была применена автоматически, чтобы не потерять ввод с другого устройства. Выберите, какой вариант оставить.</p>' +
+      '<div class="hist-list" style="margin-bottom:10px">' + scList.slice(-20).reverse().map(function (c) {
+        var staleC = isStaleConflict(c);
+        var restoreLabel = c.code === 'deleted' ? 'Восстановить с моей правкой' :
+          (c.code === 'intake_draft' ? 'Применить мой черновик' : (c.code === 'kepler_stale' ? 'Заменить моим вариантом' : 'Вернуть мой вариант'));
+        var keepLabel = staleC ? 'Убрать из списка' : (c.code === 'deleted' ? 'Оставить удалённой' : 'Оставить версию сервера');
+        return '<div class="hist-item" style="align-items:flex-start;gap:8px"><div style="min-width:0;flex:1 1 220px"><strong>' +
+          esc(c.label || c.recId) + ' <span class="tag warn">' + esc(scCodeLabel[c.code] || c.code) + '</span>' +
+          (staleC ? ' <span class="tag bad">прежняя база</span>' : '') + '</strong>' +
+          '<small style="display:block;overflow-wrap:anywhere">' + esc(c.note || 'Конфликт версий — выберите действие.') +
+          (staleC ? ' База изменилась — автоматически применять этот конфликт нельзя.' : '') + '</small></div>' +
+          '<div class="actions">' +
+          (!staleC && c.code === 'kepler_stale' ? '<a class="btn btn-sm" href="#/intake/sheet">Загрузить Kepler заново</a>' : '') +
+          (!staleC ? '<button type="button" class="btn btn-sm btn-primary" data-sc-restore="' + esc(c.id) + '">' + esc(restoreLabel) + '</button>' : '') +
+          '<button type="button" class="btn btn-sm" data-sc-keep="' + esc(c.id) + '">' + esc(keepLabel) + '</button></div></div>';
+      }).join('') + '</div></div>') : '';
     var qObj = S.quarantine ? S.quarantine() : null;
     var qEffect = {
       merge: 'уйдёт только изменённое', 'new': 'новая запись', 'delete': 'запись будет удалена',
@@ -335,13 +450,141 @@
         '<button type="button" class="btn btn-sm btn-danger" id="pe-discard-all">Очистить все ошибочные</button>' +
       '</div></div>') : '';
 
-    vEl.innerHTML = '<div class="fade-in"><div class="page-head"><div><h1>Настройки</h1><p>Общие для всех устройств: правка сразу видна остальным.</p></div></div>' +
-      quarantineHtml + pushErrorsHtml + tabBarHtml + tabBodyHtml + '</div>';
+    V.dairyplan.paintAround(vEl, '<div class="fade-in"><div class="page-head"><div><h1>Настройки</h1><p>Общие для всех устройств: правка сразу видна остальным.</p></div></div>' +
+      versionMismatchHtml + archivesHtml + syncConflictsHtml + quarantineHtml + pushErrorsHtml + tabBarHtml + tabBodyHtml + '</div>', ['#dp-settings']);
+
+    if ($('#ver-reload-btn')) {
+      $('#ver-reload-btn').onclick = function () {
+        if (root.location && typeof root.location.reload === 'function') root.location.reload();
+      };
+    }
+
+    if ($('#data-safety-download')) $('#data-safety-download').onclick = function () {
+      var dump = {
+        intakeDrafts: S.intakeDraftArchives ? S.intakeDraftArchives() : [],
+        formDrafts: S.formDraftArchives ? S.formDraftArchives() : [],
+        revisionRollbacks: S.rollbackArchive ? S.rollbackArchive() : []
+      };
+      var blob = new Blob([JSON.stringify(dump, null, 2)], { type: 'application/json' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'Анализ кормления — архив для сверки.json';
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+    };
+
+    var fmtRestoreConflictLines = function (conflicts, code) {
+      return (conflicts || []).map(function (c) {
+        var cr = c.record || {}, cd = cr.data || {};
+        var whenC = cr.updatedAt ? (T.ruDate(String(cr.updatedAt).slice(0, 10)) + ' ' + String(cr.updatedAt).slice(11, 16)) : '—';
+        var label = S.recLabel ? S.recLabel(cr) : c.id;
+        var extra = [];
+        if (T.isNum(cd.fed)) extra.push('раздача ' + T.fmt(cd.fed, 0) + ' кг');
+        if (T.isNum(cd.ref)) extra.push('остаток ' + T.fmt(cd.ref, 0) + ' кг');
+        if (T.isNum(cd.heads)) extra.push(T.fmt(cd.heads, 0) + ' гол.');
+        if (Array.isArray(cd.samples)) extra.push('проб: ' + cd.samples.length);
+        if (T.isNum(cd.dm)) extra.push('СВ ' + T.fmt(cd.dm, 1) + '%');
+        if (code === 'intake_draft') {
+          if (cd.refNone) extra.push('остатки не взвешивали');
+          if (T.isNum(cd.refdm)) extra.push('СВ остатков ' + T.fmt(cd.refdm, 1) + '%');
+          if (cd.comment) extra.push('комментарий «' + String(cd.comment).slice(0, 120) + '»');
+        }
+        if (Array.isArray(cd.reps) && cd.reps.length) extra.push('повторностей: ' + cd.reps.length);
+        if (Array.isArray(cd.batches)) extra.push('замесов: ' + cd.batches.length);
+        if (cr.author) extra.push('автор: ' + cr.author);
+        extra.push('изм.: ' + whenC);
+        extra.push('рев. ' + c.rev);
+        var prefix = c.reason === 'same_day' ? 'Действующая запись за тот же день и группу: ' : 'Запись изменена после открытия списка: ';
+        return prefix + label + ' (' + extra.join(', ') + ')';
+      });
+    };
+
+    $$('[data-sc-keep]', vEl).forEach(function (btn) {
+      btn.onclick = function () {
+        var cid = btn.dataset.scKeep;
+        if (!S.resolveSyncConflict) return;
+        S.resolveSyncConflict(cid, 'keep').then(function () {
+          S.toast('Оставлена версия сервера');
+          if (root.App && root.App.updateBadges) root.App.updateBadges(true);
+          viewSettings();
+        });
+      };
+    });
+    $$('[data-sc-restore]', vEl).forEach(function (btn) {
+      btn.onclick = function () {
+        var cid = btn.dataset.scRestore;
+        if (!S.resolveSyncConflict) return;
+        var conflict = scList.find(function (c) { return c.id === cid; });
+        btn.disabled = true;
+        var runResolve = function (replaceList) {
+          return S.resolveSyncConflict(cid, 'restore_mine', replaceList).catch(function (e) {
+            if (e && e.status === 422 && e.code === 'restore_conflict' && Array.isArray(e.conflicts) && e.conflicts.length) {
+              var msg = 'При возврате вашего варианта обнаружен конфликт:\n' +
+                fmtRestoreConflictLines(e.conflicts, conflict && conflict.code).join('\n') +
+                '\n\nЗаменить указанную действующую запись (она сохранится в истории/корзине)?';
+              if (confirm(msg)) {
+                return runResolve(e.conflicts.map(function (c) { return { id: c.id, rev: c.rev }; }));
+              }
+              var cancel = new Error('Отменено');
+              cancel.cancelled = true;
+              throw cancel;
+            }
+            throw e;
+          });
+        };
+        runResolve([]).then(function () {
+          S.toast('Ваш вариант восстановлен');
+          if (root.App && root.App.updateBadges) root.App.updateBadges(true);
+          viewSettings();
+        }).catch(function (e) {
+          btn.disabled = false;
+          if (e && e.cancelled) return;
+          S.toast((e && e.message) || 'Не удалось восстановить вариант');
+          if (e && e.status === 426) {
+            if (S.paintSync) S.paintSync();
+            viewSettings();
+            return;
+          }
+          if (e && e.status === 409 && e.code !== 'local_queued' && S.sync) {
+            S.sync().then(function () { viewSettings(); });
+          }
+        });
+      };
+    });
+
+    var confirmPushErrorRetry = function (items) {
+      var conflicts = S.pushErrorConflicts ? S.pushErrorConflicts(items) : [];
+      var foreign = conflicts.filter(function (c) { return c.reason === 'base_changed'; });
+      if (foreign.length && foreign.length === items.length) {
+        S.toast('Эти ошибочные записи относятся к прежней базе или эпохе и не могут быть отправлены в текущую базу.');
+        return false;
+      }
+      var newer = conflicts.filter(function (c) { return c.reason !== 'base_changed'; });
+      if (newer.length || foreign.length) {
+        var lines = newer.slice(0, 5).map(function (c) {
+          var cr = c.current || {};
+          return '• ' + c.label + ' (на сервере уже рев. ' + (cr.rev || '?') + (cr.author ? ', автор: ' + cr.author : '') + ')';
+        });
+        var msg = '';
+        if (foreign.length) msg += 'Записей из прежней базы (будут пропущены): ' + foreign.length + '.\n';
+        if (newer.length) {
+          msg += 'Внимание: на сервере уже есть более новые правки (' + newer.length + '):\n' + lines.join('\n') +
+            (newer.length > 5 ? '\n…и ещё ' + (newer.length - 5) : '') +
+            '\nПовтор пойдёт с исходной ревизией без перетирания новых полей (возможен конфликт). Продолжить?';
+        } else {
+          msg += 'Отправить оставшиеся записи текущей базы?';
+        }
+        return confirm(msg);
+      }
+      return true;
+    };
 
     if ($('#pe-retry-all')) {
       $('#pe-retry-all').onclick = function () {
+        var items = S.pushErrors ? S.pushErrors() : [];
+        if (!confirmPushErrorRetry(items)) return;
         var cntR = S.retryPushErrors ? S.retryPushErrors() : 0;
-        S.toast('В очередь отправки возвращено записей: ' + cntR);
+        S.toast(cntR ? ('В очередь отправки возвращено записей: ' + cntR) : 'Нет записей текущей базы для повторной отправки');
         if (root.App && root.App.updateBadges) root.App.updateBadges(true);
         viewSettings();
       };
@@ -373,8 +616,10 @@
     }
     $$('[data-pe-retry]', vEl).forEach(function (btn) {
       btn.onclick = function () {
-        if (S.retryPushError) S.retryPushError(btn.dataset.peRetry);
-        S.toast('Запись возвращена в очередь отправки');
+        var target = (S.pushErrors ? S.pushErrors() : []).filter(function (x) { return x.id === btn.dataset.peRetry; });
+        if (!confirmPushErrorRetry(target)) return;
+        var n = S.retryPushError ? S.retryPushError(btn.dataset.peRetry) : 0;
+        S.toast(n ? 'Запись возвращена в очередь отправки' : 'Запись не возвращена (другая база или эпоха)');
         if (root.App && root.App.updateBadges) root.App.updateBadges(true);
         viewSettings();
       };
@@ -391,7 +636,21 @@
 
     if ($('#q-apply-btn')) {
       $('#q-apply-btn').onclick = function () {
-        if (!confirm('Отправить отложенные локальные правки поверх восстановленной базы?')) return;
+        var qConflicts = S.quarantineConflicts ? S.quarantineConflicts() : [];
+        var ask = 'Отправить отложенные локальные правки поверх восстановленной базы?';
+        if (qConflicts.length) {
+          var qLines = qConflicts.slice(0, 5).map(function (c) {
+            var cr = c.current || {};
+            var effTxt = c.effect === 'replace' ? 'может заменить запись целиком' :
+              (c.effect === 'delete' ? 'удалит действующую запись' :
+              (c.effect === 'same_day' ? 'есть другая ведомость за тот же день и группу' : 'запись уже есть в текущей базе'));
+            return '• ' + c.label + ' — ' + effTxt + (cr.rev ? ' (рев. ' + cr.rev + ')' : '');
+          });
+          ask = 'В текущей базе уже есть записи, пересекающиеся с карантином (' + qConflicts.length + '):\n' +
+            qLines.join('\n') + (qConflicts.length > 5 ? '\n…и ещё ' + (qConflicts.length - 5) : '') +
+            '\n\nОтправить отложенные правки поверх текущей базы? (Где возможно, сервер выполнит слияние или покажет конфликт.)';
+        }
+        if (!confirm(ask)) return;
         var appliedN = S.applyQuarantine ? S.applyQuarantine() : 0;
         S.toast('В очередь отправки возвращено записей: ' + appliedN);
         if (root.App && root.App.updateBadges) root.App.updateBadges(true);
@@ -634,6 +893,10 @@
         viewSettings();
       };
       $('#ge-save').onclick = saveGrpEdit;
+      $('#ge-name').oninput = function () {
+        var typed = ($('#ge-name').value || '').trim();
+        $('#ge-warn').hidden = !typed || typed === String(origGrp).trim();
+      };
       $('#ge-name').onkeydown = function (e) { if (e.key === 'Enter') saveGrpEdit(); };
       $('#ge-cancel').onclick = function () { groupEditIdx = -1; viewSettings(); };
     }
@@ -746,6 +1009,7 @@
       };
     });
 
+    if ($('#dp-settings')) V.dairyplan.settings($('#dp-settings'));
     if ($('#xlsx-cfg-box')) C.renderExcelConfigurator($('#xlsx-cfg-box'), st);
     if ($('#xlsx')) $('#xlsx').onclick = function () { C.runExcelDownload($('#xlsx'), C.xlsxOpts); };
 
@@ -756,26 +1020,212 @@
         setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
       };
     }
+    var trashLoaded = false;
+    var settingsSeq = root.App && root.App.renderSeq ? root.App.renderSeq() : 0;
+
+    function fmtRecBrief(rec) {
+      if (!rec) return '—';
+      var d = rec.data || {}, parts = [];
+      if (T.isNum(d.fed)) parts.push('раздача ' + T.fmt(d.fed, 0) + ' кг');
+      if (T.isNum(d.ref)) parts.push('остаток ' + T.fmt(d.ref, 0) + ' кг');
+      if (T.isNum(d.dm)) parts.push('СВ ' + T.fmt(d.dm, 1) + '%');
+      if (T.isNum(d.chewing)) parts.push('жвачка ' + d.chewing);
+      if (rec.deleted) parts.push('удалена');
+      if (rec.rev) parts.push('рев. ' + rec.rev);
+      return parts.join(', ') || 'запись';
+    }
+
+    function renderJsonImportBox() {
+      var box = $('#json-import-box');
+      if (!box) return;
+      if (!pendingJsonPlan) { box.innerHTML = ''; return; }
+      var plan = pendingJsonPlan;
+      var runImport = function (mode, overrides, deleteComps) {
+        var btns = $$('button', box);
+        btns.forEach(function (b) { b.disabled = true; });
+        var stEl = $('#ji-status', box);
+        if (stEl) stEl.textContent = 'Отправляю на сервер и жду подтверждения…';
+        S.executeJsonReplace(plan, {
+          mode: mode,
+          revOverrides: overrides || {},
+          deleteCompetitors: deleteComps || []
+        }).then(function (res) {
+          if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
+          pendingJsonPlan = null;
+          pendingJsonConflicts = null;
+          S.toast('Копия JSON подтверждена сервером: заменено ' + res.replaced + ', добавлено ' + res.added +
+            (res.unchanged ? ', без изменений ' + res.unchanged : '') + '.');
+          viewSettings();
+        }).catch(function (err) {
+          if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
+          if (err && err.status === 422 && err.code === 'replace_conflict' && Array.isArray(err.conflicts)) {
+            var nextOverrides = Object.assign({}, overrides || {});
+            var nextDeletes = (deleteComps || []).slice();
+            err.conflicts.forEach(function (c) {
+              if (c.reason === 'same_day' && c.record) {
+                nextDeletes.push({ id: c.record.id, kind: c.record.kind, data: c.record.data, rev: c.rev });
+              } else {
+                nextOverrides[c.id] = c.rev;
+              }
+            });
+            pendingJsonConflicts = {
+              mode: mode,
+              conflicts: err.conflicts,
+              revOverrides: nextOverrides,
+              deleteCompetitors: nextDeletes
+            };
+            S.toast(err.message || 'Версии записей на сервере изменились — требуется подтверждение.');
+            renderJsonImportBox();
+            return;
+          }
+          if (err && err.status === 426) {
+            pendingJsonPlan = null;
+            pendingJsonConflicts = null;
+            if (S.paintSync) S.paintSync();
+            S.toast(err.message || 'Версия сервера не совпадает с открытой вкладкой — обновите страницу или перезапустите сервер.');
+            viewSettings();
+            return;
+          }
+          if (err && err.status === 409) {
+            pendingJsonPlan = null;
+            pendingJsonConflicts = null;
+            S.toast(err.message || 'База на сервере изменилась. Загрузка JSON отменена.');
+            viewSettings();
+            return;
+          }
+          btns.forEach(function (b) { b.disabled = false; });
+          if (stEl) stEl.textContent = (err && err.message) || 'Не удалось загрузить копию JSON.';
+          S.toast((err && err.message) || 'Не удалось загрузить копию JSON.');
+        });
+      };
+
+      if (pendingJsonConflicts) {
+        var pc = pendingJsonConflicts;
+        box.innerHTML = '<div class="warn-inline" style="display:block;margin:10px 0">' +
+          '<b>Замена не выполнена: обнаружены расхождения с сервером (' + pc.conflicts.length + ')</b>' +
+          '<div class="hist-list" style="margin:8px 0">' + pc.conflicts.slice(0, 10).map(function (c) {
+            var rsn = c.reason === 'same_day' ? 'другая ведомость за тот же день и группу' :
+              (c.reason === 'missing' ? 'запись отсутствует в базе' : (c.deleted ? 'запись удалена в базе' : 'запись изменилась на сервере'));
+            var lbl = c.record && S.recLabel ? S.recLabel(c.record) : c.id;
+            return '<div class="hist-item"><div><strong>' + esc(lbl) + '</strong>' +
+              '<small>' + esc(rsn) + ' · на сервере: ' + esc(fmtRecBrief(c.record)) + '</small></div></div>';
+          }).join('') + '</div>' +
+          '<div class="actions">' +
+          '<button type="button" class="btn btn-sm btn-primary" id="ji-confirm-conflicts">Подтвердить замену с учётом свежих версий</button>' +
+          '<button type="button" class="btn btn-sm" id="ji-cancel">Отмена</button></div>' +
+          '<div id="ji-status" class="small muted" style="margin-top:6px"></div></div>';
+        $('#ji-confirm-conflicts', box).onclick = function () {
+          runImport(pc.mode, pc.revOverrides, pc.deleteCompetitors);
+        };
+        $('#ji-cancel', box).onclick = function () {
+          pendingJsonPlan = null;
+          pendingJsonConflicts = null;
+          renderJsonImportBox();
+        };
+        return;
+      }
+
+      var hasChanges = plan.added.length > 0 || plan.different.length > 0;
+      var lim = plan.limits || null;
+      var repTooLarge = Boolean(lim && lim.replaceTooLarge);
+      var addTooLarge = Boolean(lim && lim.addOnlyTooLarge);
+      var fmtMiB = function (b) { return (b / (1024 * 1024)).toFixed(2).replace('.', ',') + ' МиБ'; };
+      var limitHtml = '';
+      if (repTooLarge || addTooLarge) {
+        var detParts = [];
+        if (lim.replaceRecords > lim.maxRecords) detParts.push(lim.replaceRecords + ' записей при лимите ' + lim.maxRecords);
+        if (lim.replaceBytes > lim.maxBytes) detParts.push(fmtMiB(lim.replaceBytes) + ' при лимите ' + fmtMiB(lim.maxBytes));
+        limitHtml = '<p class="small t-bad" id="ji-limit-warn" style="margin:6px 0"><b>Атомарная замена целиком недоступна — ничего не отправлено, текущие данные не изменены.</b> ' +
+          'Для замены требуется отправить ' + esc(detParts.join(' и ') || 'больше предела одного запроса') +
+          ' (предел одного запроса сервера: ' + esc(String(lim.maxRecords)) + ' записей / ' + esc(fmtMiB(lim.maxBytes)) + '). ' +
+          'Для восстановления большой базы целиком используйте резервную копию <code>.sqlite</code> в разделе «Резервные копии базы» ниже' +
+          (!addTooLarge && plan.added.length ? ' либо нажмите «Только добавить отсутствующие» (этот набор помещается в один запрос).' : ' либо уменьшите набор изменений до пределов одного запроса.') +
+          '</p>';
+      }
+      var diffHtml = plan.different.length ? ('<div class="hist-list" style="margin:8px 0">' + plan.different.slice(0, 8).map(function (d) {
+        return '<div class="hist-item"><div><strong>' + esc(S.recLabel ? S.recLabel(d.incoming) : d.incoming.id) + '</strong>' +
+          '<small>в базе: ' + esc(fmtRecBrief(d.current)) + ' → в JSON: ' + esc(fmtRecBrief(d.incoming)) + '</small></div></div>';
+      }).join('') + (plan.different.length > 8 ? '<p class="small muted" style="margin:4px 0 0">…и ещё ' + (plan.different.length - 8) + ' различающихся записей.</p>' : '') + '</div>') : '';
+      var dupHtml = plan.sameDayConflicts.length ? ('<p class="small t-bad" style="margin:6px 0">Найдено ведомостей-конкурентов за те же дату и группу: ' + plan.sameDayConflicts.length + ' (при замене они будут перенесены в корзину).</p>') : '';
+
+      var canReplace = Boolean((plan.different.length || plan.sameDayConflicts.length) && !repTooLarge);
+      var canAddOnly = Boolean(plan.added.length && !addTooLarge);
+      box.innerHTML = '<div class="warn-inline" style="display:block;margin:10px 0">' +
+        '<b>Проверка копии JSON (актуальная рев. базы: ' + esc(String(plan.rev)) + ')</b>' +
+        '<p class="small" style="margin:4px 0">Всего в файле: ' + plan.total + ' · новых: ' + plan.added.length +
+        ' · отличаются от базы: ' + plan.different.length + ' · совпадают: ' + plan.unchanged.length + '.</p>' +
+        limitHtml + diffHtml + dupHtml +
+        '<div class="actions" style="margin-top:8px">' +
+        (canReplace
+          ? '<button type="button" class="btn btn-sm btn-primary" id="ji-replace">Заменить различающиеся и добавить новые</button>' : '') +
+        (canAddOnly
+          ? '<button type="button" class="btn btn-sm' + (!canReplace ? ' btn-primary' : '') + '" id="ji-add-only">Только добавить отсутствующие (' + plan.added.length + ')</button>' : '') +
+        '<button type="button" class="btn btn-sm" id="ji-cancel">' + (hasChanges ? 'Отмена' : 'Закрыть') + '</button></div>' +
+        '<div id="ji-status" class="small muted" style="margin-top:6px">' +
+        (!hasChanges ? 'Все записи в копии JSON уже совпадают с базой.' : '') + '</div></div>';
+
+      if (canReplace && $('#ji-replace', box)) {
+        $('#ji-replace', box).onclick = function () {
+          var delComps = plan.sameDayConflicts.map(function (c) {
+            return { id: c.existing.id, kind: c.existing.kind, data: c.existing.data, rev: c.existing.rev };
+          });
+          runImport('replace', {}, delComps);
+        };
+      }
+      if (canAddOnly && $('#ji-add-only', box)) {
+        $('#ji-add-only', box).onclick = function () { runImport('add_only', {}, []); };
+      }
+      $('#ji-cancel', box).onclick = function () {
+        pendingJsonPlan = null;
+        pendingJsonConflicts = null;
+        renderJsonImportBox();
+      };
+    }
+
+    if ($('#json-import-box') && pendingJsonPlan) renderJsonImportBox();
+
     if ($('#restore')) {
+      $('#load-json').onclick = function () { $('#restore').click(); };
       $('#restore').onchange = function (e) {
         var f = e.target.files[0]; if (!f) return;
+        e.target.value = '';
+        if (/\.xlsx$/i.test(f.name)) { S.toast('Книга XLSX не подходит. Выберите копию записей в формате JSON.'); return; }
         var rd = new FileReader();
+        rd.onerror = function () { S.toast('Не удалось прочитать копию JSON. Проверьте доступ к файлу.'); };
         rd.onload = function () {
+          var j;
           try {
-            var j = JSON.parse(rd.result); if (j.app !== 'tmr-sieve' || !Array.isArray(j.records)) throw new Error();
+            j = JSON.parse(rd.result);
+            if (j.app !== 'tmr-sieve' || !Array.isArray(j.records) ||
+                j.records.some(function (r) { return !r || !r.id || !r.kind; })) throw new Error();
+          } catch (err) { S.toast('Выберите файл JSON с копией записей приложения'); return; }
+          if (typeof S.prepareJsonImport !== 'function') {
             if (!confirm('Загрузить ' + j.records.length + ' записей из копии? Записи с теми же номерами будут заменены.')) return;
-            // Ревизии и время правок из копии относятся к прошлому: без них загруженное заменяет записи, а не сливается с ними.
-            S.saveBatch(j.records.map(function (r) { return r ? { id: r.id, kind: r.kind, data: r.data, deleted: r.deleted, author: r.author } : r; }));
-            S.toast('Копия загружена');
+            try {
+              var saved = S.saveBatch(j.records.map(function (r) { return { id: r.id, kind: r.kind, data: r.data, deleted: r.deleted, author: r.author }; }));
+            } catch (err2) { S.toast(err2.message || 'Не удалось сохранить записи из копии'); return; }
+            S.toast(saved ? 'Копия загружена' : 'Не удалось сохранить очередь в браузере. Не закрывайте страницу до синхронизации.');
             viewSettings();
-          } catch (err) { S.toast('Это не файл копии приложения'); }
+            return;
+          }
+          S.toast('Сверяю актуальные версии с сервером…');
+          S.prepareJsonImport(j.records).then(function (plan) {
+            if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
+            pendingJsonPlan = plan;
+            pendingJsonConflicts = null;
+            renderJsonImportBox();
+          }).catch(function (err3) {
+            if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
+            S.toast((err3 && err3.message) || 'Не удалось сверить копию JSON с сервером');
+            if (err3 && err3.status === 426) {
+              if (S.paintSync) S.paintSync();
+              viewSettings();
+            }
+          });
         };
         rd.readAsText(f);
       };
     }
-
-    var trashLoaded = false;
-    var settingsSeq = root.App && root.App.renderSeq ? root.App.renderSeq() : 0;
 
     function downloadBinary(url, fallbackName, btn) {
       var orig = btn ? btn.textContent : '';
@@ -803,6 +1253,7 @@
     function renderBackupsPanel(info) {
       var panel = $('#backups-panel');
       if (!panel) return;
+      var launch = S.state.info || {};
       var list = info.backups || [];
       var latest = list[0] || null;
       var kindLbl = { daily: 'суточная', manual: 'ручная', prerestore: 'перед откатом', preimport: 'перед импортом', premigrate: 'перед обновлением' };
@@ -817,17 +1268,28 @@
         extStatusHtml = '<span class="tag">внешняя папка не задана</span>';
       }
 
+      var growth = info.growth, growthHtml = '';
+      if (growth && T.isNum(growth.historyShare) && T.isNum(growth.localBytes) && T.isNum(growth.localFiles)) {
+        var share = growth.historyShare > 0 && growth.historyShare < 1 ? 'меньше 1' : T.fmt(growth.historyShare, 0);
+        // Размер самой базы уже показан строкой «База: …» выше.
+        growthHtml = '<p class="small muted" id="bk-growth" style="margin:8px 0 0">' +
+          'История версий занимает ' + share + '\u00A0% данных записей. Локальная папка копий занимает ' +
+          esc(C.fmtBytes(growth.localBytes)) + ', файлов в ней: ' + growth.localFiles + '.</p>';
+      }
+
       panel.innerHTML = '<div class="bk-status"><div><b>Резервные копии базы (.sqlite)</b><div class="small muted">База: ' +
         esc(C.fmtBytes(info.dbSize)) + ' · копий: ' + list.length + (latest ? ' · последняя: ' + esc(fmtStamp(latest.mtime)) : '') + '</div></div>' +
         '<div class="item-tags" style="margin:0">' + statusBadge + '</div></div>' +
         '<div class="actions" style="margin-top:8px">' +
         '<button class="btn btn-sm" type="button" id="bk-create">Создать копию сейчас</button>' +
         '<button class="btn btn-sm" type="button" id="bk-dl-cur">Скачать базу (.sqlite)</button></div>' +
-        '<div class="bk-ext"><label class="field"><span>Доп. папка для автокопий (облако, флешка или сеть)</span>' +
+        (launch.pilotReceiver === true ? '<p class="small muted" style="margin:8px 0 0">Копии хранятся в <code>data\\backup</code> профиля. Создавайте их вручную. Перед импортом XLSX и откатом приёмник сохраняет копию автоматически.</p>' :
+        launch.pilotReceiver === false ? '<div class="bk-ext"><label class="field"><span>Доп. папка для автокопий (облако, флешка или сеть)</span>' +
         '<div class="add-row" style="margin-top:4px;flex-wrap:wrap"><input type="text" id="bk-ext-dir" value="' + esc(info.extraDir || '') + '" placeholder="Например: D:\\YandexDisk\\TMR-Backup">' +
         '<button class="btn btn-sm" type="button" id="bk-ext-save">Сохранить</button>' +
         (info.extraDir ? '<button class="btn btn-sm" type="button" id="bk-ext-clear">Отключить</button>' : '') +
-        '</div></label><div class="bk-ext-meta">' + extStatusHtml + '</div></div>' +
+        '</div></label><div class="bk-ext-meta">' + extStatusHtml + '</div></div>' : '') +
+        growthHtml +
         '<details class="more" id="bk-list-det"' + (list.length ? '' : '') + '><summary>Архив копий сервера (' + list.length + ')</summary>' +
         (list.length ? '<div class="hist-list" style="margin-top:8px">' + list.map(function (b) {
           var tags = [kindLbl[b.kind] || b.kind, C.fmtBytes(b.size)];
@@ -837,7 +1299,9 @@
             '<small>' + esc(fmtStamp(b.mtime)) + ' · ' + esc(tags.join(' · ')) + '</small></div>' +
             '<div class="actions"><button class="btn btn-sm" type="button" data-bkdl="' + esc(b.name) + '">Скачать</button>' +
             '<button class="btn btn-sm btn-danger" type="button" data-bkrest="' + esc(b.name) + '">Откатить</button></div></div>';
-        }).join('') + '</div>' : '<p class="small muted" style="margin:8px 0 0">Копии появятся автоматически или по кнопке «Создать копию сейчас».</p>') +
+        }).join('') + '</div>' : '<p class="small muted" style="margin:8px 0 0">' +
+          (launch.pilotReceiver === true ? 'Нажмите «Создать копию сейчас», чтобы сохранить состояние базы.' :
+            'Копии появятся автоматически или по кнопке «Создать копию сейчас».') + '</p>') +
         '</details>';
 
       $('#bk-create', panel).onclick = function () {
@@ -857,7 +1321,7 @@
       $('#bk-dl-cur', panel).onclick = function () {
         downloadBinary('/api/backup/download?current=1', 'Анализ кормления база ' + T.ruDate(todayIso()) + '.sqlite', $('#bk-dl-cur', panel));
       };
-      $('#bk-ext-save', panel).onclick = function () {
+      if ($('#bk-ext-save', panel)) $('#bk-ext-save', panel).onclick = function () {
         var b = $('#bk-ext-save', panel); b.disabled = true; b.textContent = 'Проверяю…';
         S.api('/api/backup/config', { extraDir: ($('#bk-ext-dir', panel).value || '').trim() }).then(function (res) {
           if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
@@ -895,6 +1359,7 @@
           }).then(function () {
             if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
             feedEditIdx = -1; groupEditIdx = -1; mixerEditIdx = -1;
+            pendingJsonPlan = null; pendingJsonConflicts = null;
             S.toast('База восстановлена из копии ' + nm);
             viewSettings();
           }).catch(function (e) {
@@ -921,6 +1386,17 @@
       var panel = $('#update-panel');
       if (!panel) return;
       var info = S.state.info || {};
+      if (!info.version) {
+        panel.textContent = 'Сведения о запуске доступны при связи с сервером.';
+        return;
+      }
+      if (info.pilotReceiver === true) {
+        var pilot = info.launchMode === 'exe' ? 'TMR-Pilot.exe' :
+          info.launchMode === 'source' ? 'Исходный код Python (receiver.py)' : 'Приёмник пилота';
+        panel.innerHTML = '<b>' + pilot + ' · пилот DairyPlan</b>' +
+          '<p class="small muted">Только для сверки. Рабочий режим, проверка обновлений и автообновление отключены.</p>';
+        return;
+      }
       var u = lastUpdateCheck;
       var hint = (!u && info.updateHint && info.updateHint.updateAvailable && info.updateHint.latestVersion && S.compareVer && S.compareVer(info.updateHint.latestVersion, S.NEED_SERVER) > 0)
         ? info.updateHint
@@ -929,7 +1405,8 @@
       var repoSafe = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoRaw) ? repoRaw : 'Ertt87/penn-tmr';
       var releasesFallbackUrl = 'https://github.com/' + repoSafe + '/releases';
       var canSelf = u ? Boolean(u.canSelfUpdate) : Boolean(info.canSelfUpdate);
-      var modeLabel = canSelf ? 'Установленный TMR.exe' : 'Исходный код Python';
+      var modeLabel = info.launchMode === 'source' ? 'Исходный код Python' : canSelf ? 'Установленный TMR.exe' :
+        info.launchMode === 'exe' ? 'Собранное приложение' : 'Способ запуска неизвестен';
 
       var badgeHtml = '<span class="tag">' + esc(modeLabel) + '</span>';
       var detailHtml = '';
@@ -1312,6 +1789,76 @@
         }).catch(function (e) { S.toast(e.message); });
       };
     }
+
+    // ---------- погода ----------
+    var wxBody = $('#wx-body'), gone = function () { return Boolean(root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq); };
+    function placeTitle(name, region) { return name === region ? name : name + ', ' + region; }
+    function stationText(id, name, km) { return 'метеостанция ' + (name || '№\u00A0' + id) + ', ' + km + '\u00A0км'; }
+    function loadWeatherCard() {
+      return S.api('/api/weather').then(function (w) { if (!gone()) paintWeather(w); }).catch(function (e) {
+        if (!gone()) wxBody.innerHTML = '<p class="small muted" style="margin:0">' + esc(e.message) + '</p>';
+      });
+    }
+    function paintWeather(w) {
+      $('#wx-tag').innerHTML = w.place ? '<span class="tag good">Включена</span>' : '<span class="tag">Место не выбрано</span>';
+      if (!w.place) { paintPlaceSearch(false); return; }
+      var yesterday = C.shiftIsoDays(todayIso(), -1), day = w.days[yesterday], now;
+      if (day) now = 'Вчера ' + T.weatherText(day) + '.';
+      else if (w.error) now = w.error + '. Программа попробует ещё раз сама.';
+      else now = w.last ? 'Последние данные станции — за ' + T.ruDate(w.last) + '. Если новых нет несколько дней, выберите другое место.' : 'Данных у этой станции пока нет. Выберите другое место.';
+      wxBody.innerHTML = '<p style="margin:0"><b>' + esc(placeTitle(w.place.name, w.place.region)) + '</b> · ' + esc(stationText(w.place.station, w.place.stationName, w.place.km)) + '</p>' +
+        '<p style="margin:4px 0 0">' + esc(now) + '</p>' +
+        '<p class="small muted" style="margin:8px 0 0">' + (w.calculated ? 'Это расчёт погодной службы для станции, а не её термометр: обычно расходится на 1–2\u00A0°C, в сильный мороз больше. ' : '') +
+        'Погода — Meteostat, населённые пункты — GeoNames (лицензия CC BY 4.0).</p>' +
+        '<div class="actions" style="margin-top:10px"><button class="btn" type="button" id="wx-other">Выбрать другое место</button><button class="btn btn-danger" type="button" id="wx-off">Отключить</button></div>';
+      $('#wx-other').onclick = function () { paintPlaceSearch(true); };
+      $('#wx-off').onclick = function () { savePlace({ clear: true }, 'Погода отключена'); };
+    }
+    function savePlace(body, done) {
+      $$('button', wxBody).forEach(function (b) { b.disabled = true; });
+      S.api('/api/weather/config', body).then(function () {
+        if (V.resetWeather) V.resetWeather();
+        S.toast(done);
+        if (gone()) return;
+        wxBody.innerHTML = '<p class="small muted" style="margin:0">Загружаю погоду…</p>';
+        return loadWeatherCard();
+      }).catch(function (e) {
+        S.toast(e.message);
+        if (!gone()) $$('button', wxBody).forEach(function (b) { b.disabled = false; });
+      });
+    }
+    function paintPlaceSearch(back) {
+      wxBody.innerHTML = '<label class="field" style="max-width:420px"><span>Ближайший к ферме город или село</span><input type="text" id="wx-q" autocomplete="off" placeholder="Начните вводить название"></label>' +
+        '<div class="hist-list wx-places" id="wx-list" role="status"></div>' + (back ? '<div class="actions" style="margin-top:10px"><button class="btn" type="button" id="wx-back">Отмена</button></div>' : '');
+      var q = $('#wx-q'), list = $('#wx-list');
+      var say = function (text) { list.innerHTML = '<p class="small muted" style="margin:0">' + esc(text) + '</p>'; };
+      var paint = function () {
+        if (!places || !document.body.contains(q)) return;
+        var hit = T.findPlaces(places.places, q.value, 8);
+        if (!hit.total) {
+          if (q.value.trim().length < 2) list.innerHTML = '';
+          else say('Не нашлось. В списке города и сёла от 5 тысяч жителей: впишите ближайший райцентр.');
+          return;
+        }
+        list.innerHTML = hit.list.map(function (p) {
+          return '<div class="hist-item"><div><strong>' + esc(placeTitle(p[1], places.regions[p[2]])) + '</strong><small>' + esc(stationText(p[4], places.stations[p[4]], p[5])) + '</small></div>' +
+            '<button class="btn btn-sm" type="button" data-place="' + p[0] + '" aria-label="Выбрать ' + esc(placeTitle(p[1], places.regions[p[2]])) + '">Выбрать</button></div>';
+        }).join('') + (hit.total > hit.list.length ? '<p class="small muted" style="margin:0">Показаны ' + hit.list.length + ' из ' + hit.total + ': допишите название.</p>' : '');
+        $$('[data-place]', list).forEach(function (b) { b.onclick = function () { savePlace({ place: +b.dataset.place }, 'Место сохранено'); }; });
+      };
+      q.oninput = function () {
+        if (places) { paint(); return; }
+        if (q.dataset.busy) return;
+        q.dataset.busy = '1';
+        say('Загружаю список…');
+        S.api('/places.json').then(function (r) { places = r; delete q.dataset.busy; paint(); }).catch(function (e) { delete q.dataset.busy; say(e.message); });
+      };
+      if (!back) return;
+      $('#wx-back').onclick = loadWeatherCard;
+      q.focus();
+    }
+    if (wxBody) loadWeatherCard();
+
     function loadTrash() {
       var body = $('#trash-body');
       body.textContent = 'Загружаю удалённые записи…';
@@ -1327,20 +1874,59 @@
             '<small>' + (r.author ? 'автор: ' + esc(r.author) : 'без автора') + (r.updatedAt ? ' · ' + esc(T.ruDate(r.updatedAt.slice(0, 10))) : '') + '</small></div>' +
             '<button class="btn btn-sm" type="button" data-restore="' + esc(r.id) + '">Восстановить</button></div>';
         }).join('') + '</div>';
+        var restoring = false;
         $$('[data-restore]', body).forEach(function (btn) {
           btn.onclick = function () {
+            if (restoring || !body.contains(btn)) return;
             var rid = btn.dataset.restore;
-            btn.disabled = true;
-            S.api('/api/restore', { id: rid, author: S.state.user || '' }).then(function (r) {
-              S.putServerRec(r.record);
+            restoring = btn.disabled = true;
+            var runRestore = function (replaceList) {
+              var payload = { id: rid, replace: replaceList };
+              if (S.newOpId) payload.opId = S.newOpId();
+              return S.restoreFromSnapshot(res, payload).catch(function (e) {
+                if (e && e.status === 422 && e.code === 'restore_conflict' && Array.isArray(e.conflicts) && e.conflicts.length) {
+                  var msg = 'При восстановлении из корзины обнаружен конфликт:\n' +
+                    fmtRestoreConflictLines(e.conflicts).join('\n') +
+                    '\n\nЗаменить указанную действующую запись (она уйдёт в корзину)?';
+                  if (confirm(msg)) {
+                    return runRestore(e.conflicts.map(function (c) { return { id: c.id, rev: c.rev }; }));
+                  }
+                  var cancel = new Error('Восстановление отменено');
+                  cancel.cancelled = true;
+                  throw cancel;
+                }
+                throw e;
+              });
+            };
+            runRestore([]).then(function () {
               return S.sync();
             }).then(function () {
               if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
               S.toast('Запись восстановлена');
               loadTrash();
             }).catch(function (e) {
+              if (e && e.cancelled) {
+                if (root.App && root.App.renderSeq && root.App.renderSeq() === settingsSeq) { restoring = btn.disabled = false; }
+                return;
+              }
+              if (e && e.status === 426) {
+                if (S.paintSync) S.paintSync();
+                S.toast(e.message);
+                if (root.App && root.App.renderSeq && root.App.renderSeq() === settingsSeq) {
+                  restoring = btn.disabled = false;
+                  viewSettings();
+                }
+                return;
+              }
+              if (e.status === 409) {
+                trashLoaded = false;
+                body.textContent = e.message + ' Сверните и снова откройте корзину.';
+                S.toast(e.message);
+                S.sync();
+                return;
+              }
               if (root.App && root.App.renderSeq && root.App.renderSeq() !== settingsSeq) return;
-              btn.disabled = false;
+              restoring = btn.disabled = false;
               S.toast(e.message);
             });
           };

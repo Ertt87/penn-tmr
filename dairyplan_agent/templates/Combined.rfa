@@ -1,0 +1,26 @@
+T=Report start
+O=&
+S=FileDate
+C="BEGIN", FileDate, FileTime
+CN   Section Break
+T=Groups
+O=&
+S=GroupNum
+C="G", GroupNum//C:NG, GroupLastMilk:14.2, GroupLastCount, GroupLastDate, GroupFirstTime, GroupLastTime, Units
+CN   Section Break
+T=Milk sessions
+O=&
+S=MSes_Date
+S=MSes_Time
+S=MSes_SchedNum
+S=MSes_SessNum
+C="S", MSes_Date, MSes_Time, MSes_StartDate, MSes_StartTime, MSes_EndTime, MSes_SchedNum, MSes_SessNum, MSes_TotalMilk:14.2//C:NS, MSes_NumMkTotal, MSes_NumReattach, Units
+CN   Section Break
+T=Row counts
+O=&
+S=Result
+C="ROWS", Result(NG):10.0, Result(NS):10.0
+CN   Section Break
+H=-
+O=&A
+C="$"

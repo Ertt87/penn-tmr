@@ -723,3 +723,29 @@ test('о несошедшихся правках сервер предупреж
   next.clearMergeNotes();
   assert.strictEqual(next.mergeNotes().length, 0);
 });
+
+test('потребление с весом «Диагностики»: порядок записей, запоминание, новые данные пересчитывают', async () => {
+  const p = profileOf(), srv = makeServer();
+  srv.down = true;
+  const S = await openTab(p, srv);
+  const row = (day, fed) => ({ id: 'i' + day, kind: 'intake', data: { date: '2026-12-' + day, group: 'Сухостой', heads: 50, fed, ref: 15, dm: 50 } });
+  // Весы выгрузки записали 600 кг из 1 500 загруженных
+  const kepler = (loadKg) => ({ id: 'k11', kind: 'kepler_day', data: { date: '2026-12-11', groups: [], batches: [{
+    pid: 'p1', mx: 'Миксер 1', loadKg, unlKg: 600, effUnlKg: 600, t0: '08:00', t1: '08:00',
+    grps: [{ g: 'Сухостой', rawKg: 600, effKg: 600, planKg: 1500, est: false, t: '08:00' }]
+  }] } });
+  [row('12', 1500), row('10', 1500), row('11', 600)].forEach((r) => S.save(r));
+  const ids = (list) => clone(list.map((c) => c.row.date)), day = (n) => S.intakeFixed('2026-12-20').find((c) => c.row.date === '2026-12-' + n);
+  const first = S.intakeFixed('2026-12-20');
+  assert.deepStrictEqual(ids(first), ids(S.intakeAllCalc()));
+  assert.strictEqual(S.intakeFixed('2026-12-20'), first, 'второй раз не считаем');
+  assert.notStrictEqual(S.intakeFixed('2026-12-21'), first, 'у другого дня свой расчёт');
+  assert.strictEqual(day('11').fix, null);
+  S.save(kepler(1500));
+  assert.notStrictEqual(S.intakeFixed('2026-12-20'), first);
+  assert.deepStrictEqual([day('11').fix.kind, day('11').fix.was, day('11').row.fed], ['load', 600, 1500]);
+  assert.strictEqual(S.state.recs.i11.data.fed, 600, 'запись осталась прежней');
+  assert.strictEqual(S.intakeAllCalc().find((c) => c.row.date === '2026-12-11').row.fed, 600, 'прежний расчёт не тронут');
+  S.save(row('11', 1450));
+  assert.deepStrictEqual([day('11').fix.kind, day('11').row.fed], ['manual', 1450]);
+});

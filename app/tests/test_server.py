@@ -478,8 +478,21 @@ class TestTwoDevices(TwoDevicesBase):
         self.assertEqual(got['data']['heads'], 100, 'перенесённое с прошлого дня поголовье уступает внесённому')
         self.assertTrue(self.stored('pc')['deleted'])
 
-        # Восстановление из корзины не должно оставить две записи за сутки.
-        self.post_json('/api/restore', {'id': 'pc'})
+        # Восстановление из корзины не должно вытеснять активную запись без явного подтверждения (id, rev)
+        # и не должно оставить две записи за сутки.
+        phone_before = self.stored('phone')
+        pc_before = self.stored('pc')
+        phone_rev = phone_before['rev']
+        for payload in ({'id': 'pc'}, {'id': 'pc', 'replace': []},
+                        {'id': 'pc', 'replace': [{'id': 'phone', 'rev': phone_rev - 1}]}):
+            conflict = json.loads(self.assertHttpError(422, self.post_json, '/api/restore', payload))
+            self.assertEqual(conflict.get('code'), 'restore_conflict')
+            self.assertEqual([(c['id'], c['rev'], c['reason']) for c in conflict['conflicts']],
+                             [('phone', phone_rev, 'same_day')])
+            self.assertEqual(self.stored('phone'), phone_before)
+            self.assertEqual(self.stored('pc'), pc_before)
+
+        self.post_json('/api/restore', {'id': 'pc', 'replace': [{'id': 'phone', 'rev': phone_rev}]})
         alive = [r['id'] for r in self.get_json('/api/sync?since=0')['records'] if r['kind'] == 'intake' and not r['deleted']]
         self.assertEqual(alive, ['pc'])
         self.assertTrue(self.stored('phone')['deleted'])
@@ -642,7 +655,19 @@ class TestTwoDevices235(TwoDevicesBase):
     def test_server_stamps_are_utc_like_client_ones(self):
         self.push('pc', 'intake', self.INTAKE)
         self.push('phone', 'intake', dict(self.INTAKE, ref=130))
-        self.post_json('/api/restore', {'id': 'pc'})
+        phone_before = self.stored('phone')
+        pc_before = self.stored('pc')
+        phone_rev = phone_before['rev']
+        conflict = json.loads(self.assertHttpError(422, self.post_json, '/api/restore', {'id': 'pc'}))
+        self.assertEqual(conflict.get('code'), 'restore_conflict')
+        self.assertEqual([(c['id'], c['rev'], c['reason']) for c in conflict['conflicts']],
+                         [('phone', phone_rev, 'same_day')])
+        self.assertEqual(self.stored('phone'), phone_before)
+        self.assertEqual(self.stored('pc'), pc_before)
+
+        self.post_json('/api/restore', {'id': 'pc', 'replace': [{'id': 'phone', 'rev': phone_rev}]})
+        self.assertFalse(self.stored('pc')['deleted'])
+        self.assertTrue(self.stored('phone')['deleted'])
         for rid in ('pc', 'phone'):
             at = self.stored(rid)['updatedAt']
             self.assertRegex(at, r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.000Z$')
@@ -2517,6 +2542,160 @@ class TestExcelTelegramAndImport(ServerTestBase):
         d1 = [r['data'] for r in db.all_records('intake') if r['data']['group'] == 'Д1'][0]
         self.assertEqual(d1.get('ref'), 120)
         self.assertNotIn('refNone', d1)
+
+
+class TestWeather(ServerTestBase):
+    """Погода: поддельный сервис отдаёт почасовые файлы по UTC, время «сейчас» задаёт тест."""
+    TOWN = 1496747
+
+    def setUp(self):
+        super().setUp()
+        from srv import weather
+        self.w, self.log, self.files, self.broken = weather, [], {}, None
+        test = self
+
+        class Stub(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                tag = self.headers.get('If-None-Match') or ''
+                test.log.append((self.path, tag))
+                body = test.files.get(self.path)
+                etag = '"%s"' % hashlib.sha256(body or b'').hexdigest()[:12]
+                code = 503 if test.broken == 503 else (404 if body is None else (304 if tag == etag else 200))
+                out = (test.broken if isinstance(test.broken, bytes) else body) if code == 200 else b''
+                self.send_response(code)
+                self.send_header('ETag', etag)
+                self.send_header('Content-Length', str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        self.stub = ThreadingHTTPServer(('127.0.0.1', 0), Stub)
+        threading.Thread(target=self.stub.serve_forever, daemon=True).start()
+        keep = (weather.BASE_URL, weather._now)
+        weather.BASE_URL = 'http://127.0.0.1:%d' % self.stub.server_address[1]
+        self.now(2026, 12, 27, 12)
+        weather._cache, weather._retry_at, weather._last_error = None, 0.0, ''
+        server.CONFIG.pop('weather', None)
+
+        def undo():
+            weather.BASE_URL, weather._now = keep
+            weather._cache, weather._retry_at, weather._last_error = None, 0.0, ''
+            self.stub.shutdown()
+            self.stub.server_close()
+        self.addCleanup(undo)
+
+    def now(self, *a):
+        ts = datetime.datetime(*a).timestamp()
+        self.w._now = lambda: ts
+
+    def year(self, year, temp, first=None, last=None, source='metno_forecast', head='year,month,day,hour,temp,temp_source,rhum'):
+        """Файл станции за год: temp(час UTC) → температура или None."""
+        t, end, rows = first or datetime.datetime(year, 1, 1), last or datetime.datetime(year, 12, 31, 23), [head]
+        while t <= end:
+            v = temp(t)
+            rows.append('%d,%d,%d,%d,%s,%s,70' % (t.year, t.month, t.day, t.hour, '' if v is None else v, source))
+            t += datetime.timedelta(hours=1)
+        self.files['/hourly/%d/29634.csv.gz' % year] = gzip.compress('\n'.join(rows).encode('utf-8'))
+
+    def test_place_is_chosen_and_forgotten(self):
+        off = self.get_json('/api/weather?from=2026-12-01&to=2026-12-05')
+        self.assertEqual((off['place'], off['days'], self.log), (None, {}, []))            # город не выбран — наружу ни одного запроса
+        for bad in (1, str(self.TOWN), True, None, self.TOWN + 0.5):
+            self.assertHttpError(422, self.post_json, '/api/weather/config', {'place': bad})
+        got = self.post_json('/api/weather/config', {'place': self.TOWN})['place']
+        self.assertEqual((got['name'], got['region'], got['station'], got['stationName']), ('Новосибирск', 'Новосибирская область', '29634', 'Новосибирск'))
+        with open(os.environ['TMR_CONFIG_PATH'], encoding='utf-8') as f:
+            self.assertEqual(json.load(f)['weather'], {'place': self.TOWN})
+        self.year(2026, lambda t: -10)
+        self.assertEqual(self.get_json('/api/weather')['days'], {'2026-12-26': [-10.0, -10.0, -10.0, 70], '2026-12-27': [-10.0, -10.0, -10.0, 70]})
+        cache = os.path.join(self.tmp, 'weather_cache.json')
+        self.assertTrue(os.path.isfile(cache))
+        self.assertIsNone(self.post_json('/api/weather/config', {'clear': True})['place'])
+        self.assertFalse(os.path.exists(cache))
+        self.assertIsNone(self.get_json('/api/weather')['place'])
+        for q in ('from=2026-12-01', 'from=x&to=2026-12-05', 'from=2026-12-01&to=2026-13-05'):
+            self.assertHttpError(422, self.get_json, '/api/weather?' + q)
+
+    def test_local_days_new_year_gaps_and_future(self):
+        self.post_json('/api/weather/config', {'place': self.TOWN})
+        # Местные сутки 2 января (UTC+7) начинаются 1 января в 17:00 UTC.
+        cold = datetime.datetime(2027, 1, 1, 17)
+        self.year(2026, lambda t: -5 if t < datetime.datetime(2026, 12, 31, 17) else -15)
+        self.year(2027, lambda t: -15 if t < cold else (-30 if t < cold + datetime.timedelta(hours=12) else -40), last=datetime.datetime(2027, 1, 8))
+        self.now(2027, 1, 3, 9)
+        got = self.get_json('/api/weather?from=2026-12-30&to=2027-01-06')
+        self.assertEqual(got['days']['2026-12-31'][0], -5.0)
+        self.assertEqual(got['days']['2027-01-01'], [-15.0, -15.0, -15.0, 70])              # 7 часов из файла 2026 года и 17 — из 2027-го
+        self.assertEqual(got['days']['2027-01-02'], [-35.0, -40.0, -30.0, 70])
+        self.assertEqual((max(got['days']), got['last']), ('2027-01-03', '2027-01-03'))      # дальше — прогноз
+        self.assertTrue(got['calculated'])
+        self.assertEqual(sorted(p for p, _ in self.log), ['/hourly/2026/29634.csv.gz', '/hourly/2027/29634.csv.gz'])
+
+        # Полсуток без данных — дня нет; мусор в строке пропускается.
+        self.now(2027, 1, 4, 9)
+        self.year(2027, lambda t: None if t.day == 2 and t.hour < 12 else (999 if t.day == 3 and t.hour == 2 else -8), last=datetime.datetime(2027, 1, 8), source='metar')
+        got = self.get_json('/api/weather?from=2027-01-01&to=2027-01-04')
+        self.assertEqual(sorted(got['days']), ['2027-01-01', '2027-01-03', '2027-01-04'])
+        self.assertEqual(got['days']['2027-01-03'][:3], [-8.0, -8.0, -8.0])
+        self.assertEqual(self.get_json('/api/weather?from=2030-01-01&to=2030-01-09')['days'], {})
+
+    def test_refresh_is_rare_and_conditional(self):
+        self.post_json('/api/weather/config', {'place': self.TOWN})
+        self.year(2026, lambda t: -10)
+        ask = '/api/weather?from=2026-12-01&to=2026-12-27'
+        first = self.get_json(ask)
+        self.get_json(ask)
+        self.now(2026, 12, 27, 17)
+        self.get_json(ask)
+        self.assertEqual(len(self.log), 1)                                                  # шесть часов не прошло
+        self.w._cache = None                                                                # перезапуск программы: сутки берутся с диска
+        self.assertEqual(self.get_json(ask), first)
+        self.assertEqual(len(self.log), 1)
+        self.now(2026, 12, 27, 19)
+        self.assertEqual(self.get_json(ask), first)
+        self.assertEqual((len(self.log), bool(self.log[1][1])), (2, True))                  # спросили с меткой, файл не изменился
+        self.get_json(ask)
+        self.assertEqual(len(self.log), 2)
+        # Прошлый год после 8 января закрыт: скачали последний раз и больше не спрашиваем.
+        for day in (9, 10, 20):
+            self.now(2027, 1, day, 12)
+            self.get_json(ask)
+        self.assertEqual(len(self.log), 3)
+
+    def test_no_network_and_strange_answers_keep_saved_days(self):
+        self.post_json('/api/weather/config', {'place': self.TOWN})
+        ask, good = '/api/weather?from=2026-12-20&to=2026-12-27', gzip.compress(b'year,month,day,hour,temp\n2026,12,25,1,-7')
+        self.broken = 503
+        empty = self.get_json(ask)
+        self.assertEqual((empty['days'], empty['error']), ({}, 'Нет связи с сервисом погоды'))
+        self.assertEqual((self.get_json(ask)['error'], len(self.log)), ('Нет связи с сервисом погоды', 1))        # сразу не повторяем
+        self.broken = None
+        self.year(2026, lambda t: -10)
+        self.now(2026, 12, 27, 13)
+        saved = self.get_json(ask)
+        self.assertEqual((len(saved['days']), saved['error']), (8, ''))
+        for hour, junk in ((20, b'<html>'), (21, good[:-9]), (22, gzip.compress(b'a,b\n1,2')), (23, gzip.compress(b'\xff\xfe'))):
+            self.broken = junk
+            self.files['/hourly/2026/29634.csv.gz'] += b'x'                                  # метка другая — придёт новое тело
+            self.now(2026, 12, 27, hour)
+            got = self.get_json(ask)
+            self.assertEqual((got['days'], got['error']), (saved['days'], 'Сервис погоды прислал незнакомые данные'), junk)
+        self.stub.shutdown()
+        self.stub.server_close()
+        self.now(2026, 12, 28, 12)
+        off = self.get_json(ask)
+        self.assertEqual((off['days'], off['error']), (saved['days'], 'Нет связи с сервисом погоды'))
+
+    def test_places_file(self):
+        body, _ = self.get_bytes('/places.json')
+        raw = json.loads(body.decode('utf-8'))
+        self.assertGreater(len(raw['places']), 2500)
+        self.assertEqual(len({p[0] for p in raw['places']}), len(raw['places']))
+        for p in raw['places']:
+            self.assertTrue(p[1] and raw['regions'][p[2]] and -12 <= p[3] <= 14 and p[4] in raw['stations'] and p[5] >= 0, p)
+            self.assertRegex(p[4], r'^[0-9A-Z]{5}$')
 
 
 if __name__ == '__main__':

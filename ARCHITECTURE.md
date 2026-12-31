@@ -1,6 +1,6 @@
-# Архитектура системы «Анализ кормления» (v2.3.6)
+# Архитектура системы «Анализ кормления» (v2.3.7)
 
-Техническое описание архитектуры приложения для разработчиков и сопровождения. Документ отражает фактическое устройство кодовой базы версии **2.3.6**.
+Техническое описание архитектуры приложения для разработчиков и сопровождения. Документ отражает фактическое устройство кодовой базы версии **2.3.7**.
 
 ---
 
@@ -36,12 +36,13 @@ flowchart TD
         Excel["Excel Generator (build_journal.py + xlsxwriter)"]
         Tray["Win32 Tray & Dialogs (app/tray.py, ctypes)"]
         Net["Win32 Network & VPN Detector (GetAdaptersAddresses)"]
-        BFF["Outbound BFF Proxy (Kepler & Telegram)"]
+        BFF["Outbound BFF Proxy (Kepler, Telegram, Meteostat)"]
     end
 
     subgraph External["Внешние сервисы (по интернету с ПК-сервера)"]
         Kepler["Kepler External API v1 (feeding-references/groups, unloads)"]
         TG["Telegram Bot API (sendPhoto)"]
+        WX["Meteostat (почасовая погода станции)"]
     end
 
     PC -->|"HTTP GET/POST + JSON"| HTTP
@@ -57,6 +58,7 @@ flowchart TD
     Net --- HTTP
     BFF -->|"HTTPS Bearer Token (из config.json)"| Kepler
     BFF -->|"HTTPS Multipart (PNG + подпись)"| TG
+    BFF -->|"HTTPS GET, только номер станции"| WX
 ```
 
 ---
@@ -65,10 +67,11 @@ flowchart TD
 
 | Компонент / файл | Размер (строк) | Слой | Ответственность |
 |---|---:|---|---|
-| [app/server.py](app/server.py) + `app/srv/*` | ~180 + ~2 500 | Backend / Host | Точка входа (`server.py` с прозрачным прокси `_ServerModule` в `srv.state`) и пакет подсистем: `state.py` (пути/конфиг), `validator.py`, `db.py` (SQLite/синк/история), `backups.py`, `excel_io.py`, `kepler.py`, `telegram.py`, `win_net.py`, `http_api.py` |
+| [app/server.py](app/server.py) + `app/srv/*` | ~180 + ~2 500 | Backend / Host | Точка входа (`server.py` с прозрачным прокси `_ServerModule` в `srv.state`) и пакет подсистем: `state.py` (пути/конфиг), `validator.py`, `db.py` (SQLite/синк/история), `backups.py`, `excel_io.py`, `kepler.py`, `telegram.py`, `weather.py` (погода), `win_net.py`, `http_api.py` |
 | [app/tray.py](app/tray.py) | ~430 | Windows UI | Оконный цикл Win32 (`WNDCLASSEXW`, `Shell_NotifyIconW`), контекстное меню трея (локальный адрес, все LAN-адреса, предупреждение о VPN, папка данных, лог, выход), копирование URL в буфер обмена без зависимостей |
 | [build_journal.py](build_journal.py) / [app/build_journal.py](app/build_journal.py) | ~2 210 | Reporting / Import | Генерация многолистовой книги Excel (`xlsxwriter`) с живыми формулами Excel и поддержкой до 120 групп; копия в `app/` упаковывается в `TMR.exe` (идентичность контролируется тестом) |
 | [build_exe.py](build_exe.py) | ~90 | Build | Сборка `dist/TMR.exe` в изолированном venv (`PyInstaller 6.22.3`, `openpyxl 3.1.5`, `--collect-submodules srv`), генерация `.ico`, исключение ненужных модулей |
+| [make_places.py](make_places.py) | ~160 | Data | Собирает `app/static/places.json` — населённые пункты России, Беларуси и Казахстана от 5 тысяч жителей с ближайшей метеостанцией (GeoNames и Meteostat, CC BY 4.0). Запускается вручную, если список пора обновить |
 | [app/static/index.html](app/static/index.html) | ~61 | Frontend Shell | Каркас SPA, боковая и нижняя навигация, подстановка хэшей файлов сервером, последовательное подключение всех модулей |
 | [app/static/core.js](app/static/core.js) | ~1 390 | Domain Core | Пространство `window.TMR` (UMD): справочники норм, ситовые расчёты, `Dgm`/`Sgm`, плотность миксеров, `HEIFER_TMR_NORMS`, `dmCalc`, `intakeCalc`, `walkCalc`, `manureCalc`, `groupInsights`, сопоставление групп Kepler |
 | [app/static/charts.js](app/static/charts.js) | ~250 | Presentation (SVG) | Пространство `window.Charts`: генерация адаптивных SVG-графиков трендов с целевыми коридорами и разрывами `null` |
@@ -80,7 +83,7 @@ flowchart TD
 | [app/static/style.css](app/static/style.css) | ~470 | Styles | Адаптивная сетка (боковая панель ≥ 900 px / нижняя панель < 900 px), `overscroll-behavior-y: contain` для защиты от pull-to-refresh |
 | [app/tests/core.test.js](app/tests/core.test.js) | ~770 | Unit / Golden Tests | 55 тестов Node.js (`node --test`): сверка расчётов с Excel, пробы Oelberg & Stone, нормы молодняка, плотность миксеров, `dmCalc`, `walkCalc`, Kepler-матчинг |
 | [app/tests/store.test.js](app/tests/store.test.js) | ~370 | Storage & Sync Tests | 36 тестов Node.js с поддельным браузером: перенос памяти, закрытие вкладки без связи, две вкладки, переполнение, слияние, зависший сервер, смена базы |
-| [app/tests/test_server.py](app/tests/test_server.py) | ~810 | Integration Tests | 58 `unittest`-тестов: синк/конфликты, история/корзина, бэкапы/восстановление, Excel экспорт/импорт, заглушки Telegram и Kepler, CSRF/Host/CSP безопасность |
+| [app/tests/test_server.py](app/tests/test_server.py) | ~810 | Integration Tests | 63 `unittest`-теста: синк/конфликты, история/корзина, бэкапы/восстановление, Excel экспорт/импорт, заглушки Telegram, Kepler и погоды, CSRF/Host/CSP безопасность |
 
 ---
 
@@ -221,6 +224,8 @@ sequenceDiagram
 | `POST /api/kepler/config` | Сохранение / сброс `url` и `token` в `config.json` | `{url, token?, clear?}` |
 | `GET /api/kepler/groups` | Прокси списка кормовых групп из Kepler | Запрос к `feeding-references/groups` |
 | `GET /api/kepler/unloads` | Агрегированные суточные раздачи по группам | `?date=YYYY-MM-DD` |
+| `GET /api/weather` | Погода по суткам для выбранного места | `?from=...&to=...` (без периода — вчера и сегодня) → `{place, days: {дата: [средняя, мин., макс., влажность]}, last, calculated, error}`; место не выбрано — `place: null`, наружу ничего не уходит |
+| `POST /api/weather/config` | Выбор места или отключение погоды | `{place}` (номер из `places.json`) или `{clear: true}` |
 | `GET \| POST /api/export` | Сборка `.xlsx` (со всеми формулами или фильтром) | `?from=...&to=...` / `{dateFrom, dateTo, sections, groups}` |
 | `POST /api/telegram` | Отправка PNG-карточки отчёта и подписи в чат | `{text, png}` (base64 data URL) |
 
@@ -277,6 +282,16 @@ core.js (TMR) ──▶ charts.js (Charts) ──▶ store.js (Store) ──▶ 
 - Поле `occurred_at` в Kepler содержит местное время фермы с буквальным суффиксом `Z` — сервер извлекает дату простым срезом `occ[:10]` и время `occ[11:16]` **без конвертации часового пояса**, исключая смещение на границе суток.
 - В UI (`viewIntake` → режим «Суточная ведомость») реализовано неразрушающее слияние: повторное нажатие «Подтянуть раздачи из Kepler» обновляет `fedKg` и справочные поля, не затирая уже введённые оператором `Остатки, кг`, `СВ` и ручное поголовье.
 
+### Погода на улице (`app/srv/weather.py`)
+
+Температура и влажность нужны, чтобы видеть их рядом с потреблением в «Сравнении групп». Выводов программа по ним не делает.
+
+- **Источник** — почасовые файлы Meteostat `https://data.meteostat.net/hourly/{год}/{станция}.csv.gz`, без ключа. Наружу уходит только номер станции. Суточные файлы того же сервиса не подходят: у части станций они отстают на несколько дней.
+- **Место** выбирают в «Настройки → Интеграции»; в `config.json` хранится `{"weather": {"place": номер GeoNames}}`, остальное о нём (станция, расстояние, сдвиг от UTC) — в `app/static/places.json`.
+- **Сутки** складываются на сервере по местному времени. Сутки, где меньше 18 часов данных, не показываются; будущие дни (в файле это прогноз) отбрасываются. Ночь на 1 января местного времени лежит в файле прошлого года, поэтому берутся оба файла.
+- **Кэш** — `data/weather_cache.json`, база не меняется. Файл текущего года запрашивается не чаще раза в 6 часов с `If-None-Match`, после неудачи — через 15 минут; без интернета показываются сохранённые сутки. Файл прошлого года после 8 января считается закрытым.
+- **Точность.** Если больше половины часов станции — расчёт погодной службы (`dwd_mosmix`, `metno_forecast`), ответ приходит с `calculated: true` и экран это говорит: расчёт обычно расходится с термометром на 1–2 °C, в сильный мороз больше.
+
 ### Экспорт и импорт Excel (`build_journal.py`)
 
 - В отличие от простых выгрузок статических значений, `build_journal.py` генерирует полноценную книгу Excel (`xlsxwriter`) с живыми формулами пересчёта на 120 групп, всеми сводными листами (включая «СВ кормов» и «Обход группы») и конструктором фильтрации (даты, разделы, группы).
@@ -319,8 +334,8 @@ core.js (TMR) ──▶ charts.js (Charts) ──▶ store.js (Store) ──▶ 
 1. **Модульные и Golden-master тесты ядра (`node --test app/tests/core.test.js app/tests/store.test.js`, 91 тест):**
    - посимвольная сверка расчётов JS-ядра с формулами книги Excel на 15 замесах и 122 строках потребления;
    - проверка эталонов Penn State, Oelberg & Stone (2014), возрастных норм молодняка, вместимости миксеров, `dmCalc`, `walkCalc`, `groupInsights` и сопоставления групп Kepler.
-2. **Серверные интеграционные тесты (`python -X utf8 app/tests/test_server.py`, 58 тестов):**
-   - подъем реального HTTP-сервера с изолированной SQLite-базой и локальными заглушками Telegram/Kepler;
+2. **Серверные интеграционные тесты (`python -X utf8 app/tests/test_server.py`, 63 теста):**
+   - подъем реального HTTP-сервера с изолированной SQLite-базой и локальными заглушками Telegram, Kepler и погоды;
    - проверка delta-синка, конфликтов `epoch`/`dbId`, истории и корзины, ротации и восстановления бэкапов, фильтрации и сборки Excel, идемпотентности `--import`, идентичности `build_journal.py`, а также CSRF/Host/XSS/JSON-инъекций.
 3. **Сквозная браузерная проверка (Desktop + Mobile `320×700`):**
    - проверка в живом браузере сценариев ввода, рендера SVG, отсутствия ошибок консоли и сохранности `tmr.walkDraft` при перезагрузке.

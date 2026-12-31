@@ -5,9 +5,11 @@ import os
 import re
 import sys
 import threading
+import time
 
-VERSION = '2.3.6'
-SCHEMA_VERSION = 1
+VERSION = '2.3.17'
+LOCAL_ONLY = os.environ.get('TMR_LOCAL_ONLY') == '1'
+SCHEMA_VERSION = 3
 FROZEN = bool(getattr(sys, 'frozen', False))
 ROOT = os.path.dirname(os.path.abspath(sys.executable)) if FROZEN else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUNDLE = os.path.normpath(getattr(sys, '_MEIPASS', ROOT)) if FROZEN else ROOT
@@ -23,6 +25,8 @@ LOCK = threading.Lock()
 EXPORT_LOCK = threading.Lock()
 UPDATE_LOCK = threading.Lock()
 NET_LOCK = threading.Lock()
+# Только цикл «прочитать — изменить — записать» config.json. Внутри него другие блокировки не берутся.
+CONFIG_LOCK = threading.Lock()
 NET_REFRESH_TS = 0.0
 CONFIG_ERROR = None
 NO_CONSOLE = False
@@ -109,33 +113,50 @@ def load_config():
     return cfg
 
 
+def _replace_config(tmp_path, path):
+    # Чтение config.json в другом потоке или антивирус ненадолго запрещают замену в Windows.
+    for attempt in range(6):
+        try:
+            os.replace(tmp_path, path)
+            return
+        except PermissionError:
+            if attempt == 5:
+                raise
+            time.sleep(0.05)
+
+
 def save_config_updates(patch):
-    """Атомарно обновляет config.json рядом с приложением и текущий словарь CONFIG."""
+    """Атомарно обновляет разделы config.json рядом с приложением, затем текущий словарь CONFIG.
+
+    На диск попадают прежнее содержимое файла и patch. Остальной CONFIG не выгружается: в нём бывают
+    ключи, которые программа хранит только в защищённом виде. При ошибке записи память не меняется.
+    """
     path = os.environ.get('TMR_CONFIG_PATH') or os.path.join(ROOT, 'config.json')
-    cur = {}
-    if os.path.exists(path):
-        with open(path, encoding='utf-8-sig') as f:
-            loaded = json.load(f)
-        if not isinstance(loaded, dict):
-            raise ValueError('корень config.json должен быть объектом {...}')
-        cur = loaded
-    else:
-        cur = {'port': CONFIG.get('port', 8090)}
-    for k, v in patch.items():
-        cur[k] = v
-        CONFIG[k] = v
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    tmp_path = '%s.tmp.%d.%d' % (path, os.getpid(), threading.get_ident())
-    try:
-        with open(tmp_path, 'w', encoding='utf-8') as f:
-            json.dump(cur, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, path)
-    finally:
-        if os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+    patch = dict(patch)
+    with CONFIG_LOCK:
+        if os.path.exists(path):
+            with open(path, encoding='utf-8-sig') as f:
+                cur = json.load(f)
+            if not isinstance(cur, dict):
+                raise ValueError('корень config.json должен быть объектом {...}')
+        else:
+            cur = {'port': CONFIG.get('port', 8090)}
+        cur.update(patch)
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        tmp_path = '%s.tmp.%d.%d' % (path, os.getpid(), threading.get_ident())
+        try:
+            with open(tmp_path, 'w', encoding='utf-8') as f:
+                json.dump(cur, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            _replace_config(tmp_path, path)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+        CONFIG.update(patch)
 
 
 CONFIG = load_config()

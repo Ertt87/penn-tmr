@@ -25,6 +25,17 @@
 
   C.getView = function () { return view || (view = document.getElementById('view')); };
 
+  // Причина блокировки FE по корму — коротко, для ячейки таблицы. Полный текст остаётся в подсказке.
+  var FE_SHORT = {
+    'Сводка Kepler по группе неполная или неоднозначная': 'сводка Kepler неполная',
+    'Вес раздачи группы по Kepler неизвестен': 'вес неизвестен',
+    'Раздача группы по Kepler загружена не полностью': 'раздачи не все',
+    'Для поправки по загрузке нет плана по всем получателям замеса': 'нет плана замеса',
+    'Часть раздачи группы оценочная после поправки по загрузке': 'вес по загрузке',
+    'Вес раздачи группы оценочный': 'вес оценочный'
+  };
+  C.feShort = function (reason) { return FE_SHORT[reason] || reason || ''; };
+
   C.shiftIsoDays = function (baseIso, deltaDays) {
     var d = new Date((baseIso || todayIso()) + 'T12:00:00');
     d.setDate(d.getDate() + deltaDays);
@@ -67,6 +78,10 @@
     var vw = root.innerWidth || document.documentElement.clientWidth || 1024;
     var vh = root.innerHeight || document.documentElement.clientHeight || 768;
     var popW = Math.min(316, vw - 16);
+    // Окно выбора групп графика на телефоне занимает экран по высоте: иначе в списке видно две строки.
+    var tall = el.getAttribute('data-tall') === '1' && vw < 600;
+    el.classList.toggle('is-tall', tall);
+    el.style.height = tall ? (vh - 16) + 'px' : '';
     el.style.width = popW + 'px';
     var navEl = document.getElementById('nav');
     var navR = navEl && navEl.getBoundingClientRect ? navEl.getBoundingClientRect() : null;
@@ -76,7 +91,8 @@
     if (left < minLeft) left = Math.min(minLeft, Math.max(8, vw - popW - 8));
     el.style.left = Math.round(left) + 'px';
     el.style.top = '0px';
-    el.style.maxHeight = Math.min(440, vh - 20) + 'px';
+    el.style.maxHeight = (tall ? vh - 16 : Math.min(440, vh - 20)) + 'px';
+    if (tall) { el.style.top = '8px'; return; }
     var popH = el.offsetHeight || 280;
     var top = rect.bottom + 6;
     if (top + popH > vh - 10 && rect.top - 6 - popH >= 10) top = rect.top - 6 - popH;
@@ -103,6 +119,7 @@
     }
     gPopAnchor = btn;
     btn.setAttribute('aria-expanded', 'true');
+    gPopEl.removeAttribute('data-tall');
     gPopEl.hidden = false;
     return true;
   }
@@ -226,10 +243,12 @@
   };
 
   /* o (необязательно): title; sets: [{label, groups}] — готовые наборы вместо типов групп; mark(g) — значок у выбранной группы;
-     none(g) — подпись вместо типа; extra: {title, items: [{id, label, mark, on}], onToggle(id)} — дополнительные переключатели. */
+     none(g) — подпись вместо типа; extra: {title, items: [{id, label, mark, on}], onToggle(id)} — дополнительные переключатели;
+     tall — на телефоне окно во всю высоту экрана, список занимает всё свободное место. */
   C.openGroupFilterPop = function (btn, allGroups, curSelOrNull, st, onChange, o) {
     if (!openPopAt(btn)) return;
     o = o || {};
+    if (o.tall) gPopEl.setAttribute('data-tall', '1');
     var sets = o.sets || T.GROUP_TYPES.map(function (gt) {
       return { label: gt[1], groups: allGroups.filter(function (g) { return T.groupTypeFor(g, st) === gt[0]; }) };
     });
@@ -562,6 +581,10 @@
   C.intakeTableRowHtml = function (it, st, editAttrName, editAttrVal) {
     var c = it.calc;
     var row = c.row || {};
+    var origRec = it.id && S.getRec ? S.getRec(it.id) : null;
+    var rawRow = (origRec && origRec.data) || row;
+    var fix = c.fix || null;
+    var fixTxt = fix ? T.intakeFixText(fix) : '';
     var gt = c.stage || T.groupTypeFor(row.group, st);
     var stageLbl = T.GROUP_TYPE_LABEL[gt] || 'Дойные';
     var refNorm = c.refNorm || T.intakeRefNormFor(gt, st);
@@ -594,12 +617,35 @@
       ? ' <span class="t-warn" aria-hidden="true">⚠</span>'
       : ((row.headsSource === 'current' || row.headsPartial || hasHeadsTransfer) ? ' <span class="t-warn" aria-hidden="true">≈</span>' : '');
 
-    var fedTitle = T.isNum(row.fed) ? ('Роздано ' + T.fmt(row.fed, 0) + ' кг') : 'Раздача не указана';
-    if (T.isNum(row.fed) && T.isNum(row.heads) && row.heads > 0) fedTitle += ' · ' + T.fmt(row.fed / row.heads, 1) + ' кг корма/гол';
+    var fedShown = row.fed, fedSubHtml = '';
+    var fedApprox = Boolean(row.fedEstimated || (fix && (fix.kind === 'load' || fix.kind === 'est')));
+    if (fix && (fix.kind === 'load' || fix.kind === 'est') && T.isNum(fix.kg)) {
+      fedShown = fix.kg;
+      if (T.isNum(rawRow.fed) && Math.abs(rawRow.fed - fix.kg) >= 0.5) {
+        fedSubHtml = '<span class="is-submeta">скорр. Kepler · введ. ' + show(rawRow.fed) + '</span>';
+      } else {
+        fedSubHtml = '<span class="is-submeta">скорр. Kepler</span>';
+      }
+    } else if (fix && fix.kind === 'manual') {
+      fedSubHtml = '<span class="is-submeta">подтв. вручную</span>';
+    } else if (rawRow.fedManual && !rawRow.fedEstimated) {
+      fedSubHtml = '<span class="is-submeta">вручную</span>';
+    } else if (fix && (fix.kind === 'unknown' || fix.kind === 'part' || fix.kind === 'bad')) {
+      fedShown = rawRow.fed;
+      fedApprox = false;
+      var fixShort = fix.kind === 'unknown' ? 'вес Kepler неизв.' : (fix.kind === 'part' ? 'не все разд.' : 'ост. > разд.');
+      fedSubHtml = '<span class="is-submeta t-warn">введ. · ' + fixShort + '</span>';
+    }
+    var fedTitle = T.isNum(fedShown) ? ('Роздано ' + (fedApprox ? '≈ ' : '') + T.fmt(fedShown, 0) + ' кг') : 'Раздача не указана';
+    if (fix && T.isNum(rawRow.fed) && T.isNum(fix.kg) && Math.abs(rawRow.fed - fix.kg) >= 0.5) {
+      fedTitle += ' (скорректировано по Kepler; в ведомости введено ' + T.fmt(rawRow.fed, 0) + ' кг)';
+    }
+    if (T.isNum(fedShown) && T.isNum(row.heads) && row.heads > 0 && !c.noFeed) fedTitle += ' · ' + T.fmt(fedShown / row.heads, 1) + ' кг корма/гол';
     if (T.isNum(c.feddm)) fedTitle += ' · ' + T.fmt(c.feddm, 1) + ' кг СВ/гол';
     if (T.isNum(row.dm)) fedTitle += ' · СВ корма ' + T.fmt(row.dm, 1) + ' %';
-    if (row.fedEstimated) fedTitle += ' · ОЦЕНОЧНО: ' + (row.fedEstimatedNote || 'вес взят из загрузки миксера');
-    var fedWarnMark = row.fedEstimated ? ' <span class="t-warn" aria-hidden="true">≈</span>' : '';
+    if (fixTxt) fedTitle += ' · ' + fixTxt;
+    else if (row.fedEstimated) fedTitle += ' · ОЦЕНОЧНО: ' + (row.fedEstimatedNote || 'вес взят из загрузки миксера');
+    var fedWarnMark = fedApprox ? ' <span class="t-warn" aria-hidden="true">≈</span>' : '';
 
     var refTitle = T.isNum(c.refpct)
       ? ('Остатки: ' + T.fmt(row.ref, 0) + ' кг (' + T.fmt(c.refpct, 1) + ' % от ' + T.fmt(row.fed, 0) + ' кг)' +
@@ -607,20 +653,33 @@
           ' · СВ остатков ' + (T.isNum(row.refdm) ? (T.fmt(row.refdm, 1) + ' %') : (T.isNum(row.dm) ? 'как у корма (' + T.fmt(row.dm, 1) + ' %)' : '—')))
       : (row.refNone ? 'Остатки не взвешивали — потребление СВ не рассчитано' : 'Остатки не внесены — потребление СВ не рассчитано');
 
+    // Надой DairyPlan, разошедшийся с поголовьем, за надой не выдаём: в итоги и FE он не идёт.
+    var dp = c.milkDpMismatch ? T.milkDpState(rawRow) : null;
+    var milkCell = dp ? '<span class="is-submeta t-warn">надой не подтверждён</span>' : V.dairyplan.milk(c);
+    var milkWarn = dp ? 'Надой не подтверждён: из DairyPlan ' + T.fmt(dp.kg, 3) + ' кг на ' + dp.heads + ' гол., в записи ' +
+      show(rawRow.heads) + ' гол. и ' + T.fmt(c.milk, 2) + ' кг/гол — в итоги и FE не идёт. Откройте запись и проверьте поголовье и надой' : '';
+
     var dmiCell, dmiTitle;
     if (T.isNum(c.dmi)) {
       var trend = T.dmiDayTrendStatus(c.dayDeltaPct);
-      dmiCell = '<span class="tag' + (trend ? ' ' + trend.level : '') + '">' + T.fix(c.dmi, 1) + '</span>';
+      var dmiApprox = fix && (fix.kind === 'load' || fix.kind === 'est') ? '≈\u00A0' : '';
+      dmiCell = '<span class="tag' + (trend ? ' ' + trend.level : '') + '">' + dmiApprox + T.fix(c.dmi, 1) + '</span>';
       if (T.isNum(c.fe)) {
-        dmiCell += '<span class="is-submeta">FE\u00A0' + T.fmt(c.fe, 2) + '</span>';
+        dmiCell += '<span class="is-submeta">FE\u00A0' + T.fmt(c.fe, 2) + ' · ' + V.dairyplan.source(c.milkSource) + '</span>';
+      } else if (T.isNum(c.milk) && c.feFeedReason) {
+        dmiCell += '<span class="is-submeta t-warn" title="' + esc(c.feFeedReason) + '">FE нет · ' + esc(C.feShort(c.feFeedReason)) + '</span>';
+      }
+      dmiCell += milkCell;
+      var groupDmTxt = T.isNum(row.heads) && row.heads > 0 ? (', всего ' + T.fmt(c.dmi * row.heads, 1) + ' кг СВ') : '';
+      dmiTitle = 'Потребление: ' + dmiApprox + T.fmt(c.dmi, 1) + ' кг СВ/гол' + groupDmTxt + (T.isNum(c.asfed) ? ' (' + T.fmt(c.asfed, 1) + ' кг корма/гол)' : '');
+      if (dp) {
+        dmiTitle += ' · ' + milkWarn;
       } else if (T.isNum(c.milk)) {
-        dmiCell += '<span class="is-submeta">' + T.fmt(c.milk, 1) + '\u00A0л</span>';
+        dmiTitle += ' · надой ' + T.fmt(c.milk, 1) + ' кг/гол · ' + V.dairyplan.source(c.milkSource) +
+          (T.isNum(c.fe) ? (' · конверсия (FE) ' + T.fmt(c.fe, 2) + (c.feStatus ? ' — ' + c.feStatus.label : ''))
+            : (c.feFeedReason ? (' · FE не рассчитан: ' + c.feFeedReason) : ''));
       }
-      dmiTitle = 'Потребление: ' + T.fmt(c.dmi, 1) + ' кг СВ/гол' + (T.isNum(c.asfed) ? ' (' + T.fmt(c.asfed, 1) + ' кг корма/гол)' : '');
-      if (T.isNum(c.milk)) {
-        dmiTitle += ' · надой ' + T.fmt(c.milk, 1) + ' кг/гол' +
-          (T.isNum(c.fe) ? (' · конверсия (FE) ' + T.fmt(c.fe, 2) + (c.feStatus ? ' — ' + c.feStatus.label : '')) : '');
-      }
+      if (fixTxt) dmiTitle += ' · ' + fixTxt;
       if (trend && T.isNum(c.prevDayDmi) && c.prevDayDate) {
         dmiTitle += ' · к ' + U.shortDate(c.prevDayDate) + ' (' + T.fmt(c.prevDayDmi, 1) + ' кг): ' +
           T.signed(c.dayDeltaKg, 1) + ' кг (' + T.signed(c.dayDeltaPct, 1) + ' %) — ' + trend.label.toLowerCase();
@@ -630,12 +689,22 @@
         dmiTitle += ' · нет предыдущего дня для сравнения';
       }
       if (row.headsSource === 'current' || row.fedEstimated || row.headsIncomplete || row.headsPartial) dmiTitle += ' · расчёт по оценочным или неполным данным';
+    } else if (c.noFeed) {
+      var noFeedLbl = fix && fix.kind === 'part' ? 'не все разд.' : (fix && fix.kind === 'bad' ? 'ост. > разд.' : 'вес не подтв.');
+      dmiCell = '<span class="muted small">' + esc(noFeedLbl) + '</span>';
+      if (T.isNum(c.milk) && c.feFeedReason) {
+        dmiCell += '<span class="is-submeta t-warn" title="' + esc(c.feFeedReason) + '">FE нет</span>';
+      }
+      dmiCell += milkCell;
+      dmiTitle = (fixTxt || c.feFeedReason || c.check || 'Потребление СВ не рассчитано') +
+        (dp ? ' · ' + milkWarn : (T.isNum(c.milk) ? (' · надой ' + T.fmt(c.milk, 1) + ' кг/гол (' + V.dairyplan.source(c.milkSource) + '), FE не рассчитывается') : ''));
     } else {
       dmiCell = '<span class="muted">роздано ' + T.fix(c.feddm, 1) + '</span>';
-      if (T.isNum(c.milk)) dmiCell += '<span class="is-submeta">надой\u00A0' + T.fmt(c.milk, 1) + '</span>';
+      dmiCell += milkCell;
       dmiTitle = T.isNum(c.feddm)
         ? ('Роздано ' + T.fmt(c.feddm, 1) + ' кг СВ/гол · остатки не внесены')
         : ('Недостаточно данных для расчёта СВ/гол: ' + (c.check || '—'));
+      if (dp) dmiTitle += ' · ' + milkWarn;
     }
 
     var baseTitle = T.isNum(baseShown)
@@ -682,7 +751,7 @@
       '<td title="' + esc(dateTitle) + '">' + esc(T.ruDate(row.date)) + '</td>' +
       '<td class="l" title="' + esc(grpTitle) + '">' + esc(row.group) + '</td>' +
       '<td title="' + esc(headsTitle) + '">' + show(row.heads) + headsWarnMark + '</td>' +
-      '<td title="' + esc(fedTitle) + '">' + show(row.fed) + fedWarnMark + '</td>' +
+      '<td title="' + esc(fedTitle) + '">' + show(fedShown) + fedWarnMark + fedSubHtml + '</td>' +
       '<td title="' + esc(refTitle) + '">' + T.fix(c.refpct, 1) + '</td>' +
       '<td title="' + esc(dmiTitle) + '">' + dmiCell + '</td>' +
       '<td title="' + esc(baseTitle) + '">' + T.fix(baseShown, 1) + '</td>' +

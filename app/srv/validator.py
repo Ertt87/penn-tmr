@@ -8,7 +8,19 @@ from srv import state
 
 
 def _is_num(x):
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    return (isinstance(x, int) and not isinstance(x, bool)) or (isinstance(x, float) and math.isfinite(x))
+
+
+def milk_dp_value(kg, heads):
+    """Ручной надой на голову из исходной массы, с тем же округлением, что в форме."""
+    if (not _is_num(kg) or not 0 < kg <= 120_005_000
+            or not _is_num(heads) or not 0 < heads <= 1_000_000 or int(heads) != heads):
+        return None
+    scaled = kg / heads * 100
+    lower = math.floor(scaled)
+    # Math.round для положительного числа. Сложение scaled + 0.5 может само округлиться.
+    value = (lower + (scaled - lower >= 0.5)) / 100
+    return value if 0 < value <= 120 else None
 
 
 def _check_iso_date(val, label='дата'):
@@ -60,6 +72,16 @@ def _validate_event_data(data):
         raise state.HttpError('Поле isFix должно быть логическим', 422)
 
 
+KEPLER_DAY_MAX_BYTES = 65536
+
+
+def _check_kepler_list(value, maximum, label):
+    if not isinstance(value, list):
+        raise state.HttpError('Некорректный список в сводке Kepler (%s)' % label, 422)
+    if len(value) > maximum:
+        raise state.HttpError('Сводка Kepler превышает лимит (%s: %d из %d)' % (label, len(value), maximum), 422)
+
+
 def _validate_kepler_day_data(rid, data):
     _check_iso_date(data.get('date'), 'дата сводки Kepler')
     if rid.startswith('kp_') and rid != 'kp_' + data['date']:
@@ -68,12 +90,13 @@ def _validate_kepler_day_data(rid, data):
     if tier not in ('A', 'B'):
         raise state.HttpError('Некорректный режим Kepler tier: %r' % (tier,), 422)
     encoded = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
-    if len(encoded) > 65536:
-        raise state.HttpError('Размер суточной сводки Kepler превышает 64 КБ', 422)
+    if len(encoded) > KEPLER_DAY_MAX_BYTES:
+        raise state.HttpError('Размер суточной сводки Kepler превышает 64 КиБ (%d байт)' % len(encoded), 422)
+    if 'incomplete' in data and type(data['incomplete']) is not bool:
+        raise state.HttpError('Некорректная отметка неполной сводки Kepler', 422)
     groups = data.get('groups')
     if groups is not None:
-        if not isinstance(groups, list) or len(groups) > 100:
-            raise state.HttpError('Некорректный список групп сводки Kepler', 422)
+        _check_kepler_list(groups, 100, 'группы')
         for g in groups:
             if not isinstance(g, dict):
                 raise state.HttpError('Элемент groups сводки Kepler должен быть объектом', 422)
@@ -88,8 +111,7 @@ def _validate_kepler_day_data(rid, data):
                     _check_hhmm(g[tk], tk)
             gtimes = g.get('times')
             if gtimes is not None:
-                if not isinstance(gtimes, list) or len(gtimes) > 12:
-                    raise state.HttpError('Некорректный список времён раздачи группы Kepler', 422)
+                _check_kepler_list(gtimes, 12, 'время раздач группы')
                 for gt_val in gtimes:
                     _check_hhmm(gt_val, 'время раздачи (times)')
             for nk in ('fed', 'plan', 'planCov'):
@@ -98,8 +120,7 @@ def _validate_kepler_day_data(rid, data):
                 _check_num(g.get(ik), ik, lo=0, hi=1000000, integer=True)
     batches = data.get('batches')
     if batches is not None:
-        if not isinstance(batches, list) or len(batches) > 120:
-            raise state.HttpError('Некорректный список замесов сводки Kepler', 422)
+        _check_kepler_list(batches, 120, 'замесы')
         for b in batches:
             if not isinstance(b, dict):
                 raise state.HttpError('Элемент batches сводки Kepler должен быть объектом', 422)
@@ -120,8 +141,7 @@ def _validate_kepler_day_data(rid, data):
                 _check_num(b.get(ik), ik, lo=0, hi=1000, integer=True)
             grps = b.get('grps')
             if grps is not None:
-                if not isinstance(grps, list) or len(grps) > 20:
-                    raise state.HttpError('Некорректный список групп в замесе Kepler', 422)
+                _check_kepler_list(grps, 20, 'группы замеса')
                 for dg in grps:
                     if not isinstance(dg, dict):
                         raise state.HttpError('Элемент grps замеса должен быть объектом', 422)
@@ -137,8 +157,7 @@ def _validate_kepler_day_data(rid, data):
                         raise state.HttpError('Поле est раздачи должно быть логическим', 422)
             comps = b.get('comps')
             if comps is not None:
-                if not isinstance(comps, list) or len(comps) > 25:
-                    raise state.HttpError('Некорректный список компонентов замеса Kepler', 422)
+                _check_kepler_list(comps, 25, 'компоненты замеса')
                 for cp in comps:
                     if not isinstance(cp, dict) or not isinstance(cp.get('name'), str) or len(cp['name']) > 200:
                         raise state.HttpError('Некорректный компонент замеса Kepler', 422)
@@ -162,6 +181,26 @@ def _validate_shift_data(rid, data):
             raise state.HttpError('Некорректная фамилия механизатора в графике смен', 422)
 
 
+def check_manual_fields(kind, data):
+    """Серверная проекция никогда не является полем обычного документа."""
+    if kind not in state.VALID_KINDS or not isinstance(data, dict) or any(
+            not isinstance(k, str) or k.lower().startswith('dairyplan') or k in ('autoMilk', 'milkSource', 'milkKg', 'milkAuto')
+            for k in data):
+        raise state.HttpError('Автоматические данные DairyPlan доступны только для чтения', 422)
+    if kind == 'intake':
+        _check_num(data.get('milk'), 'milk', gt=0, hi=120)
+        binding = data.get('milkDp')
+        if binding is not None:
+            if not isinstance(binding, dict) or binding.keys() != {'kg', 'heads'}:
+                raise state.HttpError('В привязке DairyPlan нужны исходные килограммы и поголовье (milkDp)', 422)
+            milk = milk_dp_value(binding['kg'], binding['heads'])
+            heads = data.get('heads')
+            if (milk is None or not _is_num(heads) or heads != binding['heads'] or milk != data.get('milk')):
+                raise state.HttpError('Привязка DairyPlan не соответствует надою и поголовью ведомости (milkDp)', 422)
+    elif 'milkDp' in data:
+        raise state.HttpError('Привязка надоя DairyPlan допустима только в ведомости', 422)
+
+
 def validate_record(r):
     if not isinstance(r, dict):
         raise state.HttpError('Каждая запись должна быть JSON-объектом', 400)
@@ -180,7 +219,23 @@ def validate_record(r):
         data = {}
     if not isinstance(data, dict):
         raise state.HttpError('Поле data должно быть объектом', 400)
+    check_manual_fields(kind, data)
     deleted = bool(r.get('deleted'))
+    delete_op_id = r.get('deleteOpId')
+    if delete_op_id is not None and (not deleted or not isinstance(delete_op_id, str) or
+                                     not state.ID_RE.fullmatch(delete_op_id)):
+        raise state.HttpError('Некорректный идентификатор операции удаления', 422)
+    op_id = r.get('opId')
+    if op_id is not None and (not isinstance(op_id, str) or not state.ID_RE.fullmatch(op_id)):
+        raise state.HttpError('Некорректный идентификатор операции', 422)
+    replace = r.get('replace', False)
+    if type(replace) is not bool:
+        raise state.HttpError('Поле replace должно быть логическим', 422)
+    protect_intake_draft = r.get('protectIntakeDraft', False)
+    if kind == 'intake' and not (replace or deleted) and type(protect_intake_draft) is not bool:
+        raise state.HttpError('Поле protectIntakeDraft должно быть логическим', 422)
+    if replace and (type(r.get('baseRev')) is not int or r['baseRev'] < 0):
+        raise state.HttpError('Для замены из копии нужна ревизия baseRev (0 — записи нет)', 422)
     base_rev = r.get('baseRev', r.get('rev'))
     if isinstance(base_rev, bool) or not isinstance(base_rev, int) or base_rev < 0:
         base_rev = 0
@@ -214,6 +269,9 @@ def validate_record(r):
                 for smp in samples:
                     if not isinstance(smp, dict):
                         raise state.HttpError('Каждая проба должна быть объектом', 422)
+                    sid = smp.get('id')
+                    if sid is not None and (not isinstance(sid, str) or not state.ID_RE.fullmatch(sid)):
+                        raise state.HttpError('Некорректный идентификатор пробы', 422)
                     w = smp.get('w')
                     if w is not None:
                         if not isinstance(w, list) or len(w) != 4:
@@ -239,7 +297,6 @@ def validate_record(r):
                 raise state.HttpError('Поле refNone должно быть логическим', 422)
             if rn and data.get('ref') is not None:
                 raise state.HttpError('Остатки отмечены как «не взвешивали», но масса указана', 422)
-            _check_num(data.get('milk'), 'milk', gt=0, hi=120)
             if data.get('mixer') not in (None, '') and (not isinstance(data.get('mixer'), str) or len(data['mixer']) > 200):
                 raise state.HttpError('Некорректное название миксера', 422)
             _check_num(data.get('batchKg'), 'batchKg', gt=0, hi=1000000)
@@ -264,6 +321,9 @@ def validate_record(r):
             fe = data.get('fedEstimated')
             if fe is not None and not isinstance(fe, bool):
                 raise state.HttpError('Поле fedEstimated должно быть логическим', 422)
+            fm = data.get('fedManual')
+            if fm is not None and not isinstance(fm, bool):
+                raise state.HttpError('Поле fedManual должно быть логическим', 422)
             fen = data.get('fedEstimatedNote')
             if fen not in (None, '') and (not isinstance(fen, str) or len(fen) > 500):
                 raise state.HttpError('Некорректное примечание fedEstimatedNote', 422)
@@ -334,6 +394,12 @@ def validate_record(r):
         elif kind == 'shift':
             _validate_shift_data(rid, data)
         elif kind == 'settings':
+            group_keys = data.get('groupKeys', {})
+            if (not isinstance(group_keys, dict) or len(group_keys) > 500 or
+                    any(not isinstance(k, str) or not k or not isinstance(v, str) or
+                        not v.startswith(('legacy:', 'new:')) or len(v) > 220 for k, v in group_keys.items()) or
+                    len(set(group_keys.values())) != len(group_keys)):
+                raise state.HttpError('Некорректные или повторные ключи кормовых групп', 422)
             for lk in ('groups', 'mixers', 'opers', 'users'):
                 lv = data.get(lk)
                 if lv is not None:
@@ -422,6 +488,10 @@ def validate_record(r):
         'kind': kind,
         'data': data,
         'deleted': deleted,
+        'deleteOpId': delete_op_id,
+        'opId': op_id,
+        'replace': replace,                                    # явная замена из копии: без слияния, с проверкой baseRev
+        'protectIntakeDraft': kind == 'intake' and not (replace or deleted) and protect_intake_draft,
         'author': author or '',
         'updatedAt': updated_at or '',
         'baseRev': base_rev,                                   # ревизия, с которой начали правку

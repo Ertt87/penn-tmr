@@ -1,0 +1,46 @@
+{
+  "journal": "data/agent.sqlite",
+  "evidenceDir": "evidence",
+  "inputs": {
+    "combined": "reports/Combined.tsv"
+  },
+  "format": {
+    "encoding": "utf-8",
+    "date_format": "%Y-%m-%d",
+    "time_format": "%H:%M:%S",
+    "decimal_mark": "."
+  },
+  "receiver": {
+    "url": "http://127.0.0.1:8090",
+    "dbId": "db-from-server-state",
+    "epoch": "1",
+    "tokenFile": "secrets/agent.token"
+  },
+  "pollSeconds": 15,
+  "timeoutSeconds": 5,
+  "maxCheckDelayMinutes": 60,
+  "versions": [
+    {
+      "version": 1,
+      "sourceId": "pilot",
+      "sourceEpoch": "dp1",
+      "streamId": "log1",
+      "scope": "hall1",
+      "from": "2026-12-27",
+      "offset": "+07:00",
+      "dayStart": "04:00",
+      "schedule": 1,
+      "staleSeconds": 300,
+      "graceMinutes": 30,
+      "toleranceG": 0,
+      "allowZero": false,
+      "slots": [
+        {"id": "am", "start": "05:00", "end": "07:00"},
+        {"id": "night", "start": "23:00", "end": "01:30"}
+      ],
+      "mappings": [
+        {"group": 1, "groupId": "g1", "name": "Дойные"}
+      ]
+    }
+  ]
+}

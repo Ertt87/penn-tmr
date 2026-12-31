@@ -7,9 +7,11 @@
   var options = U.options, bindSelect = U.bindSelect, trays = U.trays, manureTrays = U.manureTrays;
 
   var editTimer = null;
+  function newSampleId() { return 'smp_' + uid().slice(0, 16); }
 
   function newSession(initKind, initTarget) {
     var st = S.settings(), today = C.getWorkDate('session');
+    var openedBase = S.formBase ? S.formBase() : { dbId: S.state.dbId || '', epoch: String(S.state.epoch || '') };
     var kind = initKind && T.KINDS.indexOf(initKind) >= 0 ? initKind : 'TMR';
     var grp = '', dm = null;
     if (kind === 'TMR') {
@@ -29,11 +31,11 @@
       group: grp,
       loadNo: loadNo,
       kind: kind,
-      samples: [{ type: 'fresh', point: 1, w: [null, null, null, null] }],
+      samples: [{ id: newSampleId(), type: 'fresh', point: 1, w: [null, null, null, null] }],
       createdAt: new Date().toISOString()
     };
     if (T.isNum(dm)) data.dm = dm;
-    S.state.draft = { id: uid(), kind: 'session', data: data };
+    S.state.draft = { id: uid(), kind: 'session', data: data, _base: openedBase };
     location.replace('#/edit/' + S.state.draft.id);
   }
 
@@ -43,37 +45,78 @@
       vEl.innerHTML = '<div class="empty"><b>Замес не найден</b>Возможно, его удалили на другом устройстве.<br><br><a class="btn" href="#/history">К истории</a></div>';
       return;
     }
+    var openedBase = (S.state.draft && S.state.draft.id === id && S.state.draft._base)
+      ? S.state.draft._base
+      : (S.formBase ? S.formBase() : { dbId: S.state.dbId || '', epoch: String(S.state.epoch || '') });
+    var checkBase = function () { return S.formBaseMatches ? S.formBaseMatches(openedBase) : true; };
+    var openedRev = S.revOf ? S.revOf(id) : rec.rev;
+    var siftArchiveKey = 'sift:' + id + ':' + openedBase.dbId + ':' + openedBase.epoch;
+    var archivedStale = false;
     S.startEdit(rec);
     var s = rec.data, st = S.settings();
     var dmTouched = Boolean(!S.state.draft || S.state.draft.id !== id) && T.isNum(s.dm);
+    var archiveStaleSift = function () {
+      var hasAny = s.samples.some(function (x) { return x.w.some(T.isNum); }) || Boolean(String(s.comment || '').trim());
+      if (S.state.draft && S.state.draft.id === id) S.state.draft = null;
+      if (!hasAny) return true;
+      var ok = S.archiveFormDraft ? S.archiveFormDraft('sift', {
+        editId: id,
+        openedRev: openedRev,
+        data: JSON.parse(JSON.stringify(s)),
+        _archiveKey: siftArchiveKey
+      }, openedBase) : false;
+      if (ok) {
+        if (!archivedStale) {
+          archivedStale = true;
+          S.toast('База данных изменилась. Автосохранение просева остановлено, данные отложены в «Настройки» → «Архив для сверки».');
+        }
+      } else {
+        C.dirtyForm = true;
+        S.toast('База изменилась, просев не отправлен. Не удалось сохранить копию в память браузера — скопируйте данные с экрана.');
+      }
+      return ok;
+    };
     var commit = function () {
       clearTimeout(editTimer);
       editTimer = null;
+      if (!checkBase()) {
+        archiveStaleSift();
+        return;
+      }
       var hasWeights = s.samples.some(function (x) { return x.w.some(T.isNum); });
       if (!hasWeights) return;
       if (S.state.draft && S.state.draft.id === id) S.state.draft = null;
       S.save(rec);
     };
     var touch = function () {
+      if (!checkBase()) {
+        clearTimeout(editTimer);
+        editTimer = null;
+        var ok = archiveStaleSift();
+        C.dirtyForm = !ok || U.hasBadNum(vEl);
+        updateLive();
+        return;
+      }
       // Просев сохраняется сам; несохранённым здесь остаётся только непонятный текст.
       C.dirtyForm = U.hasBadNum(vEl);
       clearTimeout(editTimer);
       editTimer = setTimeout(commit, 2500);
       updateLive();
     };
-    C.editFlush = function () { if (editTimer) commit(); };
+    C.editFlush = function () { if (editTimer || !checkBase()) commit(); };
 
     var sampleHtml = function (x, i) {
       var isRef = x.type === 'ref';
       var refIntake = isRef && s.date && s.group ? S.intakeFor(s.date, s.group) : null;
       var hasIntRef = Boolean(refIntake && T.isNum(refIntake.refpct));
+      var refPctLabel = 'f-refpct-lbl-' + i;
       return '<div class="sample" data-i="' + i + '"><div class="sample-head">' +
         (isRef ? '<span class="pt">Остатки</span>' : '<label class="pt">Точка <input type="text" inputmode="numeric" data-num="" data-f="point" value="' + show(x.point) + '" aria-label="Номер точки"></label>') +
         '<span class="spacer"></span><span class="total"></span><button class="x" type="button" data-del="' + i + '" title="Убрать пробу" aria-label="Убрать пробу">×</button></div>' +
         (isRef ? '<div class="ref-extra ref-3"><label class="field"><span>Часов после раздачи</span><input type="text" inputmode="decimal" data-num="" data-f="hours" value="' + show(x.hours) + '" placeholder="24"></label>' +
-          '<div class="field"><div class="field-top"><span>Остаток, %</span>' +
+          '<div class="field"><div class="field-top"><span id="' + refPctLabel + '">Остаток, %</span>' +
           (hasIntRef ? '<button type="button" class="link-pill" data-fillref="' + i + '" title="Подтянуть из потребления">Из потреб.: ' + T.fmt(refIntake.refpct, 1) + '\u00A0%</button>' : '') +
-          '</div><input type="text" inputmode="decimal" data-num="" data-f="refpct" value="' + show(x.refpct) + '" placeholder="3"></div>' +
+          '</div><input type="text" inputmode="decimal" data-num="" data-f="refpct" aria-labelledby="' + refPctLabel + '" value="' + show(x.refpct) + '" placeholder="3"></div>' +
           '<label class="field"><span>СВ остатков, %</span><input type="text" inputmode="decimal" data-num="" data-f="refdm" value="' + show(x.refdm) + '" placeholder="как у корма"></label></div>' : '') +
         '<div class="sieves">' + T.SIEVES.map(function (name, k) {
           return '<label class="sv"><span>' + name + ', г</span><input type="text" inputmode="decimal" enterkeyhint="' + (k < 3 ? 'next' : 'done') + '" data-num="" data-f="w' + k + '" value="' + show(x.w[k]) + '" autocomplete="off"><span class="pct"></span></label>';
@@ -88,6 +131,7 @@
     var targetAddInit = isTmrInit ? 'новая группа' : (s.kind === 'Дроблёная солома' ? 'новая партия' : 'новая яма / траншея');
     vEl.innerHTML = '<div class="has-livebar"><div class="page-head"><div><a class="back-link" href="#/history">← К журналу замесов</a><h1>Просев</h1><p>Данные сохраняются сами после ввода массы пробы.</p></div>' +
       '<div class="actions"><a class="btn" href="#/s/' + encId + '" id="to-report">Открыть отчёт</a></div></div>' +
+      (S.formDraftArchives && S.formDraftArchives('sift').length ? '<p class="small"><a href="#/settings/data">Отложенные черновики просевов (' + S.formDraftArchives('sift').length + ')</a></p>' : '') +
       '<div class="grid cols"><div>' +
       '<div class="card"><h2 id="f-card-title">' + (isTmrInit ? 'Замес TMR' : (s.kind === 'Дроблёная солома' ? 'Партия соломы' : 'Корм / траншея')) + '</h2>' +
       '<div class="field" style="margin-bottom:12px"><span>Что сеем</span><div class="seg" id="f-kind">' + T.KINDS.map(function (k) {
@@ -287,6 +331,7 @@
     $('#f-group').onchange = function () {
       var sel = $('#f-group');
       if (sel.value === '__add') {
+        if (!checkBase()) { sel.value = s.group || ''; S.toast('База изменилась — обновите экран перед добавлением в справочник.'); return; }
         var isTmrNow = (s.kind || 'TMR') === 'TMR';
         var ask = isTmrNow
           ? 'Название группы коров:'
@@ -358,6 +403,11 @@
     });
 
     var guardReport = function (e) {
+      if (!checkBase()) {
+        e.preventDefault();
+        archiveStaleSift();
+        return;
+      }
       if (U.stopOnBadNum(vEl)) {
         e.preventDefault();
       } else if (!T.sessionCalc(s, st).n) {
@@ -391,12 +441,13 @@
       if (type === 'ref') {
         var itRef = s.date && s.group ? S.intakeFor(s.date, s.group) : null;
         x = {
+          id: newSampleId(),
           type: 'ref', w: [null, null, null, null], hours: 24,
           refpct: itRef && T.isNum(itRef.refpct) ? Math.round(itRef.refpct * 10) / 10 : null,
           refdm: itRef && itRef.row && T.isNum(itRef.row.refdm) ? itRef.row.refdm : null
         };
       } else {
-        x = { type: 'fresh', point: (pts.length ? Math.max.apply(null, pts) : 0) + 1, w: [null, null, null, null] };
+        x = { id: newSampleId(), type: 'fresh', point: (pts.length ? Math.max.apply(null, pts) : 0) + 1, w: [null, null, null, null] };
       }
       var keep = keepSamples();
       s.samples.push(x);
@@ -456,6 +507,7 @@
       }
     };
     $('#del').onclick = function () {
+      if (!checkBase()) { S.toast('База изменилась — удаление замеса из старой формы отменено.'); return; }
       if (!confirm('Удалить этот замес со всеми пробами?')) return;
       clearTimeout(editTimer); editTimer = null; C.editFlush = null;
       if (S.state.recs[id]) { rec.deleted = true; S.save(rec); }
@@ -469,6 +521,7 @@
   }
 
   function viewReport(id) {
+    var pilot = (S.state.info || {}).pilotReceiver === true;
     var rec = S.getRec(id), vEl = C.getView();
     if (!rec) {
       vEl.innerHTML = '<div class="empty"><b>Замес не найден</b><a class="btn" href="#/history">К истории</a></div>';
@@ -610,7 +663,7 @@
       '<button class="btn" type="button" id="share">Поделиться в Telegram</button>' +
       (S.state.info.telegram ? '<button class="btn btn-corn" type="button" id="bot">Отправить в чат фермы</button>' : '') +
       '<button class="btn" type="button" id="copy">Скопировать текст</button><button class="btn" type="button" id="png">Скачать картинку</button><button class="btn" type="button" id="print">Печать / PDF</button></div>' +
-      (S.state.info.telegram ? '' : '<p class="small muted" style="margin:10px 0 0">Чтобы итог уходил в общий чат одной кнопкой, <a href="#/settings/integrations">настройте бота</a> в «Настройках».</p>') + '</div>' +
+      (pilot || S.state.info.telegram ? '' : '<p class="small muted" style="margin:10px 0 0">Чтобы итог уходил в общий чат одной кнопкой, <a href="#/settings/integrations">настройте бота</a> в «Настройках».</p>') + '</div>' +
       '<details class="card no-print" id="rep-hist"><summary>История правок</summary><div id="rep-hist-body" class="small muted" style="margin-top:8px">Раскройте, чтобы загрузить прежние версии этой записи.</div></details></div>';
 
     vEl.innerHTML = html;
@@ -652,6 +705,7 @@
 
     var histLoaded = false;
     var reportSeq = root.App && root.App.renderSeq ? root.App.renderSeq() : 0;
+    var reportDbId = S.state.dbId, reportEpoch = S.state.epoch;
     $('#rep-hist').addEventListener('toggle', function () {
       var box = $('#rep-hist');
       if (!box.open || histLoaded) return;
@@ -660,31 +714,68 @@
       body.textContent = 'Загружаю историю…';
       S.api('/api/history?id=' + encodeURIComponent(id)).then(function (res) {
         if (root.App && root.App.renderSeq && root.App.renderSeq() !== reportSeq) return;
+        if (reportDbId !== res.dbId || String(reportEpoch) !== String(res.epoch)) {
+          body.textContent = 'База изменилась. Откройте замес заново.';
+          S.sync();
+          return;
+        }
         var vers = res.versions || [];
         if (!vers.length) { body.textContent = 'Прежних версий нет — запись ещё не правилась.'; return; }
         body.innerHTML = '<div class="hist-list">' + vers.map(function (ver) {
           var d = ver.data || {}, cnt = (d.samples || []).filter(function (x) { return x.type !== 'ref' && (x.w || []).some(T.isNum); }).length;
           var when = ver.replacedAt ? T.ruDate(ver.replacedAt.slice(0, 10)) + ' ' + ver.replacedAt.slice(11, 16) : '';
           var rStr = esc(String(ver.rev));
-          return '<div class="hist-item"><div><strong>Ревизия №\u00A0' + rStr + ' · проб: ' + cnt + (ver.deleted ? ' (была удалена)' : '') + '</strong>' +
+          return '<div class="hist-item"><div><strong>Ревизия №\u00A0' + rStr + ' · проб: ' + cnt + (ver.deleted ? ' (была удалена)' : '') + (ver.conflict ? ' · конфликтный вариант' : '') + '</strong>' +
             '<small>Заменена: ' + esc(when || '—') + (ver.author ? ' · автор: ' + esc(ver.author) : '') + (d.comment ? ' · «' + esc(d.comment) + '»' : '') + '</small></div>' +
             '<button class="btn btn-sm" type="button" data-rev="' + rStr + '">Вернуть эту версию</button></div>';
         }).join('') + '</div>';
+        var restoring = false;
         $$('[data-rev]', body).forEach(function (btn) {
           btn.onclick = function () {
+            if (restoring || !body.contains(btn)) return;
             var targetRev = +btn.dataset.rev;
             if (!confirm('Вернуть замес к ревизии № ' + targetRev + '? Текущее состояние сохранится в истории.')) return;
-            btn.disabled = true;
-            S.api('/api/restore', { id: id, rev: targetRev, author: S.state.user || '' }).then(function (r) {
-              S.putServerRec(r.record);
+            restoring = btn.disabled = true;
+            var runRestore = function (replaceList) {
+              var payload = { id: id, rev: targetRev, replace: replaceList };
+              if (S.newOpId) payload.opId = S.newOpId();
+              return S.restoreFromSnapshot(res, payload).catch(function (e) {
+                if (e && e.status === 422 && e.code === 'restore_conflict' && Array.isArray(e.conflicts) && e.conflicts.length) {
+                  var desc = e.conflicts.map(function (c) {
+                    var cr = c.record || {};
+                    var whenC = cr.updatedAt ? (T.ruDate(String(cr.updatedAt).slice(0, 10)) + ' ' + String(cr.updatedAt).slice(11, 16)) : '—';
+                    return 'рев. ' + c.rev + ' (' + whenC + (cr.author ? ', автор: ' + cr.author : '') + ')';
+                  }).join('; ');
+                  if (confirm('Запись уже изменили после открытия истории (' + desc + '). Всё равно вернуть ревизию № ' + targetRev + '?')) {
+                    return runRestore(e.conflicts.map(function (c) { return { id: c.id, rev: c.rev }; }));
+                  }
+                  var cancel = new Error('Восстановление отменено');
+                  cancel.cancelled = true;
+                  throw cancel;
+                }
+                throw e;
+              });
+            };
+            runRestore([]).then(function () {
               return S.sync();
             }).then(function () {
               if (root.App && root.App.renderSeq && root.App.renderSeq() !== reportSeq) return;
               S.toast('Версия восстановлена');
               viewReport(id);
             }).catch(function (e) {
+              if (e && e.cancelled) {
+                if (root.App && root.App.renderSeq && root.App.renderSeq() === reportSeq) { restoring = btn.disabled = false; }
+                return;
+              }
+              if (e.status === 409) {
+                histLoaded = false;
+                body.textContent = e.message + ' Сверните и снова откройте историю.';
+                S.toast(e.message);
+                S.sync();
+                return;
+              }
               if (root.App && root.App.renderSeq && root.App.renderSeq() !== reportSeq) return;
-              btn.disabled = false;
+              restoring = btn.disabled = false;
               S.toast(e.message);
             });
           };

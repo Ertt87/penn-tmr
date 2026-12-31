@@ -322,9 +322,7 @@
     var wGroups = uniqGroupsFor(allWalks);
     var mGroups = uniqGroupsFor(allManures);
     var iGroups = uniqGroupsFor(allIntakes);
-    var iAll = tab === 'intake' ? allIntakes.map(S.intakeCalcOf).map(function (c, idx) {
-      return { id: allIntakes[idx].id, calc: c };
-    }) : [];
+    if (tab !== 'intake') root.DairyPlan.use();
     var dmFeeds = st.feeds.map(function (f) { return f.name; });
     var dmFeedCrops = {};
     st.feeds.forEach(function (f) { if (f && f.name) dmFeedCrops[f.name] = f.crop || 'Другой корм'; });
@@ -400,6 +398,7 @@
         return { total: total, filt: filt, shown: dShown, countTxt: countTxt, chips: chips, hasF: hasF, feeds: dmFeeds, feedCrops: dmFeedCrops };
       }
       if (tab === 'intake') {
+        var iAll = allIntakes.map(function (r) { return { id: r.id, calc: S.intakeCalcOf(r, today) }; });
         total = iAll.length;
         if (Array.isArray(cf.groups)) { hasF = true; chips.push({ tab: 'intake', key: 'group', label: 'Группа: ' + formatGroupPickLabel(cf.groups, iGroups, st) }); }
         if (Array.isArray(cf.dmi)) { hasF = true; chips.push({ tab: 'intake', key: 'dmi', label: 'СВ/гол: ' + statusListLabel(cf.dmi, INT_DMI_OPTS) }); }
@@ -415,6 +414,9 @@
           return true;
         });
         var iShown = filt.slice(0, histLimit);
+        // Из DairyPlan в журнале только надои рабочего режима: вне его дни за период не нужны.
+        if (root.DairyPlan.live()) S.useDairyPlanDates(iShown.map(function (x) { return x.calc.row.date; }));
+        else root.DairyPlan.use();
         countTxt = 'Записей потребления: ' + iShown.length + ' из ' + filt.length + (filt.length !== total ? ' (всего ' + total + ')' : '');
         return { total: total, filt: filt, shown: iShown, countTxt: countTxt, chips: chips, hasF: hasF, groups: iGroups };
       }
@@ -535,6 +537,7 @@
     var bodyHtml = '<div class="card" id="h-body-card"><div class="card-head"><h2>' + titleMap[tab] + '</h2>' +
       '<div class="actions" id="h-head-acts">' + (d0.hasF ? '<button class="btn btn-sm" type="button" data-hreset="1">Сбросить фильтры</button>' : '') + '</div></div>' +
       '<div class="col-flt-chips" id="h-flt-chips"' + (d0.chips.length ? '' : ' hidden') + '>' + chipsHtmlFor(d0) + '</div>' +
+      '<p class="small muted" id="h-dp-loading"' + (tab === 'intake' && root.DairyPlan.live() && root.DairyPlan.loadingDays() ? '' : ' hidden') + '>Загружаем надои DairyPlan за показанные дни…</p>' +
       '<div class="tbl-wrap"><table id="h-tbl"><thead id="h-thead">' + buildTheadHtml() + '</thead><tbody id="h-tbody">' + rowsHtmlFor(d0) + '</tbody></table></div>' +
       '<div id="h-more-wrap">' + moreBtnHtmlFor(d0) + '</div></div>';
 
@@ -548,6 +551,7 @@
       ignoreTblScroll = true;
       setTimeout(function () { ignoreTblScroll = false; }, 100);
       var d = computeTabData();
+      $('#h-dp-loading').hidden = tab !== 'intake' || !root.DairyPlan.live() || !root.DairyPlan.loadingDays();
       if ($('#h-count')) $('#h-count').textContent = d.countTxt;
       var chipsBox = $('#h-flt-chips');
       if (chipsBox) {
@@ -600,6 +604,12 @@
       }
       if ($('#h-more-wrap')) $('#h-more-wrap').innerHTML = moreBtnHtmlFor(d);
       if (popEl && !popEl.hidden && popAnchor && document.body.contains(popAnchor)) positionPopover(popAnchor);
+    };
+    var journalBody = $('#h-tbody');
+    V.refreshDairyPlanJournal = function () {
+      if (tab !== 'intake' || journalBody !== $('#h-tbody')) return false;
+      refreshJournalRows();
+      return true;
     };
 
     var resetSingleFilter = function (fTab, fCol) {
@@ -912,7 +922,8 @@
   }
 
   function groupPicture(group, st) {
-    var g = T.groupInsights(group, S.allData(), st), ch = g.chain, today = todayIso();
+    var today = todayIso();
+    var g = T.groupInsights(group, S.allData(), st, { today: today, intakesFixed: S.intakeFixed(today) }), ch = g.chain;
     var isStale = function (date) {
       if (!date) return false;
       return Math.round((new Date(today + 'T12:00:00') - new Date(date + 'T12:00:00')) / 86400000) > 14;
@@ -930,12 +941,25 @@
       : tile('Корм на столе', '#/new', 'Не просеивали', 'нажмите, чтобы внести просев', '', '');
     h += ch.refs ? tile('Остатки', recOf(ch.refs.s), esc(ch.refs.c.sort.split(':')[0]), ch.refs.c.delta ? '19\u00A0мм ' + T.signed(ch.refs.c.delta[0], 1) + '\u00A0п.п., поддон ' + T.signed(ch.refs.c.delta[3], 1) + '\u00A0п.п.' : '', lvl(ch.refs.c.sort), ch.refs.s.date)
       : tile('Остатки', '#/new', 'Не просеивали', 'проба остатков покажет сортировку', '', '');
-    var iDev = ch.intake ? (T.isNum(ch.intake.effDev) ? ch.intake.effDev : ch.intake.dev) : null;
-    var iDevLbl = ch.intake && ch.intake.prevCnt >= 2 ? ' к пред. 7\u00A0дн.' : ' к среднему';
-    var iEstLbl = ch.intake && T.intakeDataQuality(ch.intake.row).isEstimated ? ' · оценочно' : '';
-    h += ch.intake ? tile('Потребление', '#/intake', T.fix(ch.intake.dmi, 1) + '\u00A0кг СВ', 'на голову; остаток ' + T.fix(ch.intake.refpct, 1) + '\u00A0%' + (T.isNum(iDev) ? ', ' + T.signed(iDev, 1) + '\u00A0%' + iDevLbl : '') + iEstLbl,
-      T.isNum(iDev) && iDev < -5 ? 'warn' : lvl(ch.intake.verdict), ch.intake.row.date, ch.intake.row.date)
-      : tile('Потребление', '#/intake', 'Не вносили', 'роздано, остатки и поголовье', '', '');
+    var latestAny = ch.lastIntakeAny;
+    var latestNoFeed = latestAny && latestAny.noFeed && (!ch.intake || latestAny.row.date >= ch.intake.row.date) ? latestAny : null;
+    if (latestNoFeed) {
+      var nfTitle = latestNoFeed.fix && latestNoFeed.fix.kind === 'part' ? 'Раздача не вся' : 'Вес не подтв.';
+      var nfSub = esc(latestNoFeed.feFeedReason || T.intakeFixText(latestNoFeed.fix) || 'Потребление и FE не рассчитаны');
+      h += tile('Потребление', '#/intake', esc(nfTitle), nfSub, 'warn', latestNoFeed.row.date, latestNoFeed.row.date);
+    } else if (ch.intake) {
+      var iDev = T.isNum(ch.intake.effDev) ? ch.intake.effDev : ch.intake.dev;
+      var iDevLbl = ch.intake.prevCnt >= 2 ? ' к пред. 7\u00A0дн.' : ' к среднему';
+      var iApprox = ch.intake.fix && (ch.intake.fix.kind === 'load' || ch.intake.fix.kind === 'est');
+      var iEstLbl = (iApprox || T.intakeDataQuality(ch.intake.row).isEstimated) ? ' · ' + (iApprox ? 'скорр. Kepler' : 'оценочно') : '';
+      var iFeLbl = T.isNum(ch.intake.fe) ? ' · FE\u00A0' + T.fmt(ch.intake.fe, 2) : (T.isNum(ch.intake.milk) && ch.intake.feFeedReason ? ' · FE нет' : '');
+      var iGroupDm = T.isNum(ch.intake.row.heads) && ch.intake.row.heads > 0 ? ' (всего ' + T.fmt(ch.intake.dmi * ch.intake.row.heads, 1) + '\u00A0кг СВ)' : '';
+      h += tile('Потребление', '#/intake', (iApprox ? '≈\u00A0' : '') + T.fix(ch.intake.dmi, 1) + '\u00A0кг СВ',
+        'на голову' + iGroupDm + '; остаток ' + T.fix(ch.intake.refpct, 1) + '\u00A0%' + iFeLbl + (T.isNum(iDev) ? ', ' + T.signed(iDev, 1) + '\u00A0%' + iDevLbl : '') + iEstLbl,
+        T.isNum(iDev) && iDev < -5 ? 'warn' : lvl(ch.intake.verdict), ch.intake.row.date, ch.intake.row.date);
+    } else {
+      h += tile('Потребление', '#/intake', 'Не вносили', 'роздано, остатки и поголовье', '', '');
+    }
     var walkHref = '#/walk/' + encodeURIComponent(group), manureHref = '#/manure/' + encodeURIComponent(group);
     if (ch.walk) {
       var wc = ch.walk.c, wMainParts = [], wSubParts = [];
@@ -1006,14 +1030,18 @@
         '<button type="button" class="step-btn" id="t-next" title="Следующая группа" aria-label="Следующая группа"' + (gIdx < 0 || gIdx >= groups.length - 1 ? ' disabled' : '') + '>›</button>' +
         '</div>' : '') + '</div>';
     if (!groups.length) {
+      root.DairyPlan.use();
       vEl.innerHTML = '<div class="fade-in">' + head + '<div class="empty card"><b>Данных пока нет</b>Картина по группе появится после первых просевов.</div></div>';
       return;
     }
     var ss = all.filter(function (r) { return r.data.group === trendGroup; }).reverse().slice(-30);
     var cs = ss.map(function (r) { return T.sessionCalc(r.data, st); }).filter(function (c) { return c.n; });
     var labels = ss.map(function (r) { return shortDate(r.data.date); });
-    var ia = S.intakeAllCalc().filter(function (c) { return c.row.group === trendGroup && T.isNum(c.dmi); })
+    var ia = S.intakeFixed(todayIso()).filter(function (c) { return c.row.group === trendGroup && c.valid; })
       .sort(function (a, b) { return a.row.date.localeCompare(b.row.date); }).slice(-30);
+    // Из DairyPlan на графиках только надои рабочего режима: вне его дни за период не нужны.
+    if (root.DairyPlan.live()) S.useDairyPlanDates(ia.map(function (c) { return c.row.date; }));
+    else root.DairyPlan.use();
     var wl = S.walks().filter(function (r) { return r.data.group === trendGroup; }).reverse().map(function (r) { return { row: r.data, c: T.walkCalc(r.data, st) }; }).filter(function (x) { return x.c.valid; }).slice(-30);
     var ml = S.manures().filter(function (r) { return r.data.group === trendGroup; }).reverse().map(function (r) { return { row: r.data, c: T.manureCalc(r.data, st) }; }).filter(function (x) { return x.c.valid; }).slice(-30);
     var wRumVals = wl.map(function (x) { return x.c.hasRum ? x.c.rumPct : null; });
@@ -1070,7 +1098,9 @@
     if (ia.length) {
       var il = ia.map(function (c) { return shortDate(c.row.date); });
       var gRef = T.intakeRefNormFor(T.groupTypeFor(trendGroup, st), st);
-      html += '<h2 id="grp-sec-intake" style="margin:18px 0 10px">Потребление</h2><div class="grid cols-2"><div class="card">' + Ch.line({
+      html += '<h2 id="grp-sec-intake" style="margin:18px 0 10px">Потребление</h2>' +
+        (root.DairyPlan.live() && root.DairyPlan.loadingDays() ? '<p class="small muted">Загружаем надои DairyPlan за показанные дни…</p>' : '') +
+        '<div class="grid cols-2"><div class="card">' + Ch.line({
         compact: true,
         title: 'Сухое вещество на голову, кг в сутки', unit: 'кг', labels: il,
         series: [{ name: 'за сутки', color: Ch.C.green, vals: ia.map(function (c) { return c.dmi; }) }, { name: 'среднее за 7 дней', color: Ch.C.corn, dash: true, vals: ia.map(function (c) { return c.avg7; }) }]
@@ -1080,11 +1110,13 @@
           title: 'Остатки корма, % от раздачи', unit: '%', labels: il, bands: [{ from: gRef[0], to: gRef[1] }],
           series: [{ name: 'остаток', color: Ch.C.green, colorFn: function (v) { return v < gRef[0] || v > gRef[1] ? Ch.C.corn : Ch.C.good; }, vals: ia.map(function (c) { return c.refpct; }) }]
         }) + '</div>';
-      var hasMilkChart = ia.some(function (c) { return T.isNum(c.milk); });
+      // Надой DairyPlan, разошедшийся с поголовьем, не подтверждён — точки на графике нет.
+      var milkVals = ia.map(function (c) { return c.milkDpMismatch ? null : c.milk; });
+      var hasMilkChart = milkVals.some(T.isNum);
       var hasFeChart = ia.some(function (c) { return T.isNum(c.fe); });
       if (hasMilkChart || hasFeChart) {
         var mSeries = [];
-        if (hasMilkChart) mSeries.push({ name: 'надой, кг/гол', color: Ch.C.blue, vals: ia.map(function (c) { return c.milk; }) });
+        if (hasMilkChart) mSeries.push({ name: 'надой, кг/гол', color: Ch.C.blue, vals: milkVals });
         if (hasFeChart) mSeries.push({ name: 'FE (×10)', color: Ch.C.green, vals: ia.map(function (c) { return T.isNum(c.fe) ? Math.round(c.fe * 100) / 10 : null; }) });
         html += '<div class="card">' + Ch.line({
           compact: true,

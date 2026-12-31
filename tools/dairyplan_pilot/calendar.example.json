@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "sourceId": "pilot-source",
+  "sourceEpoch": "dp1",
+  "streamId": "log1",
+  "scope": "pilot-hall",
+  "from": "2030-01-17",
+  "offset": "+07:00",
+  "dayStart": "04:00",
+  "schedule": 1,
+  "staleSeconds": 300,
+  "graceMinutes": 30,
+  "toleranceG": 0,
+  "allowZero": false,
+  "slots": [{"id": "am", "start": "05:00", "end": "07:00"}],
+  "mappings": [{"group": 1, "groupId": "g1", "name": "Группа пилота"}]
+}

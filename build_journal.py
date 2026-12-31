@@ -97,7 +97,8 @@ I0 = 4
 I1 = I0 + N_INT - 1
 PC = ['date', 'group', 'heads', 'fed', 'dm', 'ref', 'refdm',
       'refpct', 'feddm', 'asfed', 'dmi', 'avg7', 'dev', 'verdict', 'check', 'comment',
-      'valid', 'full', 'gord', 'gkey', 'meta']
+      'valid', 'full', 'gord', 'gkey', 'meta',
+      'reflo', 'refhi', 'refnorm']    # только в конец: по номеру «meta» читаются прежние книги
 PI = {n: i for i, n in enumerate(PC)}
 P_INPUT = ['date', 'group', 'heads', 'fed', 'dm', 'ref', 'refdm', 'comment']
 J_INPUT = ['date', 'group', 'load', 'type', 'point', 'g19', 'g8', 'g4', 'gpan', 'hours', 'refpct',
@@ -167,7 +168,12 @@ N_GROUPS, N_MIXERS, N_OPERS = 120, 30, 50
 SRV_ROW = LIST0 + max(N_GROUPS, N_MIXERS, N_OPERS) + 1
 NSESS = S(f'$B${SRV_ROW + 1}')
 NFILLED = S(f'$B${SRV_ROW + 2}')
-REF_MIN, REF_MAX = S('$B$38'), S('$B$39')
+REF_MIN, REF_MAX = S('$B$38'), S('$B$39')   # общий порог: дойные и группы без известной стадии
+# Пороги остатков групп со своей стадией: таблица под блоком «Служебное».
+REF_HEAD = SRV_ROW + 4
+REF_ROW0 = REF_HEAD + 2
+REF_GRP, REF_STAGE, REF_LO, REF_HI = (S(f'${c}${REF_ROW0}:${c}${REF_ROW0 + N_GROUPS - 1}') for c in 'ABCD')
+REF_TITLE = 'ПОРОГИ ОСТАТКОВ ПО СТАДИЯМ ГРУПП, % от раздачи'
 
 
 def NI(code, j):
@@ -416,6 +422,10 @@ def read_source(path):
     src['rpt_sel'] = wb[SH_R]['B3'].value
     src['dyn_sel'] = wb[SH_D]['B3'].value
     src['sum_from'], src['sum_to'] = val(wb[SH_S]['B3'].value), val(wb[SH_S]['D3'].value)
+    if ws.cell(REF_HEAD, 1).value == REF_TITLE:
+        src['ref_norms'] = [row for row in (tuple(ws.cell(r, c).value for c in (1, 2, 3, 4))
+                                            for r in range(REF_ROW0, REF_ROW0 + N_GROUPS))
+                            if row[0] not in (None, '') and _is_num_xl(row[2]) and _is_num_xl(row[3])]
     src['events'] = []
     if SH_EV in wb.sheetnames:
         ws = wb[SH_EV]
@@ -660,10 +670,10 @@ def build(path, demo=False, src=None):
         ('Средний размер частиц на сите 8 мм', 12.33, 'мм', 'Таблица Penn State: √(19 × 8)'),
         ('Средний размер частиц на сите 4 мм', 5.66, 'мм', 'Таблица Penn State: √(8 × 4)'),
         ('Средний размер частиц в поддоне', 2, 'мм', 'Таблица Penn State: √(4 × 1)'),
-        ('Остатки корма, цель: не менее', 1, '% от раздачи',
+        ('Остатки, общий порог (без стадии): не менее', 1, '% от раздачи',
          'Penn State Extension, «TMR Management – Ensuring Formulated Rations Make it to the Bunk» (обновлено 03.12.2024): '
          'для высокопродуктивных коров 1–3 % остатков, для низкопродуктивных и сухостойных 0,5–3 %'),
-        ('Остатки корма, цель: не более', 3, '% от раздачи', 'То же'),
+        ('Остатки, общий порог (без стадии): не более', 3, '% от раздачи', 'То же'),
     ]
     old_params = src.get('params', [])
     for i, (name, val, unit, src_txt) in enumerate(params):
@@ -704,6 +714,19 @@ def build(path, demo=False, src=None):
     ws.write(f'A{SRV_ROW + 2}', 'Заполнено строк журнала', lbl)
     ws.write_formula(f'B{SRV_ROW + 2}', f"=SUM({JR('valid')})", F(num_format='0', align='center', **CALC))
     ws.write(f'C{SRV_ROW + 2}', f'из {N_ROWS}', F(**CALC))
+    ws.merge_range(f'A{REF_HEAD}:J{REF_HEAD}', REF_TITLE, sec)
+    for c, h in enumerate(('Группа', 'Стадия', 'Не менее', 'Не более')):
+        ws.write(REF_HEAD, c, h, F(**HDR))
+    ws.merge_range(REF_HEAD, 4, REF_HEAD, 9, 'Групп, которых здесь нет, оценивает общий порог из строк 38–39.', hint)
+    ref_norms = list(src.get('ref_norms') or [])[:N_GROUPS]
+    for i in range(N_GROUPS):
+        row = ref_norms[i] if i < len(ref_norms) else (None, None, None, None)
+        for c, v in enumerate(row):
+            fmt = F(align='center', **INP) if c > 1 else F(**INP)
+            if v in (None, ''):
+                ws.write_blank(REF_ROW0 - 1 + i, c, None, fmt)
+            else:
+                ws.write(REF_ROW0 - 1 + i, c, v, fmt)
     ws.freeze_panes(2, 1)
     ws.protect('', PROT)
 
@@ -914,9 +937,11 @@ def build(path, demo=False, src=None):
     for n, w in pw.items():
         ws.set_column(PI[n], PI[n], w)
     ws.set_column(PI['valid'], PI['meta'], 9, None, {'hidden': True})
+    ws.set_column(PI['reflo'], PI['refhi'], 9, None, {'hidden': True})
+    ws.set_column(PI['refnorm'], PI['refnorm'], 34)
     ws.write(0, 0, 'ПОТРЕБЛЕНИЕ КОРМА', title)
-    ws.write(0, 3, 'Одна строка = одна группа за сутки. Пример: 24.11.2026 · ВР гр 6 · 180 голов · роздано 9400 кг · '
-                   'СВ 46,5 % · остатки 250 кг.', hint)
+    ws.write(0, 3, 'Исходная ведомость за сутки: «Роздано, кг» — вес как внесён, без поправки Kepler. '
+                   'FE по исправленному весу — на листе DairyPlan и в приложении.', hint)
     ws.merge_range(1, PI['date'], 1, PI['group'], 'Сутки и группа', F(**GRP))
     ws.merge_range(1, PI['heads'], 1, PI['refdm'], 'Корм за сутки (все раздачи вместе)', F(**GRP))
     ws.merge_range(1, PI['refpct'], 1, PI['check'], 'Результат (считается сам)', F(**GRP))
@@ -925,7 +950,8 @@ def build(path, demo=False, src=None):
               refdm='СВ остатков, % (пусто — как у корма)', refpct='Остаток, % от раздачи',
               feddm='Роздано СВ, кг на голову', asfed='Съедено корма, кг на голову',
               dmi='Потребление СВ, кг на голову', avg7='Среднее СВ за 7 дней', dev='Отклонение от среднего, %',
-              verdict='Оценка остатков', check='Проверка', comment='Комментарий')
+              verdict='Оценка остатков', check='Проверка', comment='Комментарий',
+              refnorm='Порог оценки остатков, %')
     for n in PC:
         ws.write(2, PI[n], ph.get(n, n), F(**HDR))
     ws.set_row(2, 54)
@@ -972,7 +998,12 @@ def build(path, demo=False, src=None):
                      f'AVERAGEIFS(${pk_}${I0}:${pk_}${I1},{grp},">="&({A}-7),${pd_}${I0}:${pd_}${I1},"<"&{A}),'
                      f'AVERAGEIFS(${pk_}${I0}:${pk_}${I1},{grp},">="&({A}-6),${pd_}${I0}:${pd_}${I1},"<="&{A})),"")', c1)
         f['dev'] = (f'=IF(AND(ISNUMBER({K}),ISNUMBER({px("avg7", r)})),IF({px("avg7", r)}>0,({K}/{px("avg7", r)}-1)*100,""),"")', pdev)
-        f['verdict'] = (f'=IF(NOT(ISNUMBER({Hp})),"",IF({Hp}<{REF_MIN},"Мало остатков",IF({Hp}>{REF_MAX},"Много остатков","В норме")))', ct)
+        lo, hi = px('reflo', r), px('refhi', r)
+        own = f'MATCH({B},{REF_GRP},0)'
+        f['reflo'] = (f'=IF({B}="","",IFERROR(INDEX({REF_LO},{own}),{REF_MIN}))', c1)
+        f['refhi'] = (f'=IF({B}="","",IFERROR(INDEX({REF_HI},{own}),{REF_MAX}))', c1)
+        f['refnorm'] = (f'=IF({B}="","",{lo}&"–"&{hi}&" · "&IFERROR(INDEX({REF_STAGE},{own}),"общий порог"))', ct)
+        f['verdict'] = (f'=IF(NOT(ISNUMBER({Hp})),"",IF({Hp}<{lo},"Мало остатков",IF({Hp}>{hi},"Много остатков","В норме")))', ct)
         f['check'] = (
             f'=IF(AND({A}="",{B}="",COUNT({nums})=0),"",IF({A}="","Нет даты",IF({B}="","Нет группы",'
             f'IF(NOT(AND(ISNUMBER({C}),{C}>0)),"Укажите поголовье",'
@@ -1938,8 +1969,8 @@ def build(path, demo=False, src=None):
         ws.write_formula(r - 1, 4, f'=IF({Bk}="","",INDEX({PR("heads")},{pos}))', c0)
         for c, col in ((5, 'dmi'), (6, 'avg7'), (7, 'refpct')):
             ws.write_formula(r - 1, c, f'=IF({Bk}="","",INDEX({PR(col)},{pos}))', c1)
-        ws.write_formula(r - 1, 8, f'=IF({Bk}="","",{REF_MIN})', c1)
-        ws.write_formula(r - 1, 9, f'=IF({Bk}="","",{REF_MAX})', c1)
+        ws.write_formula(r - 1, 8, f'=IF({Bk}="","",INDEX({PR("reflo")},{pos}))', c1)
+        ws.write_formula(r - 1, 9, f'=IF({Bk}="","",INDEX({PR("refhi")},{pos}))', c1)
     for nm, col in (('dynIntLbl', 'D'), ('dynDmi', 'F'), ('dynDmiAvg', 'G'), ('dynRefPct', 'H'), ('dynRefMin', 'I'), ('dynRefMax', 'J')):
         wb.define_name(f"'{SH_D}'!{nm}", f"=OFFSET('{SH_D}'!${col}${ID0},0,0,MAX(1,'{SH_D}'!$N$4),1)")
     cE = wb.add_chart({'type': 'line'})
@@ -1983,7 +2014,8 @@ def build(path, demo=False, src=None):
     SHC = 23
     ws.set_column(SHC, SHC, 12, None, {'hidden': True})
     ws.write('A1', 'СВОДКА ЗА ПЕРИОД', title)
-    ws.write('A2', 'Сравнение групп, миксеров и операторов. Пустые даты — весь журнал.', hint)
+    ws.write('A2', 'Сравнение групп, миксеров и операторов. Пустые даты — весь журнал. '
+                   'Корм — по исходной ведомости, без поправки Kepler.', hint)
     ws.write('A3', 'Период с:', lbl)
     for cell, key in (('B3', 'sum_from'), ('D3', 'sum_to')):
         dfmt = F(num_format='dd.mm.yyyy', align='center', **INP)
@@ -2099,7 +2131,14 @@ def build(path, demo=False, src=None):
         (tx, 'Отчёт — результат по одному замесу: нормы, однородность, сортировка, графики. По умолчанию показан последний внесённый замес.'),
         (tx, 'Замесы — история: одна строка на замес, можно фильтровать по группе, миксеру, оценке.'),
         (tx, f'Динамика — графики по группе: последние {DYN_N} замесов и {DYN_N} суток потребления.'),
-        (tx, 'Сводка — сравнение групп, миксеров и операторов за период.'),
+        (tx, 'Сводка усредняет потреблённое СВ на голову и долю остатков по заполненным суткам исходной ведомости. '
+             'В приложении удельные показатели за период '
+             'считаются по суммам (например, потреблённое СВ делится на сумму суточного поголовья).'),
+        (tx, 'DairyPlan — суточная сверка молока. FE считается, если подтверждены молоко и потребление СВ. Если '
+             'раздача подтверждена по загрузке Kepler, взят исправленный вес — он и его источник указаны в столбцах '
+             '«Раздача для FE» и «Вес раздачи для FE»; на листах «Потребление» и «Сводка» остаётся исходный вес. '
+             'FE за период в приложении равна сумме молока, делённой на сумму потреблённого СВ по тем же суткам '
+             'с учётом отбора нулевых остатков.'),
         (tx, 'Настройки — нормы, пороги, списки групп, миксеров и операторов.'),
         (None, ''),
         (h2, 'ПЕРВЫЙ ЗАПУСК'),

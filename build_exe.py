@@ -1,6 +1,9 @@
 # -*- coding: utf-8 -*-
 """Сборка автономного .exe (вариант B) через PyInstaller в изолированном venv."""
+import ast
 import os
+from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -16,23 +19,6 @@ OPENPYXL_SPEC = 'openpyxl==3.1.5'
 
 def venv_python():
     return os.path.join(VENV_DIR, 'Scripts', 'python.exe') if os.name == 'nt' else os.path.join(VENV_DIR, 'bin', 'python')
-
-
-def make_icon(path):
-    """Сгенерировать .ico в стиле иконки приложения (если установлен Pillow)."""
-    try:
-        from PIL import Image, ImageDraw
-    except ImportError:
-        return None
-    size = 256
-    img = Image.new('RGBA', (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle((0, 0, size - 1, size - 1), radius=56, fill='#1F4D3A')
-    r = 25
-    for cx, cy in ((80, 80), (176, 80), (80, 176), (176, 176)):
-        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill='#E3A72F')
-    img.save(path, format='ICO', sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    return path
 
 
 def ensure_venv():
@@ -52,23 +38,59 @@ def ensure_venv():
     return py
 
 
+def write_windows_version(work_dir):
+    # Версию берём из исходника, не загружая конфигурацию сервера при сборке.
+    source = Path(APP_DIR, 'srv', 'state.py').read_text(encoding='utf-8-sig')
+    version = None
+    for statement in ast.parse(source).body:
+        if isinstance(statement, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == 'VERSION' for target in statement.targets
+        ):
+            version = ast.literal_eval(statement.value)
+            break
+    if not isinstance(version, str) or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+        raise ValueError('Не найдена версия TMR в app/srv/state.py')
+    version_tuple = (*map(int, version.split('.')), 0)
+    if any(part > 65535 for part in version_tuple):
+        raise ValueError('Компонент версии TMR превышает предел ресурса Windows')
+    path = Path(work_dir, 'version.txt')
+    path.write_text(f'''VSVersionInfo(
+  ffi=FixedFileInfo(filevers={version_tuple}, prodvers={version_tuple}, OS=0x40004, fileType=1),
+  kids=[
+    StringFileInfo([StringTable('041904b0', [
+      StringStruct('FileDescription', 'Анализ кормления'),
+      StringStruct('FileVersion', {version!r}),
+      StringStruct('InternalName', 'TMR'),
+      StringStruct('OriginalFilename', 'TMR.exe'),
+      StringStruct('ProductName', 'Анализ кормления'),
+      StringStruct('ProductVersion', {version!r})
+    ])]),
+    VarFileInfo([VarStruct('Translation', [0x0419, 1200])])
+  ]
+)
+''', encoding='utf-8')
+    return str(path)
+
+
 def main():
     py = ensure_venv()
     work_dir = tempfile.mkdtemp(prefix='tmr-pyinstaller-')
     try:
-        ico = make_icon(os.path.join(work_dir, 'tmr.ico'))
         sep = ';' if os.name == 'nt' else ':'
         cmd = [
             py, '-m', 'PyInstaller',
             '--noconfirm',
             '--clean',
             '--onefile',
-            '--noconsole',
+            '--windowed',
+            '--noupx',
+            '--icon', os.path.join(APP_DIR, 'tmr.ico'),
             '--name', 'TMR',
             '--distpath', DIST_DIR,
             '--workpath', os.path.join(work_dir, 'build'),
             '--specpath', work_dir,
             '--paths', APP_DIR,
+            '--paths', ROOT,
             '--paths', os.path.join(APP_DIR, 'vendor'),
             '--add-data', os.path.join(APP_DIR, 'static') + sep + 'static',
             '--hidden-import', 'build_journal',
@@ -79,9 +101,12 @@ def main():
             '--collect-submodules', 'openpyxl',
             '--hidden-import', 'et_xmlfile',
         ]
-        if ico:
-            cmd.extend(['--icon', ico])
-        for mod in ('tkinter', 'unittest', 'pydoc', 'test', 'idlelib', 'turtledemo', 'numpy', 'pandas', 'PIL'):
+        if os.name == 'nt':
+            cmd.extend(['--version-file', write_windows_version(work_dir)])
+        for mod in (
+            'tkinter', 'unittest', 'pydoc', 'test', 'idlelib', 'turtledemo', 'numpy', 'pandas', 'PIL',
+            'srv.pilot_xlsx', 'srv.dairyplan_proxy',
+        ):
             cmd.extend(['--exclude-module', mod])
         cmd.append(os.path.join(APP_DIR, 'server.py'))
         print('Собираю TMR.exe…', flush=True)

@@ -10,10 +10,14 @@
     python server.py                      # порт 8090 (если занят — следующий свободный из списка)
     python server.py --port 9000
     python server.py --import "Журнал просевов TMR 1.1.xlsx"   # разово загрузить историю из книги Excel
+    python server.py --dairyplan-proxy --help                  # отдельный HTTPS-мост DairyPlan для второго ПК
 
 Настройки — в config.json рядом (образец: config.example.json).
 """
+from contextlib import closing
 import os
+from pathlib import Path
+import sqlite3
 import sys
 import threading
 import types
@@ -23,7 +27,26 @@ _APP_DIR = os.path.dirname(os.path.abspath(__file__))
 if _APP_DIR not in sys.path:
     sys.path.insert(0, _APP_DIR)
 
+
+def _extract_dairyplan_proxy_args(argv):
+    """Возвращает аргументы режима --dairyplan-proxy либо None для штатного запуска."""
+    for idx, token in enumerate(argv):
+        if token in ('--import', '--data') and idx + 1 < len(argv):
+            if argv[idx + 1] == '--dairyplan-proxy':
+                return None
+        elif token == '--dairyplan-proxy':
+            return list(argv[:idx]) + list(argv[idx + 1:])
+    return None
+
+
+if __name__ == '__main__':
+    _proxy_argv = _extract_dairyplan_proxy_args(sys.argv[1:])
+    if _proxy_argv is not None:
+        from srv import dairyplan_proxy_cli
+        sys.exit(dairyplan_proxy_cli.run_from_server(_proxy_argv))
+
 from srv import backups, db, excel_io, kepler, state, telegram, win_net  # noqa: E402
+from srv.browser_ports import is_browser_port, open_browser_server, require_browser_port  # noqa: E402
 from srv.http_api import Handler, Server  # noqa: E402
 from srv.state import (  # noqa: E402
     BACKUP_NAME_RE, CONFIG, EXT_BACKUP_STATUS, HttpError, SCHEMA_VERSION, VERSION,
@@ -66,7 +89,29 @@ def arg_value(args, flag):
     return args[idx + 1]
 
 
+def _running_instance_for_db(port):
+    if not is_browser_port(port):
+        return None
+    info = win_net.running_instance_info(port)
+    if not info or info.get('pilotReceiver'):
+        return None
+    try:
+        uri = Path(state.DB_PATH).absolute().as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.6)) as con:
+            identity = con.execute("select v from meta where k = 'db_id'").fetchone()
+    except sqlite3.Error:
+        return None
+    return info if identity and identity[0] == info['dbId'] else None
+
+
 def main():
+    _proxy_argv = _extract_dairyplan_proxy_args(sys.argv[1:])
+    if _proxy_argv is not None:
+        from srv import dairyplan_proxy_cli
+        code = dairyplan_proxy_cli.run_from_server(_proxy_argv)
+        if code:
+            sys.exit(code)
+        return
     win_net.configure_console()
     try:
         args = sys.argv[1:]
@@ -90,38 +135,35 @@ def main():
             finally:
                 release_db_lock(db_lock)
         port_arg = arg_value(args, '--port')
-        if port_arg is not None:
-            try:
-                want = int(port_arg)
-            except ValueError:
-                sys.exit('После --port нужно указать целое число.')
-        else:
-            try:
-                want = int(state.CONFIG.get('port') or 8090)
-            except (TypeError, ValueError):
-                want = 8090
+        raw_port = port_arg if port_arg is not None else state.CONFIG.get('port', 8090)
+        try:
+            if type(raw_port) not in (int, str):
+                raise ValueError
+            want = int(raw_port)
+        except ValueError:
+            sys.exit('Укажите целый номер порта в --port или в config.json.')
+        try:
+            require_browser_port(want)
+        except ValueError as exc:
+            sys.exit(str(exc))
+        explicit_port = want if port_arg is not None or want != 8090 else None
         win_net.check_data_dir()
         db_lock = acquire_db_lock(state.DB_PATH)
         if db_lock is None:
             running_port = win_net._read_running_port()
-            found_port = None
-            found_info = None
-            for p in [running_port, want, 8090, 8080, 18090, 28090]:
-                if p and p > 0:
-                    info = win_net.running_instance_info(p)
-                    if info is not None:
-                        found_port = p
-                        found_info = info
-                        break
-            if found_port:
-                running_ver = str((found_info or {}).get('version') or '')
+            found_info = _running_instance_for_db(running_port)
+            if found_info:
+                if explicit_port not in (None, running_port):
+                    sys.exit('Эта база уже открыта на порту %d. Запрошенный порт %d не используется.'
+                             % (running_port, explicit_port))
+                running_ver = str(found_info.get('version') or '')
                 if running_ver and running_ver != state.VERSION:
                     sys.exit(
                         'В трее возле часов сейчас работает прежняя версия v%s (порт %d). '
                         'Закройте её (правый клик по иконке «Анализ кормления» → Выход) '
-                        'и запустите программу снова для перехода на v%s.' % (running_ver, found_port, state.VERSION)
+                        'и запустите программу снова для перехода на v%s.' % (running_ver, running_port, state.VERSION)
                     )
-                url = 'http://localhost:%d' % found_port
+                url = 'http://localhost:%d' % running_port
                 print('«Анализ кормления» уже запущены: %s' % url, flush=True)
                 if not no_browser:
                     webbrowser.open(url)
@@ -136,21 +178,15 @@ def main():
                 print('ВНИМАНИЕ: не удалось прочитать config.json (%s) — используются настройки по умолчанию.' % state.CONFIG_ERROR, flush=True)
             init_db()
             backup_db()
-            candidates = []
-            for p in [want, 8090, 8080, 18090, 28090, *range(8091, 8100), 0]:
-                if p not in candidates:
-                    candidates.append(p)
-            httpd = None
             # Windows иногда резервирует диапазоны портов (Hyper-V, Docker) — тогда берём следующий из списка
-            for p in candidates:
-                try:
-                    httpd = Server(('0.0.0.0', p), Handler)
-                    break
-                except OSError:
-                    if p != 0:
-                        print('Порт %d занят или запрещён системой, пробую другой…' % p, flush=True)
-            if httpd is None:
-                sys.exit('Не удалось открыть ни один порт. Укажите свободный в config.json ("port").')
+            try:
+                httpd = open_browser_server(
+                    Server, Handler, '127.0.0.1' if state.LOCAL_ONLY else '0.0.0.0', explicit_port,
+                    preferred=(8090, 8080, 18090, 28090, *range(8091, 8100)),
+                    on_retry=lambda port: print('Порт %d занят или запрещён системой, пробую другой…' % port, flush=True),
+                )
+            except ValueError as exc:
+                sys.exit(str(exc))
             port = httpd.server_address[1]
             tray_ref = [None]
 
@@ -166,6 +202,9 @@ def main():
             state.SHUTDOWN_HOOK = _request_shutdown
             win_net._write_instance_port(port)
             threading.Thread(target=win_net._backup_loop, args=(stop_bg,), daemon=True).start()
+            from srv import dairyplan_quick
+            httpd.dairyplan_quick = dairyplan_quick.Session(port, stop_bg)
+            httpd.dairyplan_quick.startup()
             if not os.environ.get('TMR_NO_UPDATE_CHECK') and not os.environ.get('TMR_QUIET'):
                 from srv import updater as _updater
                 threading.Thread(target=_updater.start_background_check_loop, args=(stop_bg,), daemon=True).start()
@@ -213,6 +252,7 @@ def main():
                     try:
                         tray_app.run()
                     finally:
+                        httpd.dairyplan_quick.close()
                         httpd.shutdown()
                         httpd.server_close()
                     return
@@ -223,6 +263,7 @@ def main():
             except KeyboardInterrupt:
                 pass
             finally:
+                httpd.dairyplan_quick.close()
                 httpd.server_close()
         finally:
             stop_bg.set()

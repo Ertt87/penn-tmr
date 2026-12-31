@@ -1,0 +1,4 @@
+T=Groups
+O=&
+S=GroupNum
+C=GroupNum, GroupLastMilk:14.2, GroupLastCount, (GroupLastDate)@5:12, (GroupFirstTime)@3:10, (GroupLastTime)@3:10, Units

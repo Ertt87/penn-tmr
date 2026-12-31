@@ -10,11 +10,13 @@
   C.onReset(function () { dmEdit = null; dmPreset = ''; });
   // Корм из адреса (#/dm/<корм>): черновик другого корма в него не подставляем.
   function setDmPreset(f) { dmPreset = f || ''; }
-  var DRAFT = 'tmr.dmDraft';
 
   function viewDm() {
     if (C.pendingEdit.kind === 'dm') { dmEdit = C.pendingEdit.id; C.pendingEdit = { kind: '', id: '' }; }
     var st = S.settings(), recs = S.dms(), today = todayIso(), workDmDate = C.getWorkDate('dm'), vEl = C.getView();
+    var openedBase = S.formBase ? S.formBase() : { dbId: S.state.dbId || '', epoch: String(S.state.epoch || '') };
+    var checkBase = function () { return S.formBaseMatches ? S.formBaseMatches(openedBase) : true; };
+    var pilot = (S.state.info || {}).pilotReceiver === true;
     if (dmEdit && (!S.state.recs[dmEdit] || S.state.recs[dmEdit].deleted)) dmEdit = null;
     var board = T.dmBoard(recs, st, today);
     var isTmrFeed = function (name) { return /^TMR\s*[·—-]/i.test(String(name || '')); };
@@ -35,7 +37,7 @@
     var defTare = T.isNum(S.state.lastTare) && S.state.lastTare > 0 ? S.state.lastTare : null;
     var preset = dmPreset;
     dmPreset = '';
-    var saved = dmEdit ? null : S.LS.get(DRAFT, null);
+    var saved = dmEdit ? null : (S.formDraft ? S.formDraft('dm') : S.LS.get('tmr.dmDraft', null));
     var draft = saved && saved.cur && Array.isArray(saved.cur.reps) && saved.cur.reps.length ? saved : null;
     if (draft && preset && draft.cur.feed !== preset &&
         !confirm('Есть черновик замера СВ: «' + (draft.cur.feed || 'корм не выбран') + '» за ' + T.ruDate(draft.cur.date) +
@@ -105,13 +107,24 @@
     C.dirtyForm = Boolean(draft);
     var ownDraft = Boolean(draft);
     // Черновик — только то, что ввёл человек: выбранные корм, дата и подставленная тара черновика не создают.
+    var dmArchiveKey = 'dm:' + (dmEdit || 'new') + ':' + openedBase.dbId + ':' + openedBase.epoch;
     var saveDmDraft = function () {
-      if (dmEdit) return;
       var has = cur.reps.some(function (r) { return T.isNum(r.wet) || T.isNum(r.dry) || (T.isNum(r.tare) && r.tare !== defTare); }) ||
         T.isNum(cur.dm) || (rationTyped && T.isNum(cur.rationDm)) || Boolean(String(cur.comment || '').trim()) ||
         Object.keys(cur.tags).some(function (k) { return cur.tags[k]; });
-      if (has) S.LS.set(DRAFT, { cur: cur, ration: rationTyped });
-      else if (ownDraft) S.LS.set(DRAFT, null);
+      if (dmEdit) {
+        if (!checkBase() && has && S.archiveFormDraft) {
+          S.archiveFormDraft('dm', { editId: dmEdit, openedRev: openedRev, cur: cur, ration: rationTyped, _archiveKey: dmArchiveKey }, openedBase);
+        }
+        return;
+      }
+      if (has) {
+        if (S.writeFormDraft) S.writeFormDraft('dm', { cur: cur, ration: rationTyped, _archiveKey: dmArchiveKey }, openedBase);
+        else S.LS.set('tmr.dmDraft', { cur: cur, ration: rationTyped });
+      } else if (ownDraft) {
+        if (S.writeFormDraft) S.writeFormDraft('dm', null, openedBase);
+        else S.LS.set('tmr.dmDraft', null);
+      }
       ownDraft = has;
     };
     var changed = function () { C.dirtyForm = true; saveDmDraft(); };
@@ -140,13 +153,15 @@
       return { data: r.data, calc: T.dmCalc(r.data, st, S.findFeed(r.data.feed)) };
     }).filter(function (x) { return x.calc.valid; });
 
-    vEl.innerHTML = '<div class="fade-in"><div class="page-head"><div><h1>СВ кормов</h1><p>Кукурузный силос, сенаж и готовый TMR: расчёт по сушке или готовый %, контроль СВ для Kepler. Нормы — Penn State Extension.</p></div>' +
+    vEl.innerHTML = '<div class="fade-in"><div class="page-head"><div><h1>СВ кормов</h1><p>Кукурузный силос, сенаж и готовый TMR: расчёт по сушке или готовый %, ' +
+      (pilot ? 'сравнение с СВ в рационе.' : 'контроль СВ для Kepler.') + ' Нормы — Penn State Extension.</p></div>' +
       ((dayItems.length || recs.length) ? '<div class="actions no-print">' +
         (recs.length ? '<button class="btn btn-sm only-phone" type="button" id="dm-jump">К записям ↓</button>' : '') +
         (dayItems.length ? '<button class="btn" type="button" id="dm-copy">Сводка за ' + esc(T.ruDate(summaryDate)) + '</button>' +
           (S.state.info.telegram ? '<button class="btn btn-corn" type="button" id="dm-tg">В чат фермы</button>' : '<button class="btn" type="button" id="dm-share">В Telegram</button>') : '') + '</div>' : '') +
       '</div>' +
       C.goneBanner('dm') +
+      (S.formDraftArchives && S.formDraftArchives('dm').length ? '<p class="small"><a href="#/settings/data">Отложенные черновики замеров СВ (' + S.formDraftArchives('dm').length + ')</a></p>' : '') +
       (draft ? U.draftBanner('dm-draft', (cur.feed || 'замер СВ, корм не выбран') + ' за ' + T.ruDate(cur.date)) : '') +
       '<div class="grid cols"><div><div class="card"><h2>' + (dmEdit ? 'Правка замера' : 'Новый замер СВ') + '</h2><div class="fields">' +
       '<label class="field"><span>Дата</span><input type="date" id="dm-date" value="' + esc(cur.date) + '"></label>' +
@@ -285,7 +300,9 @@
         h += '<div class="live-row"><span>СВ в рационе (Kepler)</span><b>' + T.fix(c.rationDm, 1) + '\u00A0%</b></div>' +
           '<div class="live-row"><span>Отклонение</span><b class="t-' + (c.needsAdj ? 'bad' : 'good') + '">' + T.signed(c.delta, 1) + '\u00A0п.п.</b></div>';
         if (c.needsAdj && !shown.applied) {
-          h += '<p class="small t-bad" style="margin:6px 0 0">Отклонение больше ±' + T.fmt(st.dm.adjThr, 1) + '\u00A0п.п. — внесите ' + T.fix(c.dm, 1) + '\u00A0% в Kepler и нажмите «Сохранить: в Kepler уже внёс».</p>';
+          h += '<p class="small t-bad" style="margin:6px 0 0">Отклонение больше ±' + T.fmt(st.dm.adjThr, 1) + '\u00A0п.п. ' +
+            (pilot ? 'Сохраните замер для сверки. Если вы уже внесли значение в Kepler отдельно, это можно отметить при сохранении.' :
+              'Внесите ' + T.fix(c.dm, 1) + '\u00A0% в Kepler и нажмите «Сохранить: в Kepler уже внёс».') + '</p>';
         }
       }
       if (unmarked) {
@@ -454,7 +471,8 @@
           shown.map(function (r) { return C.dmTableRowHtml(r, st, 'data-edit', r.id, true); }).join('') +
           '</tbody></table></div>' +
           (filtered.length > shown.length ? '<button class="btn btn-block" type="button" id="dm-more" style="margin-top:10px">Показать ещё (+30, осталось ' + (filtered.length - shown.length) + ')</button>' : '')
-          : '<div class="empty"><b>Замеров СВ пока нет</b>Добавьте траншею силоса или сенажа и внесите первый замер — приложение посчитает СВ и подскажет, когда обновить его в Kepler.</div>');
+          : '<div class="empty"><b>Замеров СВ пока нет</b>Добавьте траншею силоса или сенажа и внесите первый замер. Приложение посчитает СВ ' +
+            (pilot ? 'и сравнит с заданным СВ в рационе.' : 'и подскажет, когда обновить его в Kepler.') + '</div>');
       $('#dm-ffeed').onchange = function (e) { C.filters.dm = e.target.value; dmLimit = 10; renderBoardAndChart(); renderList(); };
       if ($('#dm-more')) $('#dm-more').onclick = function () { dmLimit += 30; renderList(); };
       $$('[data-edit]', listCard).forEach(function (b) {
@@ -469,6 +487,24 @@
     };
 
     var submitDm = function (applyToRation) {
+      if (!checkBase()) {
+        var archivedOk = S.archiveFormDraft ? S.archiveFormDraft('dm', {
+          editId: dmEdit || '',
+          openedRev: openedRev,
+          applyToRation: Boolean(applyToRation),
+          cur: JSON.parse(JSON.stringify(cur)),
+          ration: rationTyped,
+          _archiveKey: dmArchiveKey
+        }, openedBase) : false;
+        if (archivedOk) {
+          C.dirtyForm = false;
+          S.toast('База данных изменилась или была восстановлена. Замер СВ не отправлен в новую базу и отложен в «Настройки» → «Архив для сверки».');
+        } else {
+          C.dirtyForm = true;
+          S.toast('База изменилась, замер СВ не отправлен. Не удалось сохранить черновик в память браузера — скопируйте данные с экрана.');
+        }
+        return;
+      }
       if (U.stopOnBadNum(vEl)) return;
       if (cur.crop === 'Готовый TMR') {
         if (!cur.group) { S.toast('Выберите группу коров для TMR'); return; }
@@ -497,7 +533,9 @@
       };
       if (cur.method === 'dry') {
         recData.reps = cur.reps.filter(function (rep) { return T.isNum(rep.wet) && T.isNum(rep.dry); }).map(function (rep) {
-          return { tare: T.isNum(rep.tare) ? rep.tare : 0, wet: rep.wet, dry: rep.dry };
+          var rowRep = { tare: T.isNum(rep.tare) ? rep.tare : 0, wet: rep.wet, dry: rep.dry };
+          if (rep.id) rowRep.id = rep.id;
+          return rowRep;
         });
         var t0 = recData.reps[0] ? recData.reps[0].tare : null;
         S.state.lastTare = t0 && t0 > 0 ? t0 : null;
@@ -506,7 +544,10 @@
       var id = dmEdit || uid();
       if (!dmEdit && cur.date) C.setWorkDate('dm', cur.date);
       S.save({ id: id, kind: 'dm', data: recData, rev: openedRev });
-      if (!dmEdit) S.LS.set(DRAFT, null);
+      if (!dmEdit) {
+        if (S.writeFormDraft) S.writeFormDraft('dm', null, openedBase);
+        else S.LS.set('tmr.dmDraft', null);
+      }
       if (cur.crop !== 'Готовый TMR') {
         S.state.lastFeed = cur.feed;
         S.LS.set('tmr.lastFeed', cur.feed);
@@ -520,7 +561,8 @@
       C.dirtyForm = false;
       C.forgetGone();
       S.toast(applyToRation ? 'Замер сохранён. Отмечено: в Kepler внесено ' + T.fix(c.dm, 1) + ' %'
-        : (unmarked ? 'Замер сохранён. Отметка «внесено в Kepler» снята: внесите в Kepler ' + T.fix(Math.round(c.dm * 10) / 10, 1) + ' %' : 'Замер СВ сохранён'));
+        : (unmarked ? 'Замер сохранён. Отметка «внесено в Kepler» снята.' +
+          (pilot ? '' : ' Внесите в Kepler ' + T.fix(Math.round(c.dm * 10) / 10, 1) + ' %.') : 'Замер СВ сохранён'));
       viewDm();
     };
 
@@ -528,6 +570,7 @@
     $('#dm-feed').onchange = function () {
       var sel = $('#dm-feed');
       if (sel.value === '__add') {
+        if (!checkBase()) { sel.value = cur.feed || ''; S.toast('База изменилась — обновите экран перед добавлением корма.'); return; }
         var name = (prompt('Название корма / траншеи (например: Траншея 2 — кук. силос):') || '').trim();
         if (name) {
           var yrStr = cur.crop !== 'Готовый TMR' ? (prompt('Год закладки (урожая, необязательно):', String(new Date().getFullYear())) || '').trim() : '';
@@ -633,6 +676,7 @@
     $('#dm-save-apply').onclick = function () { submitDm(true); };
     if ($('#dm-cancel')) $('#dm-cancel').onclick = function () { dmEdit = null; C.dirtyForm = false; viewDm(); };
     if ($('#dm-del')) $('#dm-del').onclick = function () {
+      if (!checkBase()) { S.toast('База изменилась — удаление из старой формы отменено.'); return; }
       if (!C.removeRec(dmEdit, 'dm')) return;
       dmEdit = null; C.dirtyForm = false; viewDm(); root.scrollTo(0, 0);
     };
@@ -661,7 +705,8 @@
     if ($('#dm-jump')) $('#dm-jump').onclick = function () { var c = $('#dm-board'); if (c && c.innerHTML) c.scrollIntoView({ behavior: 'smooth' }); else if ($('#dm-list-card')) $('#dm-list-card').scrollIntoView({ behavior: 'smooth' }); };
     if ($('#dm-draft-del')) $('#dm-draft-del').onclick = function () {
       if (!confirm('Удалить черновик замера СВ?')) return;
-      S.LS.set(DRAFT, null);
+      if (S.writeFormDraft) S.writeFormDraft('dm', null, openedBase);
+      else S.LS.set('tmr.dmDraft', null);
       C.dirtyForm = false;
       viewDm();
     };

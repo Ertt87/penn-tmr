@@ -9,7 +9,6 @@
 
   var walkEdit = null, walkLimit = 10, walkLastSavedGroup = '', walkPresetGroup = '';
   var manureEdit = null, manureLimit = 10, manureLastSavedGroup = '', manurePresetGroup = '', manureFormGroup = '';
-  var MANURE_DRAFT = 'tmr.manureDraft';
   function setWalkGroup(g) { walkPresetGroup = g || ''; }
   function setManureGroup(g) { manurePresetGroup = g || ''; }
   C.onReset(function () { walkEdit = null; walkPresetGroup = ''; manureEdit = null; manurePresetGroup = ''; manureFormGroup = ''; });
@@ -17,6 +16,8 @@
   function viewWalk() {
     if (C.pendingEdit.kind === 'walk') { walkEdit = C.pendingEdit.id; C.pendingEdit = { kind: '', id: '' }; }
     var st = S.settings(), recs = S.walks(), W = st.w, vEl = C.getView();
+    var openedBase = S.formBase ? S.formBase() : { dbId: S.state.dbId || '', epoch: String(S.state.epoch || '') };
+    var checkBase = function () { return S.formBaseMatches ? S.formBaseMatches(openedBase) : true; };
     if (walkEdit && (!S.state.recs[walkEdit] || S.state.recs[walkEdit].deleted)) walkEdit = null;
     var groupsSeen = st.groups.slice();
     recs.forEach(function (r) { if (r.data.group && groupsSeen.indexOf(r.data.group) < 0) groupsSeen.push(r.data.group); });
@@ -30,7 +31,7 @@
       if (Array.isArray(d.scores) && d.scores.some(function (x) { return T.isNum(x) && x > 0; })) return true;
       return Boolean(T.isNum(d.afterFeedHours) || T.isNum(d.chewsPerBolus) || String(d.comment || '').trim());
     };
-    var savedDraft = !walkEdit ? S.LS.get('tmr.walkDraft', null) : null;
+    var savedDraft = !walkEdit ? (S.formDraft ? S.formDraft('walk') : S.LS.get('tmr.walkDraft', null)) : null;
     var restoredDraft = false;
     var cur, openedRev = walkEdit ? S.revOf(walkEdit) : undefined, rumHist = [], scoreHist = [];
     if (!walkEdit && draftHasData(savedDraft) &&
@@ -73,8 +74,8 @@
     cur.stage = T.groupTypeFor(cur.group, st);
     C.dirtyForm = restoredDraft;
     var walkReady = false;
+    var walkArchiveKey = 'walk:' + (walkEdit || 'new') + ':' + openedBase.dbId + ':' + openedBase.epoch;
     var saveWalkDraft = function () {
-      if (walkEdit) return;
       var payload = {
         date: cur.date,
         group: cur.group,
@@ -86,9 +87,17 @@
         comment: cur.comment || '',
         createdAt: cur.createdAt,
         rumHist: rumHist.slice(),
-        scoreHist: scoreHist.slice()
+        scoreHist: scoreHist.slice(),
+        _archiveKey: walkArchiveKey
       };
-      S.LS.set('tmr.walkDraft', draftHasData(payload) ? payload : null);
+      if (walkEdit) {
+        if (!checkBase() && draftHasData(payload) && S.archiveFormDraft) {
+          S.archiveFormDraft('walk', Object.assign({ editId: walkEdit, openedRev: openedRev }, payload), openedBase);
+        }
+        return;
+      }
+      if (S.writeFormDraft) S.writeFormDraft('walk', draftHasData(payload) ? payload : null, openedBase);
+      else S.LS.set('tmr.walkDraft', draftHasData(payload) ? payload : null);
     };
 
     var savedBanner = walkLastSavedGroup
@@ -102,7 +111,10 @@
         '<button class="btn btn-sm" type="button" id="w-clear-draft">Сбросить черновик</button></div>';
     }
     walkLastSavedGroup = '';
-    savedBanner = C.goneBanner('walk') + savedBanner;
+    var walkArchCnt = S.formDraftArchives ? S.formDraftArchives('walk').length : 0;
+    savedBanner = C.goneBanner('walk') +
+      (walkArchCnt ? '<p class="small"><a href="#/settings/data">Отложенные черновики обходов (' + walkArchCnt + ')</a></p>' : '') +
+      savedBanner;
 
     var scoreShort = ['водян.', 'жидк.', 'норма', 'плотн.', 'твёрд.'];
     var scoreFull = ['водянистый', 'жидкий', 'оптимум', 'плотный', 'твёрдый'];
@@ -314,6 +326,32 @@
     };
 
     var submitWalk = function (goToGroup) {
+      if (!checkBase()) {
+        var archivedOk = S.archiveFormDraft ? S.archiveFormDraft('walk', {
+          editId: walkEdit || '',
+          openedRev: openedRev,
+          date: cur.date,
+          group: cur.group,
+          afterFeedHours: cur.afterFeedHours,
+          chewing: cur.chewing,
+          resting: cur.resting,
+          chewsPerBolus: cur.chewsPerBolus,
+          scores: Array.isArray(cur.scores) ? cur.scores.slice() : [0, 0, 0, 0, 0],
+          comment: cur.comment || '',
+          createdAt: cur.createdAt,
+          rumHist: rumHist.slice(),
+          scoreHist: scoreHist.slice(),
+          _archiveKey: walkArchiveKey
+        }, openedBase) : false;
+        if (archivedOk) {
+          C.dirtyForm = false;
+          S.toast('База данных изменилась или была восстановлена. Обход не отправлен в новую базу и отложен в «Настройки» → «Архив для сверки».');
+        } else {
+          C.dirtyForm = true;
+          S.toast('База изменилась, обход не отправлен. Не удалось сохранить черновик в память браузера — скопируйте данные с экрана.');
+        }
+        return;
+      }
       if (U.stopOnBadNum(vEl)) return;
       st = S.settings();
       cur.stage = T.groupTypeFor(cur.group, st);
@@ -337,7 +375,10 @@
       var id = walkEdit || (same ? same.id : uid());
       if (same && walkEdit) { same.deleted = true; S.save(same); }
       S.save({ id: id, kind: 'walk', data: recData, rev: openedRev });
-      if (!walkEdit) S.LS.set('tmr.walkDraft', null);
+      if (!walkEdit) {
+        if (S.writeFormDraft) S.writeFormDraft('walk', null, openedBase);
+        else S.LS.set('tmr.walkDraft', null);
+      }
       walkEdit = null;
       C.forgetGone();
       C.dirtyForm = false;
@@ -353,7 +394,8 @@
 
     if ($('#w-clear-draft')) $('#w-clear-draft').onclick = function () {
       if (!confirm('Очистить черновик текущего обхода?')) return;
-      S.LS.set('tmr.walkDraft', null);
+      if (S.writeFormDraft) S.writeFormDraft('walk', null, openedBase);
+      else S.LS.set('tmr.walkDraft', null);
       C.dirtyForm = false;
       viewWalk();
     };
@@ -461,6 +503,7 @@
     $('#w-save-go').onclick = function () { submitWalk(true); };
     if ($('#w-cancel')) $('#w-cancel').onclick = function () { walkEdit = null; C.dirtyForm = false; viewWalk(); };
     if ($('#w-del')) $('#w-del').onclick = function () {
+      if (!checkBase()) { S.toast('База изменилась — удаление из старой формы отменено.'); return; }
       if (!C.removeRec(walkEdit, 'walk')) return;
       walkEdit = null; C.dirtyForm = false; viewWalk(); root.scrollTo(0, 0);
     };
@@ -477,6 +520,8 @@
   function viewManure() {
     if (C.pendingEdit.kind === 'manure') { manureEdit = C.pendingEdit.id; C.pendingEdit = { kind: '', id: '' }; }
     var st = S.settings(), recs = S.manures(), M = st.m, vEl = C.getView();
+    var openedBase = S.formBase ? S.formBase() : { dbId: S.state.dbId || '', epoch: String(S.state.epoch || '') };
+    var checkBase = function () { return S.formBaseMatches ? S.formBaseMatches(openedBase) : true; };
     if (manureEdit && (!S.state.recs[manureEdit] || S.state.recs[manureEdit].deleted)) manureEdit = null;
     var groupsSeen = st.groups.slice();
     recs.forEach(function (r) { if (r.data.group && groupsSeen.indexOf(r.data.group) < 0) groupsSeen.push(r.data.group); });
@@ -486,25 +531,40 @@
     var preset = manurePresetGroup;
     var initGroup = manurePresetGroup || manureFormGroup || S.state.lastGroup || '';
     manurePresetGroup = '';
-    var draft = manureEdit ? null : S.LS.get(MANURE_DRAFT, null);
+    var draft = manureEdit ? null : (S.formDraft ? S.formDraft('manure') : S.LS.get('tmr.manureDraft', null));
     if (draft && !Array.isArray(draft.w)) draft = null;
     // Черновик другой группы в выбранную не подставляем.
     if (draft && preset && draft.group !== preset &&
         !confirm('Есть черновик промывки: группа «' + (draft.group || 'не выбрана') + '» за ' + T.ruDate(draft.date) +
           '. Продолжить его? «Отмена» — новая запись, черновик заменится, когда начнёте ввод.')) draft = null;
     if (!manureEdit) manureFormGroup = draft ? draft.group : initGroup;
-    var cur = manureEdit ? JSON.parse(JSON.stringify(S.state.recs[manureEdit].data)) : (draft || { date: C.getWorkDate('manure'), group: initGroup, w: [null, null, null], marks: {} });
+    var cur = manureEdit ? JSON.parse(JSON.stringify(S.state.recs[manureEdit].data)) : (draft ? {
+      date: draft.date || C.getWorkDate('manure'), group: draft.group || '', w: draft.w.slice(0, 3),
+      cows: draft.cows, starch: draft.starch, comment: draft.comment || '', marks: Object.assign({}, draft.marks || {})
+    } : { date: C.getWorkDate('manure'), group: initGroup, w: [null, null, null], marks: {} });
     var openedRev = manureEdit ? S.revOf(manureEdit) : undefined;
     cur.w = cur.w || [null, null, null]; cur.marks = cur.marks || {};
     C.dirtyForm = Boolean(draft);
     var ownDraft = Boolean(draft);
+    var manureArchiveKey = 'manure:' + (manureEdit || 'new') + ':' + openedBase.dbId + ':' + openedBase.epoch;
     var changed = function () {
       C.dirtyForm = true;
-      if (manureEdit) return;
       var has = cur.w.some(T.isNum) || T.isNum(cur.cows) || T.isNum(cur.starch) || Boolean(String(cur.comment || '').trim()) ||
         Object.keys(cur.marks).some(function (k) { return cur.marks[k]; });
-      if (has) S.LS.set(MANURE_DRAFT, cur);
-      else if (ownDraft) S.LS.set(MANURE_DRAFT, null);
+      if (manureEdit) {
+        if (!checkBase() && has && S.archiveFormDraft) {
+          S.archiveFormDraft('manure', { editId: manureEdit, openedRev: openedRev, cur: cur, _archiveKey: manureArchiveKey }, openedBase);
+        }
+        return;
+      }
+      if (has) {
+        var payload = Object.assign({}, cur, { _archiveKey: manureArchiveKey });
+        if (S.writeFormDraft) S.writeFormDraft('manure', payload, openedBase);
+        else S.LS.set('tmr.manureDraft', cur);
+      } else if (ownDraft) {
+        if (S.writeFormDraft) S.writeFormDraft('manure', null, openedBase);
+        else S.LS.set('tmr.manureDraft', null);
+      }
       ownDraft = has;
     };
 
@@ -521,6 +581,7 @@
         (recs.length ? '<button class="btn btn-sm only-phone" type="button" id="m-jump">К записям ↓</button>' : '') +
         (activeGroupLink ? '<a class="btn" href="#/group/' + encodeURIComponent(activeGroupLink) + '">Общая картина по группе</a>' : '') + '</div>' : '') + '</div>' +
       C.goneBanner('manure') + savedBanner +
+      (S.formDraftArchives && S.formDraftArchives('manure').length ? '<p class="small"><a href="#/settings/data">Отложенные черновики промывки (' + S.formDraftArchives('manure').length + ')</a></p>' : '') +
       (draft ? U.draftBanner('m-draft', 'промывка, ' + (cur.group || 'группа не выбрана') + ' за ' + T.ruDate(cur.date)) : '') +
       '<div class="grid cols"><div><div class="card"><h2>' + (manureEdit ? 'Правка записи' : 'Новая промывка') + '</h2><div class="fields">' +
       '<label class="field"><span>Дата</span><input type="date" id="m-date" value="' + esc(cur.date) + '"></label>' +
@@ -587,6 +648,22 @@
     };
 
     var submitManure = function (goToGroup) {
+      if (!checkBase()) {
+        var archivedOk = S.archiveFormDraft ? S.archiveFormDraft('manure', {
+          editId: manureEdit || '',
+          openedRev: openedRev,
+          cur: JSON.parse(JSON.stringify(cur)),
+          _archiveKey: manureArchiveKey
+        }, openedBase) : false;
+        if (archivedOk) {
+          C.dirtyForm = false;
+          S.toast('База данных изменилась или была восстановлена. Промывка не отправлена в новую базу и отложена в «Настройки» → «Архив для сверки».');
+        } else {
+          C.dirtyForm = true;
+          S.toast('База изменилась, промывка не отправлена. Не удалось сохранить черновик в память браузера — скопируйте данные с экрана.');
+        }
+        return;
+      }
       if (U.stopOnBadNum(vEl)) return;
       var c = T.manureCalc(cur, st);
       if (!c.valid) { S.toast(c.check); return; }
@@ -596,7 +673,10 @@
       if (!manureEdit && cur.date) C.setWorkDate('manure', cur.date);
       if (same && manureEdit) { same.deleted = true; S.save(same); }
       S.save({ id: id, kind: 'manure', data: cur, rev: openedRev });
-      if (!manureEdit) S.LS.set(MANURE_DRAFT, null);
+      if (!manureEdit) {
+        if (S.writeFormDraft) S.writeFormDraft('manure', null, openedBase);
+        else S.LS.set('tmr.manureDraft', null);
+      }
       manureEdit = null;
       C.forgetGone();
       C.dirtyForm = false;
@@ -638,13 +718,15 @@
     $('#m-save-go').onclick = function () { submitManure(true); };
     if ($('#m-cancel')) $('#m-cancel').onclick = function () { manureEdit = null; C.dirtyForm = false; viewManure(); };
     if ($('#m-del')) $('#m-del').onclick = function () {
+      if (!checkBase()) { S.toast('База изменилась — удаление из старой формы отменено.'); return; }
       if (!C.removeRec(manureEdit, 'manure')) return;
       manureEdit = null; C.dirtyForm = false; viewManure(); root.scrollTo(0, 0);
     };
     C.bindGone(viewManure);
     if ($('#m-draft-del')) $('#m-draft-del').onclick = function () {
       if (!confirm('Удалить черновик промывки?')) return;
-      S.LS.set(MANURE_DRAFT, null);
+      if (S.writeFormDraft) S.writeFormDraft('manure', null, openedBase);
+      else S.LS.set('tmr.manureDraft', null);
       C.dirtyForm = false;
       viewManure();
     };

@@ -15,7 +15,7 @@ import traceback
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from srv import backups, db, excel_io, kepler, state, telegram, updater, win_net
+from srv import backups, dairyplan_http, db, excel_io, kepler, state, telegram, updater, weather, win_net
 
 
 class Server(ThreadingHTTPServer):
@@ -94,13 +94,14 @@ def stamp_assets(html):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = 'TMRSieve/' + state.VERSION
+    pilot_receiver = False
 
     def setup(self):
         super().setup()
         self.request.settimeout(state.SOCKET_TIMEOUT)
 
     def log_message(self, fmt, *args):
-        if os.environ.get('TMR_QUIET'):
+        if os.environ.get('TMR_QUIET') or '/api/dairyplan/' in getattr(self, 'requestline', ''):
             return
         sys.stderr.write('%s  %s\n' % (datetime.datetime.now().strftime('%H:%M:%S'), fmt % args))
 
@@ -188,6 +189,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         try:
+            if url.path.startswith('/api/dairyplan/'):
+                return dairyplan_http.dispatch(self, url, False)
             if url.path.startswith('/api/'):
                 self.check_request_security(is_write=False)
             if url.path == '/api/sync':
@@ -201,26 +204,44 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(db.sync_since(since))
             if url.path == '/api/info':
                 qs = urllib.parse.parse_qs(url.query)
-                if qs.get('refresh', ['0'])[0] == '1':
-                    win_net.get_cached_phone_addresses(max_age=2.0)
+                port = self.server.server_port
+                if self.pilot_receiver:
+                    # addrs содержит только адреса для подключения с других устройств.
+                    phone_addrs, vpn = (), False
+                else:
+                    refresh = qs.get('refresh', ['0'])[0] == '1'
+                    phone_addrs, vpn = win_net.get_cached_phone_addresses(max_age=2.0, refresh=refresh)
                 with db.db_tx(write=False) as con:
                     did = db.db_id(con)
                     ep = db.db_epoch(con)
-                port = state.NET_INFO['port']
-                addrs = [{'ip': a, 'name': n, 'url': 'http://%s:%d' % (a, port)} for a, n in state.NET_INFO['addrs']] if port else []
-                return self.send_json({
+                addrs = [{'ip': a, 'name': n, 'url': 'http://%s:%d' % (a, port)} for a, n in phone_addrs]
+                info = {
                     'version': state.VERSION,
                     'telegram': telegram.telegram_ready(),
                     'kepler': kepler.kepler_ready(),
-                    'canSelfUpdate': updater.can_self_update(),
+                    'launchMode': 'exe' if state.FROZEN else 'source',
+                    'pilotReceiver': self.pilot_receiver,
+                    'dairyplanQuick': dairyplan_http.quick_available(self),
+                    'canSelfUpdate': not self.pilot_receiver and updater.can_self_update(),
                     'repo': updater.public_repo_slug(),
-                    'updateHint': updater.get_cached_status(),
+                    'updateHint': None if self.pilot_receiver else updater.get_cached_status(),
                     'dbId': did,
                     'epoch': ep,
                     'port': port,
                     'addrs': addrs,
-                    'vpn': bool(state.NET_INFO['vpn']),
-                })
+                    'vpn': vpn,
+                    'maxRecordsPerPush': state.MAX_RECORDS_PER_PUSH,
+                    'maxBodyBytes': state.MAX_BODY,
+                }
+                if (not self.pilot_receiver
+                        and _extract_host(self.headers.get('Host')) in ('localhost', '127.0.0.1', '::1')
+                        and 'Origin' not in self.headers
+                        and 'Sec-Fetch-Site' not in self.headers
+                        and self.headers.get('X-TMR-Update-Version') == state.VERSION):
+                    proof = updater.startup_proof(self.client_address[0], self.headers.get('X-TMR-Update-Challenge'))
+                    if proof:
+                        info['updateStartupProof'] = proof
+                return self.send_json(info)
             if url.path == '/api/update/check':
                 qs = urllib.parse.parse_qs(url.query)
                 force = qs.get('force', ['0'])[0] == '1'
@@ -239,6 +260,9 @@ class Handler(BaseHTTPRequestHandler):
                 qs = urllib.parse.parse_qs(url.query)
                 qdate = qs.get('date', [''])[0].strip()
                 return self.send_json(kepler.kepler_fetch_daily_unloads(qdate))
+            if url.path == '/api/weather':
+                qs = urllib.parse.parse_qs(url.query)
+                return self.send_json(weather.weather_info(qs.get('from', [''])[0].strip(), qs.get('to', [''])[0].strip()))
             if url.path == '/api/history':
                 rid = urllib.parse.parse_qs(url.query).get('id', [''])[0].strip()
                 if not rid:
@@ -307,6 +331,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         url = urllib.parse.urlparse(self.path)
         try:
+            if url.path.startswith('/api/dairyplan/'):
+                return dairyplan_http.dispatch(self, url, True)
             self.check_request_security(is_write=True)
             body = self.read_json()
             if url.path == '/api/push':
@@ -320,8 +346,10 @@ class Handler(BaseHTTPRequestHandler):
                     recs = []
                 return self.send_json(db.push(
                     recs,
+                    require_binding=True,
                     expected_db_id=body.get('expectedDbId'),
                     expected_epoch=body.get('expectedEpoch'),
+                    expected_min_rev=body.get('expectedRev'),
                 ))
             if url.path == '/api/restore':
                 rid = str(body.get('id') or '').strip()
@@ -336,7 +364,14 @@ class Handler(BaseHTTPRequestHandler):
                         target_rev = int(raw_rev)
                     except (TypeError, ValueError):
                         raise state.HttpError('Некорректная ревизия', 400)
-                return self.send_json(db.restore_record(rid, target_rev, str(body.get('author') or '')))
+                # Клиент без поля replace не подтверждал замену: ни одна действующая запись не вытесняется.
+                replace = body.get('replace')
+                return self.send_json(db.restore_record(
+                    rid, target_rev, str(body.get('author') or ''),
+                    expected_db_id=body.get('expectedDbId'), expected_epoch=body.get('expectedEpoch'),
+                    expected_min_rev=body.get('expectedRev'),
+                    replace=[] if replace is None else replace, op_id=body.get('opId'),
+                ))
             if url.path == '/api/backup/create':
                 with state.LOCK:
                     created_path = backups.backup_db(prefix='tmr-manual', force=True)
@@ -348,7 +383,13 @@ class Handler(BaseHTTPRequestHandler):
             if url.path == '/api/kepler/config':
                 return self.send_json(kepler.configure_kepler(body.get('url'), body.get('token'), clear=bool(body.get('clear'))))
             if url.path == '/api/kepler/sync-range':
-                return self.send_json(kepler.kepler_sync_range(body.get('dates'), str(body.get('author') or '')))
+                return self.send_json(kepler.kepler_sync_range(
+                    body.get('dates'), str(body.get('author') or ''), body.get('context'),
+                    expected_db_id=body.get('expectedDbId'), expected_epoch=body.get('expectedEpoch'),
+                    expected_min_rev=body.get('expectedRev'),
+                ))
+            if url.path == '/api/weather/config':
+                return self.send_json(weather.configure_weather(body.get('place'), clear=bool(body.get('clear'))))
             if url.path == '/api/backup/restore':
                 bname = str(body.get('name') or '').strip()
                 if not bname:
@@ -376,7 +417,8 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, socket.timeout):
             return
         except state.HttpError as e:
-            self.send_json({'error': str(e)}, e.status)
+            # У конфликтов записей есть код и список расхождений.
+            self.send_json(dict(getattr(e, 'payload', ()), error=str(e)), e.status)
         except Exception:
             self._log_internal_error()
             self.send_json({'error': 'Внутренняя ошибка сервера'}, 500)

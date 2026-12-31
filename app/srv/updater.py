@@ -7,6 +7,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import struct
 import subprocess
 import sys
@@ -27,6 +28,7 @@ MAX_EXE_BYTES = 200 * 1024 * 1024
 _SEMVER_RE = re.compile(r'^[vV]?(\d+)\.(\d+)(?:\.(\d+))?$')
 _REPO_RE = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')
 _SHA256_RE = re.compile(r'(?:sha256:)?([0-9a-fA-F]{64})')
+_STARTUP_KEY = os.environ.pop('TMR_UPDATE_STARTUP_KEY', '')
 
 _CACHE_LOCK = threading.Lock()
 _CHECK_CACHE = {'key': None, 'ts': 0.0, 'data': None}
@@ -52,6 +54,15 @@ def get_cached_status():
             'releaseUrl': str(data.get('releaseUrl') or ''),
             'checkedAt': str(data.get('checkedAt') or ''),
         }
+
+
+def startup_proof(address, challenge):
+    """Подтверждает локальному помощнику запуск TMR с ключом этой попытки."""
+    if (address not in ('127.0.0.1', '::1')
+            or not re.fullmatch(r'[0-9a-f]{64}', _STARTUP_KEY)
+            or not re.fullmatch(r'[0-9a-f]{32}', challenge or '')):
+        return ''
+    return hmac.new(_STARTUP_KEY.encode('ascii'), challenge.encode('ascii'), hashlib.sha256).hexdigest()
 
 
 def start_background_check_loop(stop_event):
@@ -354,7 +365,7 @@ def _check_dir_writable(target_dir):
         )
 
 
-def stage_verified_update(target_exe_path, expected_version=''):
+def stage_verified_update(target_exe_path, expected_version='', *, staged_path=None):
     """Скачивает TMR.exe во временный файл рядом с target_exe_path, проверяет размер/SHA-256/PE и создаёт бэкап БД."""
     target_abs = os.path.abspath(target_exe_path)
     target_dir = os.path.dirname(target_abs)
@@ -378,7 +389,8 @@ def stage_verified_update(target_exe_path, expected_version=''):
         expected_sha = _fetch_sha256_asset(sha_url, allow_local=allow_local)
 
     tmp_dl = '%s.download.%d.%d' % (target_abs, os.getpid(), threading.get_ident())
-    staged_path = target_abs + '.new'
+    if staged_path is None:
+        staged_path = target_abs + '.new'
     opener = _build_opener(allow_local=allow_local)
     req = urllib.request.Request(asset_url, headers=_github_headers(accept='application/octet-stream'))
     total_read = 0
@@ -462,108 +474,209 @@ def _build_restart_args(launch_args):
 
 def _powershell_helper_script():
     return r"""
+$ErrorActionPreference = 'Stop'
 $target = $env:TMR_UPD_TARGET
 $staged = $env:TMR_UPD_STAGED
 $oldPid = [int]$env:TMR_UPD_PID
-$updPort = $env:TMR_UPD_PORT
-$argsList = @()
-if ($env:TMR_UPD_ARGS_JSON) {
-    $parsed = ConvertFrom-Json -InputObject $env:TMR_UPD_ARGS_JSON
-    if ($parsed -is [System.Array]) { $argsList = @($parsed) }
-    elseif ($parsed) { $argsList = @([string]$parsed) }
-}
+$oldPort = [int]$env:TMR_UPD_PORT
+$launchArguments = $env:TMR_UPD_ARGS
+$expectedVersion = $env:TMR_UPD_VERSION
+$startupKey = $env:TMR_UPD_KEY
+$dataDir = $env:TMR_UPD_DATA
 $backup = "$target.old"
-for ($i = 0; $i -lt 75; $i++) {
-    if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }
-    Start-Sleep -Milliseconds 400
-}
-$movedOld = $false
-for ($i = 0; $i -lt 30; $i++) {
-    try {
-        if (Test-Path -LiteralPath $backup) { Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue }
-        if (Test-Path -LiteralPath $target) {
-            Move-Item -LiteralPath $target -Destination $backup -Force -ErrorAction Stop
-            $movedOld = $true
-        }
-        break
-    } catch {
-        Start-Sleep -Milliseconds 400
-    }
-}
-$swapped = $false
-for ($i = 0; $i -lt 15; $i++) {
-    try {
-        Move-Item -LiteralPath $staged -Destination $target -Force -ErrorAction Stop
-        $swapped = $true
-        break
-    } catch {
-        Start-Sleep -Milliseconds 300
-    }
-}
-if (-not $swapped) {
-    if ($movedOld -and (Test-Path -LiteralPath $backup) -and (-not (Test-Path -LiteralPath $target))) {
-        try { Move-Item -LiteralPath $backup -Destination $target -Force -ErrorAction SilentlyContinue } catch {}
-    }
-    $logDir = Join-Path (Split-Path -Parent $target) "data"
-    if (Test-Path -LiteralPath $logDir) {
-        $msg = "[$(Get-Date -Format s)] Update swap failed for $target`r`n"
-        Add-Content -LiteralPath (Join-Path $logDir "update.log") -Value $msg -Encoding UTF8 -ErrorAction SilentlyContinue
-    }
-}
-Remove-Item Env:TMR_UPD_TARGET -ErrorAction SilentlyContinue
-Remove-Item Env:TMR_UPD_STAGED -ErrorAction SilentlyContinue
-Remove-Item Env:TMR_UPD_PID -ErrorAction SilentlyContinue
-Remove-Item Env:TMR_UPD_PORT -ErrorAction SilentlyContinue
-Remove-Item Env:TMR_UPD_ARGS_JSON -ErrorAction SilentlyContinue
-Remove-Item Env:_MEIPASS2 -ErrorAction SilentlyContinue
-$env:PYINSTALLER_RESET_ENVIRONMENT = "1"
 $workDir = Split-Path -Parent $target
-$proc = $null
-if ($argsList.Count -gt 0) {
-    $proc = Start-Process -FilePath $target -ArgumentList $argsList -WorkingDirectory $workDir -PassThru
-} else {
-    $proc = Start-Process -FilePath $target -WorkingDirectory $workDir -PassThru
-}
-$startedOk = $false
-$crashedEarly = $false
-for ($i = 0; $i -lt 20; $i++) {
-    Start-Sleep -Milliseconds 500
-    if ($proc -and $proc.HasExited) {
-        $crashedEarly = $true
-        break
-    }
-    if ($updPort) {
-        try {
-            $resp = Invoke-RestMethod -Uri ("http://127.0.0.1:" + $updPort + "/api/info") -TimeoutSec 2 -ErrorAction Stop
-            if ($resp -and $resp.version) {
-                $startedOk = $true
-                break
-            }
-        } catch {}
-    }
-}
-if ($crashedEarly -and (Test-Path -LiteralPath $backup)) {
+Get-ChildItem Env:TMR_UPD_* | Remove-Item
+Remove-Item Env:TMR_UPDATE_STARTUP_KEY -ErrorAction SilentlyContinue
+Remove-Item Env:_MEIPASS2 -ErrorAction SilentlyContinue
+$env:PYINSTALLER_RESET_ENVIRONMENT = '1'
+
+function Write-UpdateLog($message) {
     try {
-        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue }
-        Move-Item -LiteralPath $backup -Destination $target -Force -ErrorAction Stop
-        $logDir = Join-Path (Split-Path -Parent $target) "data"
-        if (Test-Path -LiteralPath $logDir) {
-            $msg = "[$(Get-Date -Format s)] Rolled back to previous TMR.exe after startup failure`r`n"
-            Add-Content -LiteralPath (Join-Path $logDir "update.log") -Value $msg -Encoding UTF8 -ErrorAction SilentlyContinue
-        }
-        if ($argsList.Count -gt 0) {
-            Start-Process -FilePath $target -ArgumentList $argsList -WorkingDirectory $workDir
-        } else {
-            Start-Process -FilePath $target -WorkingDirectory $workDir
-        }
+        Add-Content -LiteralPath (Join-Path $dataDir 'update.log') -Value "[$(Get-Date -Format s)] $message" -Encoding UTF8
     } catch {}
-} elseif ((-not $crashedEarly) -and (Test-Path -LiteralPath $backup)) {
-    Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
 }
+
+function Test-TargetRunning {
+    $name = [IO.Path]::GetFileNameWithoutExtension($target)
+    foreach ($process in [Diagnostics.Process]::GetProcessesByName($name)) {
+        try {
+            if ($process.HasExited) { continue }
+            $image = $process.MainModule.FileName
+            if (-not $image -or $image -ieq $target) { return $true }
+        } catch {
+            # При недоступном пути проверяем только состояние процесса, не закрывая его.
+            if (-not $process.HasExited) { return $true }
+        } finally {
+            $process.Dispose()
+        }
+    }
+    return $false
+}
+
+function Copy-UpdateFile($from, $to) {
+    # Полная копия появляется по окончательному имени только после завершения записи.
+    $temp = "$to.copy." + [Guid]::NewGuid().ToString('N')
+    try {
+        [IO.File]::Copy($from, $temp)
+        [IO.File]::Move($temp, $to)
+    } finally {
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+}
+
+function Restore-Tmr($rollback) {
+    if (Test-TargetRunning) { throw 'TMR.exe is still in use; rollback files retained' }
+    if (-not [IO.File]::Exists($target)) {
+        Copy-UpdateFile $rollback $target
+    } else {
+        $restore = "$rollback.restore"
+        Copy-UpdateFile $rollback $restore
+        try {
+            if (Test-TargetRunning) { throw 'TMR.exe started during rollback; rollback files retained' }
+            [IO.File]::Replace($restore, $target, [NullString]::Value)
+        } finally {
+            if ([IO.File]::Exists($restore)) { [IO.File]::Delete($restore) }
+        }
+    }
+}
+
+function Start-Tmr($key) {
+    try {
+        if ($key) { $env:TMR_UPDATE_STARTUP_KEY = $key }
+        return Start-Process -FilePath $target -ArgumentList $launchArguments -WorkingDirectory $workDir -WindowStyle Hidden -PassThru
+    } finally {
+        Remove-Item Env:TMR_UPDATE_STARTUP_KEY -ErrorAction SilentlyContinue
+    }
+}
+
+function Read-UpdateInfo($port, $challenge) {
+    Add-Type -AssemblyName System.Net.Http
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.UseProxy = $false
+    $handler.AllowAutoRedirect = $false
+    $client = [Net.Http.HttpClient]::new($handler)
+    try {
+        $client.Timeout = [TimeSpan]::FromMilliseconds(1500)
+        $client.MaxResponseContentBufferSize = 65536
+        $client.DefaultRequestHeaders.Add('X-TMR-Update-Challenge', $challenge)
+        $client.DefaultRequestHeaders.Add('X-TMR-Update-Version', $expectedVersion)
+        $response = $client.GetAsync("http://127.0.0.1:$port/api/info").GetAwaiter().GetResult()
+        try {
+            if ([int]$response.StatusCode -ne 200) { return }
+            $body = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult()
+            return ConvertFrom-Json -InputObject $body
+        } finally { $response.Dispose() }
+    } finally { $client.Dispose() }
+}
+
+function Test-UpdateReady($port) {
+    if ($port -lt 1 -or $port -gt 65535) { return $false }
+    $challenge = [Guid]::NewGuid().ToString('N')
+    try {
+        $info = Read-UpdateInfo $port $challenge
+        if ($info.version -isnot [string] -or $info.version -cne $expectedVersion -or $info.port -ne $port -or
+                $info.updateStartupProof -isnot [string]) {
+            return $false
+        }
+        $ascii = [Text.Encoding]::ASCII
+        $hmac = [Security.Cryptography.HMACSHA256]::new($ascii.GetBytes($startupKey))
+        try { $proof = [BitConverter]::ToString($hmac.ComputeHash($ascii.GetBytes($challenge))).Replace('-', '').ToLowerInvariant() }
+        finally { $hmac.Dispose() }
+        return $info.updateStartupProof -ceq $proof
+    } catch {
+        return $false
+    }
+}
+
+function Invoke-Update($readyTimeout = 20, $imageExitTimeout = 12) {
+    try {
+        $guard = [IO.File]::Open("$target.update.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+    } catch {
+        Write-UpdateLog 'Update aborted: the helper could not lock TMR.exe for updating'
+        return
+    }
+    try {
+        $old = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
+        if ($old -and -not $old.WaitForExit(30000)) {
+            Write-UpdateLog 'Update aborted: the previous process did not exit'
+            return
+        }
+        # При onefile старый процесс Python может выйти раньше загрузчика PyInstaller.
+        $wait = [Diagnostics.Stopwatch]::StartNew()
+        while (Test-TargetRunning) {
+            if ($wait.Elapsed.TotalSeconds -ge $imageExitTimeout) {
+                Write-UpdateLog 'Update aborted: a process is still using TMR.exe'
+                return
+            }
+            Start-Sleep -Milliseconds 400
+        }
+
+        $rollback = $backup
+        if ([IO.File]::Exists($backup)) {
+            $rollback = "$backup.pending." + [Guid]::NewGuid().ToString('N')
+        }
+        try {
+            if (-not [IO.File]::Exists($staged)) { throw 'Staged update is missing' }
+            Copy-UpdateFile $target $rollback
+            if (Test-TargetRunning) { throw 'TMR.exe started while preparing the update' }
+            [IO.File]::Replace($staged, $target, [NullString]::Value)
+        } catch {
+            Write-UpdateLog ('Update swap failed: ' + $_.Exception.Message)
+            # ReplaceFile can fail after removing the destination. Preserve the copy.
+            if (-not [IO.File]::Exists($target) -and [IO.File]::Exists($rollback)) {
+                Restore-Tmr $rollback
+            }
+            if ([IO.File]::Exists($target) -and -not (Test-TargetRunning)) { $null = Start-Tmr }
+            return
+        }
+
+        $proc = $null
+        try { $proc = Start-Tmr $startupKey }
+        catch { Write-UpdateLog ('Updated TMR.exe failed to start: ' + $_.Exception.Message) }
+        $ready = $false
+        if ($proc) {
+            $wait.Restart()
+            do {
+                Start-Sleep -Milliseconds 500
+                if ($proc.HasExited) { break }
+                # Автовыбор порта может отличаться от порта прошлого экземпляра.
+                $port = $oldPort
+                try {
+                    $instance = Get-Content -Raw -LiteralPath (Join-Path $dataDir '.instance.json') | ConvertFrom-Json
+                    $port = [int]$instance.port
+                } catch {}
+                $ready = (Test-UpdateReady $port) -and (-not $proc.HasExited)
+            } until ($ready -or $wait.Elapsed.TotalSeconds -ge $readyTimeout)
+        }
+
+        if ($ready -and -not $proc.HasExited) {
+            $name = [Regex]::Escape([IO.Path]::GetFileName($backup))
+            Get-ChildItem -LiteralPath $workDir -File | Where-Object {
+                $_.Name -eq [IO.Path]::GetFileName($backup) -or $_.Name -match "^$name\.pending\.[0-9a-f]{32}$"
+            } | ForEach-Object {
+                try { [IO.File]::Delete($_.FullName) }
+                catch { Write-UpdateLog ('Could not remove rollback file: ' + $_.Exception.Message) }
+            }
+            Write-UpdateLog "Updated TMR.exe v$expectedVersion is ready"
+        } elseif (-not $proc -or $proc.HasExited) {
+            Restore-Tmr $rollback
+            Write-UpdateLog 'Rolled back to previous TMR.exe after startup failure; rollback files retained'
+            $null = Start-Tmr
+        } else {
+            Write-UpdateLog "TMR.exe v$expectedVersion readiness timed out; rollback files retained"
+        }
+    } catch {
+        Write-UpdateLog ('Update incomplete; rollback files retained: ' + $_.Exception.Message)
+    } finally {
+        $guard.Dispose()
+    }
+}
+
+Invoke-Update
 """.strip()
 
 
-def _spawn_windows_swap_helper(target_exe, staged_path, restart_args):
+def _spawn_windows_swap_helper(target_exe, staged_path, restart_args, target_version):
     """Запускает фоновый PowerShell-помощник, который заменит TMR.exe после выхода процесса и перезапустит его."""
     sys_root = os.environ.get('SystemRoot') or r'C:\Windows'
     ps_exe = os.path.join(sys_root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
@@ -579,7 +692,10 @@ def _spawn_windows_swap_helper(target_exe, staged_path, restart_args):
     env['TMR_UPD_STAGED'] = os.path.abspath(staged_path)
     env['TMR_UPD_PID'] = str(os.getpid())
     env['TMR_UPD_PORT'] = str(int(state.NET_INFO.get('port') or state.CONFIG.get('port') or 8090))
-    env['TMR_UPD_ARGS_JSON'] = json.dumps(list(restart_args), ensure_ascii=False)
+    env['TMR_UPD_ARGS'] = subprocess.list2cmdline(restart_args)
+    env['TMR_UPD_VERSION'] = target_version
+    env['TMR_UPD_KEY'] = secrets.token_hex(32)
+    env['TMR_UPD_DATA'] = os.path.abspath(state.DATA)
 
     flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0x08000000) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0x00000200)
     subprocess.Popen(
@@ -607,9 +723,20 @@ def apply_update(expected_version=''):
                 400,
             )
         target_exe = os.path.abspath(sys.executable)
-        staged = stage_verified_update(target_exe, expected_version=expected_version)
+        # У двух запущенных копий нет общего UPDATE_LOCK. Помощник получает свой
+        # проверенный файл даже при параллельном скачивании в ту же папку.
+        staged_path = target_exe + '.new.' + secrets.token_hex(16)
+        staged = stage_verified_update(target_exe, expected_version=expected_version, staged_path=staged_path)
+        target_version = staged['info']['latestVersion']
         restart_args = _build_restart_args(state.LAUNCH_ARGS)
-        _spawn_windows_swap_helper(target_exe, staged['stagedPath'], restart_args)
+        try:
+            _spawn_windows_swap_helper(target_exe, staged['stagedPath'], restart_args, target_version)
+        except OSError:
+            try:
+                os.remove(staged['stagedPath'])
+            except OSError:
+                pass
+            raise
 
         hook = state.SHUTDOWN_HOOK
         if callable(hook):
@@ -620,7 +747,7 @@ def apply_update(expected_version=''):
         return {
             'ok': True,
             'restarting': True,
-            'targetVersion': staged['info']['latestVersion'],
+            'targetVersion': target_version,
             'backupCreated': staged['backupName'],
         }
     finally:

@@ -1,0 +1,38 @@
+{
+  "journal": "data/agent.sqlite",
+  "evidenceDir": "evidence",
+  "inputs": {"combined": "reports/CapturedCombined.tsv"},
+  "format": {
+    "encoding": "utf-8",
+    "date_format": "%Y-%m-%d",
+    "time_format": "%H:%M:%S",
+    "decimal_mark": "."
+  },
+  "receiver": {
+    "url": "http://127.0.0.1:18090",
+    "dbId": "COPY_DB_ID_FROM_RECEIVER",
+    "epoch": "COPY_EPOCH_FROM_RECEIVER",
+    "tokenFile": "secrets/agent.token"
+  },
+  "pollSeconds": 2,
+  "timeoutSeconds": 10,
+  "maxCheckDelayMinutes": 60,
+  "versions": [],
+  "capture": {
+    "feed": "reports/CheckCapture.tsv",
+    "installation": "CONFIRMED_TEST_INSTALLATION",
+    "maxSealSeconds": 90
+  },
+  "observer": {
+    "timedEvents": "source/TimedEventsLog.dpx",
+    "export": {
+      "executable": "source/DPList.exe",
+      "combinedReport": "source/ControlledCombined.rfa",
+      "sessionsReport": "source/ControlledMSes.rfa",
+      "combinedOutput": "staging/ExportCombined.tsv",
+      "sessionsOutput": "staging/ExportMSes.tsv",
+      "logLagSeconds": 2,
+      "markSeconds": 120
+    }
+  }
+}

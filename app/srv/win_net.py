@@ -148,6 +148,8 @@ def _win32_phone_addresses():
 
 def phone_addresses():
     """Адреса, по которым компьютер виден телефону: только настоящие сетевые карты (Wi-Fi, кабель)."""
+    if state.LOCAL_ONLY:
+        return [], False
     if os.name == 'nt':
         try:
             res = _win32_phone_addresses()
@@ -161,11 +163,11 @@ def phone_addresses():
     return [(a, '') for a in lan_addresses()], False
 
 
-def get_cached_phone_addresses(max_age=3.0):
+def get_cached_phone_addresses(max_age=3.0, *, refresh=True):
     """Быстрый кэшированный опрос сетевых адресов для трея и /api/info."""
     with state.NET_LOCK:
         now_ts = time.monotonic()
-        if now_ts - state.NET_REFRESH_TS >= max_age or not state.NET_INFO['addrs']:
+        if refresh and (now_ts - state.NET_REFRESH_TS >= max_age or not state.NET_INFO['addrs']):
             addrs, vpn = phone_addresses()
             state.NET_INFO['addrs'] = addrs
             state.NET_INFO['vpn'] = vpn

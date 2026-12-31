@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """BFF-клиент интеграции с Kepler External API v1."""
 import datetime
+import hashlib
+import http.client
 import json
 import math
 import os
@@ -10,17 +12,21 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import ContextVar, copy_context
 
 from srv import db, state
-from srv.validator import _check_iso_date, _is_num
+from srv.kepler_names import _WAREHOUSE_RE, summary_group
+from srv.validator import _check_iso_date, _is_num, _validate_kepler_day_data
 
 _KEPLER_TAIL_RE = re.compile(r'/(?:admin|api)(?:/.*)?$', re.I)
 _SNAPSHOT_CACHE_LOCK = threading.Lock()
 _SNAPSHOT_CACHE = {}
 _SNAPSHOT_CACHE_LOADED_DIR = None
 _SNAPSHOT_CACHE_MAX = 1500
-_WAREHOUSE_RE = re.compile(r'(?:^|\s)(?:склад|зерно|комбикорм|шрот|премикс)(?:\s|$)', re.I)
+_KEPLER_CONFIG_REV = uuid.uuid4().hex
+_SYNC_SOURCE = ContextVar('kepler_sync_source', default=None)
 _CONC_COMP_RE = re.compile(r'комбикорм|концентр|шрот|жмых|премикс|буфер|зерн|дробл|сод|соль|мел|зцм|добав|паток|мелас|жыр|жир|белков|минерал', re.I)
 
 
@@ -96,6 +102,28 @@ def kepler_ready():
     return bool(str(k.get('url') or '').strip() and str(k.get('token') or '').strip())
 
 
+class KeplerIncomplete(state.HttpError):
+    def __init__(self, message):
+        super().__init__(message, 422)
+
+
+class _KeplerAccessError(state.HttpError):
+    pass
+
+
+def _configured_source():
+    k = state.CONFIG.get('kepler') or {}
+    return (_normalize_kepler_url(k.get('url')), str(k.get('token') or '').strip(), _KEPLER_CONFIG_REV)
+
+
+def _source():
+    return _SYNC_SOURCE.get() or _configured_source()
+
+
+def _submit(executor, fn, *args):
+    return executor.submit(copy_context().run, fn, *args)
+
+
 def kepler_config_public():
     k = state.CONFIG.get('kepler') or {}
     url = str(k.get('url') or state.KEPLER_DEFAULT_URL).strip() or state.KEPLER_DEFAULT_URL
@@ -109,33 +137,36 @@ def kepler_config_public():
 
 
 def configure_kepler(url_val, token_val=None, clear=False):
-    global _SNAPSHOT_CACHE_LOADED_DIR
-    cur = state.CONFIG.get('kepler') or {}
-    cur_url = str(cur.get('url') or state.KEPLER_DEFAULT_URL).strip() or state.KEPLER_DEFAULT_URL
-    norm_url = _normalize_kepler_url(url_val if url_val not in (None, '') else cur_url)
-    with _SNAPSHOT_CACHE_LOCK:
-        _SNAPSHOT_CACHE.clear()
-        _SNAPSHOT_CACHE_LOADED_DIR = None
-        cpath = _cache_file_path()
-        if os.path.exists(cpath):
+    global _SNAPSHOT_CACHE_LOADED_DIR, _KEPLER_CONFIG_REV
+    with state.LOCK:
+        previous = state.CONFIG.get('kepler')
+        cur_url, cur_token, _ = _configured_source()
+        norm_url = _normalize_kepler_url(url_val if url_val not in (None, '') else cur_url)
+        final_tok = ''
+        if not clear:
+            raw_tok = str(token_val or '').strip()
+            if raw_tok.lower().startswith('bearer '):
+                raw_tok = raw_tok[7:].strip()
+            if not raw_tok and cur_token and not _keeps_key(cur_url, norm_url):
+                raise state.HttpError('Адрес сервера Kepler изменился — введите API-ключ заново', 422)
+            final_tok = raw_tok or cur_token
+            if not final_tok:
+                raise state.HttpError('Введите API-ключ Kepler', 422)
+        with _SNAPSHOT_CACHE_LOCK:
             try:
-                os.remove(cpath)
+                state.save_config_updates({'kepler': {'url': norm_url, 'token': final_tok}})
+            except (OSError, ValueError):
+                state.CONFIG['kepler'] = previous
+                raise
+            if (norm_url, final_tok) != (cur_url, cur_token):
+                _KEPLER_CONFIG_REV = uuid.uuid4().hex
+            _SNAPSHOT_CACHE.clear()
+            _SNAPSHOT_CACHE_LOADED_DIR = None
+            try:
+                os.remove(_cache_file_path())
             except OSError:
                 pass
-    if clear:
-        state.save_config_updates({'kepler': {'url': norm_url, 'token': ''}})
         return kepler_config_public()
-    raw_tok = str(token_val or '').strip()
-    if raw_tok.lower().startswith('bearer '):
-        raw_tok = raw_tok[7:].strip()
-    if not raw_tok and str(cur.get('token') or '').strip() and not _keeps_key(_normalize_kepler_url(cur_url), norm_url):
-        # Иначе сохранённый ключ ушёл бы на чужой сервер или без шифрования при первом же запросе.
-        raise state.HttpError('Адрес сервера Kepler изменился — введите API-ключ заново', 422)
-    final_tok = raw_tok or str(cur.get('token') or '').strip()
-    if not final_tok:
-        raise state.HttpError('Введите API-ключ Kepler', 422)
-    state.save_config_updates({'kepler': {'url': norm_url, 'token': final_tok}})
-    return kepler_config_public()
 
 
 def _keeps_key(old_url, new_url):
@@ -170,21 +201,17 @@ def _kepler_request_json(full_url, token):
     opener = urllib.request.build_opener(*handlers)
     try:
         with opener.open(req, timeout=15) as resp:
-            raw = resp.read().decode('utf-8', 'replace')
+            raw = resp.read(state.MAX_BODY + 1)
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            raise state.HttpError('Kepler отклонил API-ключ (HTTP %d) — проверьте ключ и права доступа (feeding-references:read, unloads:read)' % e.code, 502)
-        desc = ''
-        try:
-            err_obj = json.loads(e.read().decode('utf-8', 'replace'))
-            desc = err_obj.get('message') or err_obj.get('error') or ''
-        except Exception:
-            pass
-        raise state.HttpError('Ошибка сервера Kepler (HTTP %d)%s' % (e.code, (': ' + desc) if desc else ''), 502)
-    except (urllib.error.URLError, socket.timeout, OSError) as e:
-        raise state.HttpError('Не удалось связаться с сервером Kepler: %s' % e, 502)
+            raise _KeplerAccessError('Kepler отклонил API-ключ (HTTP %d) — проверьте ключ и права доступа (feeding-references:read, unloads:read)' % e.code, 502)
+        raise state.HttpError('Ошибка сервера Kepler (HTTP %d)' % e.code, 502)
+    except (urllib.error.URLError, socket.timeout, OSError, http.client.HTTPException):
+        raise state.HttpError('Не удалось связаться с сервером Kepler', 502)
+    if len(raw) > state.MAX_BODY:
+        raise KeplerIncomplete('Размер страницы ответа Kepler превышает %d байт' % state.MAX_BODY)
     try:
-        obj = json.loads(raw or '{}')
+        obj = json.loads(raw)
     except ValueError:
         raise state.HttpError('Некорректный JSON-ответ от Kepler', 502)
     if not isinstance(obj, dict):
@@ -193,13 +220,12 @@ def _kepler_request_json(full_url, token):
 
 
 def _kepler_get_paginated(endpoint_path, params=None):
-    if not kepler_ready():
+    base, token, _ = _source()
+    if not token:
         raise state.HttpError('Интеграция с Kepler не настроена: укажите API-ключ в разделе «Настройки».', 400)
-    k = state.CONFIG['kepler']
-    base = _normalize_kepler_url(k.get('url') or state.KEPLER_DEFAULT_URL)
-    token = str(k.get('token') or '').strip()
     rows = []
     cursor = None
+    cursors = set()
     for _ in range(30):
         q = dict(params or {})
         q['per_page'] = '200'
@@ -208,14 +234,20 @@ def _kepler_get_paginated(endpoint_path, params=None):
         url = '%s/api/external/v1/%s?%s' % (base, endpoint_path.lstrip('/'), urllib.parse.urlencode(q))
         res = _kepler_request_json(url, token)
         batch = res.get('data')
-        if isinstance(batch, list):
-            rows.extend(batch)
+        if res.get('success') is False or not isinstance(batch, list) or any(not isinstance(row, dict) for row in batch):
+            raise state.HttpError('Kepler вернул некорректный список данных', 502)
+        rows.extend(batch)
         meta = res.get('meta') or {}
+        if not isinstance(meta, dict):
+            raise state.HttpError('Kepler вернул некорректные данные пагинации', 502)
+        if not meta.get('has_more'):
+            return rows
         next_cur = meta.get('next_cursor')
-        if not meta.get('has_more') or not next_cur or next_cur == cursor:
+        if not next_cur or str(next_cur) in cursors:
             break
+        cursors.add(str(next_cur))
         cursor = next_cur
-    return rows
+    raise KeplerIncomplete('Kepler не вернул все страницы данных (%s, получено строк: %d)' % (endpoint_path, len(rows)))
 
 
 def kepler_fetch_groups():
@@ -290,18 +322,22 @@ def _kepler_fetch_snapshot_groups(base, token, sid_str, save=True):
     if not sid_str:
         return None
     ck = (base, sid_str)
+    source_rev = _source()[2]
     with _SNAPSHOT_CACHE_LOCK:
-        _ensure_cache_loaded_locked()
-        cached = _SNAPSHOT_CACHE.get(ck)
-        if cached is not None:
-            return cached.get('map')
+        if source_rev == _KEPLER_CONFIG_REV:
+            _ensure_cache_loaded_locked()
+            cached = _SNAPSHOT_CACHE.get(ck)
+            if cached is not None:
+                return cached.get('map')
     url = '%s/api/external/v1/feeding-snapshots/%s' % (base, urllib.parse.quote(sid_str, safe=''))
     try:
         res = _kepler_request_json(url, token)
+    except _KeplerAccessError:
+        raise
     except state.HttpError:
         return None
     data = res.get('data')
-    if not isinstance(data, dict):
+    if not isinstance(data, dict) or not isinstance(data.get('groups'), list):
         return None
     gmap_snap = {}
     for g in (data.get('groups') or []):
@@ -316,6 +352,8 @@ def _kepler_fetch_snapshot_groups(base, token, sid_str, save=True):
             gmap_snap[str(gid_raw)] = {'bodies': bval, 'plannedKg': pval}
     today_str = datetime.date.today().isoformat()
     with _SNAPSHOT_CACHE_LOCK:
+        if source_rev != _KEPLER_CONFIG_REV:
+            return gmap_snap
         _ensure_cache_loaded_locked()
         while len(_SNAPSHOT_CACHE) >= _SNAPSHOT_CACHE_MAX:
             oldest_key = next(iter(_SNAPSHOT_CACHE))
@@ -347,12 +385,13 @@ def _snap_entry_planned(bm, gid):
 def _kepler_fetch_snapshots_batch(base, token, sids):
     snap_maps = {}
     to_fetch = []
+    source_rev = _source()[2]
     with _SNAPSHOT_CACHE_LOCK:
         _ensure_cache_loaded_locked()
         for s in sids:
             if not s or s in snap_maps:
                 continue
-            cached = _SNAPSHOT_CACHE.get((base, s))
+            cached = _SNAPSHOT_CACHE.get((base, s)) if source_rev == _KEPLER_CONFIG_REV else None
             if cached is not None:
                 snap_maps[s] = cached.get('map')
             elif s not in to_fetch:
@@ -364,22 +403,25 @@ def _kepler_fetch_snapshots_batch(base, token, sids):
         snap_maps[s0] = _kepler_fetch_snapshot_groups(base, token, s0, save=False)
     else:
         with ThreadPoolExecutor(max_workers=8) as ex:
-            res_list = list(ex.map(lambda s: _kepler_fetch_snapshot_groups(base, token, s, save=False), to_fetch))
-        for s, bm in zip(to_fetch, res_list):
-            snap_maps[s] = bm
+            futures = {s: ex.submit(copy_context().run, _kepler_fetch_snapshot_groups, base, token, s, False) for s in to_fetch}
+            for s, future in futures.items():
+                snap_maps[s] = future.result()
     if any(snap_maps.get(s) is not None for s in to_fetch):
         with _SNAPSHOT_CACHE_LOCK:
-            _save_cache_locked()
+            if source_rev == _KEPLER_CONFIG_REV:
+                _save_cache_locked()
     return snap_maps
 
 
 def _kepler_resolve_fallback_bodies(date_iso, unresolved_ids, gmap):
     resolved = {}
     sources = {}
+    incomplete = False
     if unresolved_ids:
         try:
             raw_leftovers = _kepler_get_paginated('leftovers', {'date_from': date_iso, 'date_to': date_iso})
-        except state.HttpError:
+        except state.HttpError as exc:
+            incomplete = isinstance(exc, KeplerIncomplete)
             raw_leftovers = []
         leftover_bodies = {}
         for row in raw_leftovers:
@@ -404,7 +446,7 @@ def _kepler_resolve_fallback_bodies(date_iso, unresolved_ids, gmap):
         if gid not in resolved:
             resolved[gid] = (gmap.get(gid) or {}).get('bodies')
             sources[gid] = 'current'
-    return resolved, sources
+    return resolved, sources, incomplete
 
 
 def _extract_hm(raw_ts):
@@ -425,7 +467,7 @@ def _minutes_diff(hm_start, hm_end):
     if a is None or b is None:
         return None
     d = b - a
-    if d < 0 and d >= -180:
+    if d < 0:
         d += 1440
     return d if 0 <= d <= 360 else None
 
@@ -438,7 +480,7 @@ def _extract_operator(row):
         if isinstance(v, dict):
             v = v.get('name') or v.get('full_name') or v.get('fio')
         if isinstance(v, str) and v.strip():
-            return v.strip()[:200]
+            return v.strip()
     return ''
 
 
@@ -451,7 +493,7 @@ def _extract_component_info(row):
         if isinstance(v, dict):
             v = v.get('name') or v.get('title')
         if isinstance(v, str) and v.strip():
-            cname = v.strip()[:200]
+            cname = v.strip()
             break
     plan_val = None
     for pk in ('planned_weight', 'plan_weight', 'target_weight', 'norm_weight', 'planned_kg'):
@@ -468,24 +510,24 @@ def _component_tol(name):
 
 def kepler_fetch_daily_unloads(date_iso, _prefetched=None):
     _check_iso_date(date_iso, 'дата раздачи')
-    if not kepler_ready():
+    base, token, _ = _source()
+    if not token:
         raise state.HttpError('Интеграция с Kepler не настроена: укажите API-ключ в разделе «Настройки».', 400)
-    k = state.CONFIG['kepler']
-    base = _normalize_kepler_url(k.get('url') or state.KEPLER_DEFAULT_URL)
-    token = str(k.get('token') or '').strip()
 
     if _prefetched is not None:
         groups_list, mixers_list = _prefetched
         mixer_warning = ''
         with ThreadPoolExecutor(max_workers=2) as ex:
-            fut_unloads = ex.submit(_kepler_get_paginated, 'unloads', {'date_from': date_iso, 'date_to': date_iso})
-            fut_loads = ex.submit(_kepler_get_paginated, 'loads', {'date_from': date_iso, 'date_to': date_iso})
+            fut_unloads = _submit(ex, _kepler_get_paginated, 'unloads', {'date_from': date_iso, 'date_to': date_iso})
+            fut_loads = _submit(ex, _kepler_get_paginated, 'loads', {'date_from': date_iso, 'date_to': date_iso})
             raw_unloads = fut_unloads.result()
             raw_loads = []
             loads_failed = False
             try:
                 raw_loads = fut_loads.result()
             except state.HttpError as e:
+                if _SYNC_SOURCE.get() is not None:
+                    raise
                 loads_failed = True
                 mixer_warning = str(e)
     else:
@@ -518,6 +560,7 @@ def kepler_fetch_daily_unloads(date_iso, _prefetched=None):
 
     date_unloads = []
     all_unload_pids = set()
+    bad_rows = 0
     for idx, u in enumerate(raw_unloads):
         if not isinstance(u, dict):
             continue
@@ -527,14 +570,17 @@ def kepler_fetch_daily_unloads(date_iso, _prefetched=None):
             continue
         gid_raw = u.get('group_id')
         if gid_raw in (None, ''):
+            bad_rows += 1
             continue
         gid = str(gid_raw)
         w_raw = u.get('weight')
         try:
             w = float(w_raw) if w_raw is not None else 0.0
         except (TypeError, ValueError):
-            w = 0.0
+            bad_rows += 1
+            continue
         if not math.isfinite(w):
+            bad_rows += 1
             continue
         sid_raw = u.get('snapshot_id')
         sid_str = str(sid_raw).strip() if sid_raw not in (None, '') else ''
@@ -572,8 +618,12 @@ def kepler_fetch_daily_unloads(date_iso, _prefetched=None):
         try:
             w = float(w_raw) if w_raw is not None else 0.0
         except (TypeError, ValueError):
-            w = 0.0
-        if not math.isfinite(w) or w <= 0:
+            bad_rows += 1
+            continue
+        if not math.isfinite(w):
+            bad_rows += 1
+            continue
+        if w <= 0:
             continue
         mid_raw = ld.get('feed_mixer_id')
         mid = str(mid_raw).strip() if mid_raw not in (None, '') else ''
@@ -817,7 +867,7 @@ def kepler_fetch_daily_unloads(date_iso, _prefetched=None):
                 'fact': round(cp['fact'], 1),
                 'tol': cp['tol'],
             }
-            for cp in list(comps_raw.values())[:25]
+            for cp in comps_raw.values()
         ]
         deliveries_out = []
         for g_id in pu['groupIds']:
@@ -931,8 +981,9 @@ def kepler_fetch_daily_unloads(date_iso, _prefetched=None):
             snapshots_out[sid] = compact
 
     unresolved_ids = [gid for gid in ordered_ids if gid not in resolved_bodies]
+    leftovers_incomplete = False
     if unresolved_ids:
-        fb_bodies, fb_sources = _kepler_resolve_fallback_bodies(date_iso, unresolved_ids, gmap)
+        fb_bodies, fb_sources, leftovers_incomplete = _kepler_resolve_fallback_bodies(date_iso, unresolved_ids, gmap)
         resolved_bodies.update(fb_bodies)
         bodies_sources.update(fb_sources)
 
@@ -1029,7 +1080,7 @@ def kepler_fetch_daily_unloads(date_iso, _prefetched=None):
             'lastAt': st_agg['lastAt'],
             'issuesCount': st_agg['issuesCount'],
             'unrecoveredZeroCount': unrec_zero_cnt,
-            'unloadTimes': sorted({o[0][11:16] for o in (st_agg.get('unloadObs') or []) if len(o[0] or '') >= 16 and state.TIME_HM_RE.match(o[0][11:16])})[:8],
+            'unloadTimes': sorted({o[0][11:16] for o in (st_agg.get('unloadObs') or []) if len(o[0] or '') >= 16 and state.TIME_HM_RE.match(o[0][11:16])}),
         })
     tier = 'B' if any(b.get('components') for b in batches_list) else 'A'
     res = {
@@ -1046,6 +1097,14 @@ def kepler_fetch_daily_unloads(date_iso, _prefetched=None):
     }
     if mixer_warning:
         res['mixerWarning'] = mixer_warning
+    if missing_snapshots := sum(snap_maps.get(s) is None for s in needed_sids):
+        res['missingSnapshots'] = missing_snapshots
+    if bad_rows:
+        res['invalidRows'] = bad_rows
+    if leftovers_incomplete:
+        res['leftoversIncomplete'] = True
+    if mixer_warning or missing_snapshots or bad_rows or leftovers_incomplete:
+        res['incomplete'] = True
     return res
 
 
@@ -1062,10 +1121,10 @@ def _split_unload_slots(unload_obs, first_at, last_at, unload_times=None):
     later = [t for t in times if (_hm_to_min(t) or 0) >= 720]
     t1 = morning[0] if morning else times[0]
     t2 = later[0] if (later and later[0] != t1) else ''
-    return t1, t2, times[:12]
+    return t1, t2, times
 
 
-def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
+def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None, *, strict=False):
     st_obj = st_data or {}
     kg_map = st_obj.get('keplerGroups') or {}
     shift_op = str((st_obj.get('shiftMap') or {}).get(unloads_res.get('date') or '') or '').strip()
@@ -1076,18 +1135,14 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
         if mx and op and mx not in sift_ops_by_mixer:
             sift_ops_by_mixer[mx] = op
 
-    def resolve_local(gid, kname):
-        cfg = kg_map.get(str(gid))
-        if isinstance(cfg, dict):
-            if cfg.get('enabled') is False:
-                return ''
-            loc = str(cfg.get('localGroup') or '').strip()
-            if loc:
-                return loc
-            return ''
-        if _WAREHOUSE_RE.search(str(kname or '')):
-            return ''
-        return str(kname or '').strip()
+    incomplete = bool(unloads_res.get('missingSnapshots') or unloads_res.get('mixerWarning') or unloads_res.get('incomplete'))
+
+    def _limit(values, maximum):
+        nonlocal incomplete
+        if strict or len(values) <= maximum:
+            return values
+        incomplete = True
+        return values[:maximum]
 
     def _clamp_kg(val):
         try:
@@ -1096,27 +1151,29 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
             return 0.0
         if not math.isfinite(fv) or fv < 0:
             return 0.0
-        return round(min(100000000.0, fv), 1)
+        return round(fv if strict else min(100000000.0, fv), 1)
 
     def _clamp_int(val, hi=1000000):
         try:
             iv = int(val or 0)
         except (TypeError, ValueError):
             return 0
-        return max(0, min(hi, iv))
+        return max(0, iv if strict else min(hi, iv))
 
     groups_out = []
     for it in (unloads_res.get('items') or []):
         gid = str(it.get('groupId') or '')
+        if strict and len(gid) > 40:
+            raise KeplerIncomplete('Идентификатор группы Kepler превышает 40 символов (%d)' % len(gid))
         kn = str(it.get('keplerName') or '')
-        loc = resolve_local(gid, kn)
+        loc = summary_group(gid, kn, st_obj)
         if not loc and gid not in kg_map and _WAREHOUSE_RE.search(kn):
             continue
         t1, t2, times_list = _split_unload_slots(it.get('unloadObs'), it.get('firstAt'), it.get('lastAt'), it.get('unloadTimes'))
         ge = {
-            'gid': gid[:40],
-            'kn': kn[:200],
-            'g': (loc or kn)[:200],
+            'gid': _limit(gid, 40),
+            'kn': _limit(kn, 200),
+            'g': _limit(loc or kn, 200),
             'fed': _clamp_kg(it.get('fedKg')),
             'n': _clamp_int(it.get('unloadCount')),
             'est': _clamp_int(it.get('estimatedCount')),
@@ -1127,7 +1184,7 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
         if int(it.get('unrecoveredZeroCount') or 0) > 0:
             ge['unrecZero'] = _clamp_int(it.get('unrecoveredZeroCount'))
         if times_list:
-            ge['times'] = times_list[:12]
+            ge['times'] = _limit(times_list, 12)
         if _is_num(it.get('bodies')) and it['bodies'] > 0:
             ge['bodies'] = _clamp_int(round(it['bodies']))
         if _is_num(it.get('plannedKg')) and it['plannedKg'] > 0:
@@ -1141,7 +1198,10 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
         groups_out.append(ge)
 
     batches_out = []
-    for b in (unloads_res.get('batches') or [])[:120]:
+    for b in _limit(unloads_res.get('batches') or [], 120):
+        pid_raw = str(b.get('processId') or '')
+        if strict and len(pid_raw) > 80:
+            raise KeplerIncomplete('Идентификатор замеса Kepler превышает 80 символов (%d)' % len(pid_raw))
         mx = str(b.get('mixerName') or '')
         op = str(b.get('operator') or '').strip()
         op_src = 'kepler' if op else ''
@@ -1152,14 +1212,16 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
             op = shift_op
             op_src = 'shift'
         grps_out = []
-        for dl in (b.get('groupDeliveries') or [])[:20]:
+        for dl in _limit(b.get('groupDeliveries') or [], 20):
             dg_gid = str(dl.get('groupId') or '')
+            if strict and len(dg_gid) > 40:
+                raise KeplerIncomplete('Идентификатор группы Kepler превышает 40 символов (%d)' % len(dg_gid))
             dg_kn = str(dl.get('keplerName') or '')
-            dg_loc = resolve_local(dg_gid, dg_kn) or dg_kn
+            dg_loc = summary_group(dg_gid, dg_kn, st_obj) or dg_kn
             item_dl = {
-                'gid': dg_gid[:40],
-                'kn': dg_kn[:200],
-                'g': dg_loc[:200],
+                'gid': _limit(dg_gid, 40),
+                'kn': _limit(dg_kn, 200),
+                'g': _limit(dg_loc, 200),
                 'rawKg': _clamp_kg(dl.get('rawKg')),
                 'effKg': _clamp_kg(dl.get('effKg')),
                 'est': bool(dl.get('estimated')),
@@ -1170,8 +1232,8 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
                 item_dl['t'] = dl['time']
             grps_out.append(item_dl)
         be = {
-            'pid': str(b.get('processId') or '')[:80],
-            'mx': mx[:200],
+            'pid': _limit(str(b.get('processId') or ''), 80),
+            'mx': _limit(mx, 200),
             'loadKg': _clamp_kg(b.get('loadKg')),
             'unlKg': _clamp_kg(b.get('rawUnloadedKg') if _is_num(b.get('rawUnloadedKg')) else b.get('unloadedKg')),
             'effUnlKg': _clamp_kg(b.get('unloadedKg')),
@@ -1181,7 +1243,7 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
             'grps': grps_out,
         }
         if op:
-            be['op'] = op[:200]
+            be['op'] = _limit(op, 200)
             be['opSrc'] = op_src
         if _is_num(b.get('plannedKg')) and b['plannedKg'] > 0:
             be['planKg'] = _clamp_kg(b.get('plannedKg'))
@@ -1198,12 +1260,12 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
         if b.get('components'):
             be['comps'] = [
                 {
-                    'name': str(cp.get('name') or '')[:200],
+                    'name': _limit(str(cp.get('name') or ''), 200),
                     'plan': _clamp_kg(cp.get('plan')),
                     'fact': _clamp_kg(cp.get('fact')),
                     'tol': round(max(0.0, min(100.0, float(cp.get('tol') or 0.0))), 1) if _is_num(cp.get('tol')) else 2.0,
                 }
-                for cp in b['components'][:25]
+                for cp in _limit(b['components'], 25)
                 if isinstance(cp, dict) and isinstance(cp.get('name'), str)
             ]
         batches_out.append(be)
@@ -1211,15 +1273,27 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
     out = {
         'date': unloads_res['date'],
         'tier': 'B' if unloads_res.get('tier') == 'B' else 'A',
-        'groups': groups_out[:100],
-        'batches': batches_out[:120],
+        'groups': _limit(groups_out, 100),
+        'batches': batches_out,
     }
+    if strict:
+        if unloads_res.get('leftoversIncomplete'):
+            raise KeplerIncomplete('Kepler не вернул все страницы данных по остаткам')
+        if incomplete:
+            raise KeplerIncomplete('Kepler вернул неполные данные за день (недоступные снимки: %d, некорректные строки: %d)' %
+                                   (unloads_res.get('missingSnapshots', 0), unloads_res.get('invalidRows', 0)))
+        try:
+            _validate_kepler_day_data('kp_' + out['date'], out)
+        except state.HttpError as exc:
+            raise KeplerIncomplete(str(exc)) from exc
+        return out
 
     def _encoded_len():
         return len(json.dumps(out, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
 
-    # Контроль бюджета размера (<= 63 КБ при лимите валидатора 64 КБ)
+    # Прежний компактный формат для совместимости при явной отметке сокращения.
     if _encoded_len() > 58000:
+        incomplete = True
         for be in out['batches']:
             be.pop('comps', None)
     if _encoded_len() > 58000:
@@ -1238,6 +1312,8 @@ def build_kepler_day_data(unloads_res, st_data=None, sessions_for_date=None):
     while _encoded_len() > 63000 and out['groups']:
         cut_g = max(1, len(out['groups']) // 5)
         out['groups'] = out['groups'][:max(0, len(out['groups']) - cut_g)]
+    if incomplete:
+        out['incomplete'] = True
     return out
 
 
@@ -1290,9 +1366,48 @@ def kepler_detect_capabilities(date_iso=''):
     }
 
 
-def kepler_sync_range(dates, author=''):
-    if not kepler_ready():
-        raise state.HttpError('Интеграция с Kepler не настроена: укажите API-ключ в разделе «Настройки».', 400)
+def _sync_settings(con):
+    row = con.execute("select data from rec where id='settings' and deleted=0").fetchone()
+    settings = json.loads(row['data']) if row is not None else {}
+    return {key: settings[key] for key in ('keplerGroups', 'groups', 'groupKeys', 'shiftMap') if settings.get(key)}
+
+
+def _session_hints(con, dates):
+    # Подсказка SQLite: отбор по дате уменьшает выборку перед сортировкой по ревизии.
+    rows = con.execute(
+        "select data from rec where likely(kind='session') and deleted=0 and json_extract(data, '$.date') in (%s) order by rev" %
+        ','.join('?' for _ in dates), dates,
+    )
+    hints = {d: {} for d in dates}
+    for row in rows:
+        data = json.loads(row['data'])
+        mixer = str(data.get('mixer') or '').strip()
+        operator = str(data.get('oper') or '').strip()
+        if mixer and operator:
+            hints[data['date']].setdefault(mixer, operator)
+    return hints
+
+
+def _fingerprint(data):
+    raw = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _range_context(con, settings, sessions, source):
+    return {
+        'dbId': db.db_id(con), 'epoch': db.db_epoch(con), 'rev': db.get_server_seq(con),
+        'settings': _fingerprint(settings), 'source': source[2],
+        'sessions': {day: _fingerprint(hints) for day, hints in sessions.items()},
+    }
+
+
+def _matches_context(previous, current):
+    return (all(previous.get(k) == current[k] for k in ('dbId', 'epoch', 'settings', 'source')) and
+            previous['rev'] <= current['rev'] and
+            all(previous['sessions'].get(day) == digest for day, digest in current['sessions'].items()))
+
+
+def kepler_sync_range(dates, author='', context=None, *, expected_db_id=None, expected_epoch=None, expected_min_rev=None):
     if not isinstance(dates, list) or not dates:
         raise state.HttpError('Передайте список дат для загрузки из Kepler', 422)
     if len(dates) > 31:
@@ -1302,53 +1417,110 @@ def kepler_sync_range(dates, author=''):
         _check_iso_date(raw_d, 'дата периода')
         if raw_d not in uniq_dates:
             uniq_dates.append(raw_d)
-
+    if context is not None and (not isinstance(context, dict) or type(context.get('rev')) is not int or
+                                context['rev'] < 0 or not isinstance(context.get('sessions'), dict)):
+        raise state.HttpError('Некорректный контекст загрузки Kepler', 422)
+    if expected_min_rev is not None and (type(expected_min_rev) is not int or expected_min_rev < 0):
+        raise state.HttpError('Некорректная известная ревизия базы', 422)
     todo = uniq_dates[:3]
-    remaining = uniq_dates[3:]
+    with state.LOCK, db.db_tx() as con:
+        source = _configured_source()
+        ready = kepler_ready()
+        settings = _sync_settings(con)
+        sessions = _session_hints(con, uniq_dates)
+        captured = _range_context(con, settings, sessions, source)
 
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        fg = ex.submit(kepler_fetch_groups)
-        fm = ex.submit(kepler_fetch_mixers)
-        groups_list = fg.result()['groups']
-        mixers_list = []
-        try:
-            mixers_list = fm.result()['mixers']
-        except state.HttpError:
-            mixers_list = []
-
-    st_rec = next((r.get('data') for r in db.all_records('settings')), None) or {}
-    sessions_all = [r.get('data') or {} for r in db.all_records('session')]
-    now_iso = datetime.datetime.now().isoformat(timespec='seconds')
-    saved_all = []
-    errors_list = []
-    last_rev = None
-    tiers = set()
-    for d_iso in todo:
-        try:
-            res_day = kepler_fetch_daily_unloads(d_iso, _prefetched=(groups_list, mixers_list))
-            tiers.add(res_day.get('tier') or 'A')
-            day_sessions = [s for s in sessions_all if s.get('date') == d_iso]
-            day_data = build_kepler_day_data(res_day, st_rec, day_sessions)
-            pushed = db.push([{
-                'id': 'kp_' + d_iso,
-                'kind': 'kepler_day',
-                'data': day_data,
-                'updatedAt': now_iso,
-                'author': str(author or 'Kepler API')[:200],
-            }])
-            saved_all.extend(pushed.get('saved') or [])
-            last_rev = pushed.get('rev')
-        except state.HttpError as exc:
-            errors_list.append({'date': d_iso, 'error': str(exc)})
-    if not saved_all and errors_list:
-        raise state.HttpError(errors_list[0]['error'], 422)
-    out = {
-        'saved': saved_all,
-        'rev': last_rev,
-        'processedDates': todo,
-        'remainingDates': remaining,
-        'tier': 'B' if 'B' in tiers else 'A',
+    result = {
+        'saved': [], 'rev': None, 'processedDates': [], 'remainingDates': uniq_dates[3:],
+        'missingDates': [], 'errors': [], 'tier': 'A', 'conflict': False, 'context': captured,
     }
-    if errors_list:
-        out['errors'] = errors_list
-    return out
+
+    def errors(days, exc, code):
+        result['missingDates'].extend(days)
+        result['errors'].extend({'date': d, 'error': str(exc), 'code': code} for d in days)
+
+    def conflict(days):
+        errors(days, 'Во время загрузки изменились база или настройки Kepler. Запустите загрузку заново.', 'conflict')
+        result.update(conflict=True, remainingDates=[], context=None)
+        return result
+
+    def check_context(con, day):
+        live_source = _configured_source()
+        current = _range_context(con, _sync_settings(con), _session_hints(con, [day]), live_source)
+        if not _matches_context(captured, current) or live_source != source:
+            raise state.HttpError('Изменился контекст загрузки Kepler', 409)
+
+    def check_write(con, day, day_data):
+        check_context(con, day)
+        row = con.execute("select rev, deleted, data from rec where id=?", ('kp_' + day,)).fetchone()
+        if row is not None and row['rev'] > captured['rev']:
+            raise state.HttpError('Сводка за этот день изменилась во время загрузки Kepler', 409)
+        if row is not None and not row['deleted']:
+            previous = json.loads(row['data'])
+            if not previous.get('incomplete') and (
+                (previous.get('tier') == 'B' and day_data['tier'] != 'B') or
+                (previous.get('groups') and not day_data['groups']) or
+                (previous.get('batches') and not day_data['batches'])
+            ):
+                raise KeplerIncomplete('Новая сводка Kepler потеряла ранее сохранённые сведения за день')
+
+    if ((expected_db_id and str(expected_db_id) != captured['dbId']) or
+            (expected_epoch and str(expected_epoch) != str(captured['epoch'])) or
+            captured['rev'] < (expected_min_rev or 0) or
+            (context is not None and not _matches_context(context, captured))):
+        return conflict(uniq_dates)
+    if not ready:
+        raise state.HttpError('Интеграция с Kepler не настроена: укажите API-ключ в разделе «Настройки».', 400)
+
+    pinned = _SYNC_SOURCE.set(source)
+    try:
+        try:
+            with ThreadPoolExecutor(max_workers=2) as ex:
+                fg = _submit(ex, kepler_fetch_groups)
+                fm = _submit(ex, kepler_fetch_mixers)
+                prefetched = (fg.result()['groups'], fm.result()['mixers'])
+        except state.HttpError as exc:
+            with state.LOCK, db.db_tx() as con:
+                try:
+                    check_context(con, todo[0])
+                except state.HttpError:
+                    return conflict(uniq_dates)
+            result['processedDates'] = todo
+            errors(todo, exc, 'incomplete' if isinstance(exc, KeplerIncomplete) else 'upstream')
+            return result
+        for index, day in enumerate(todo):
+            try:
+                with state.LOCK, db.db_tx() as con:
+                    check_context(con, day)
+                result['processedDates'].append(day)
+                day_result = kepler_fetch_daily_unloads(day, _prefetched=prefetched)
+                if day_result.get('date') != day:
+                    raise KeplerIncomplete('Kepler вернул сводку за другую дату')
+                day_sessions = [{'mixer': mx, 'oper': op} for mx, op in sessions[day].items()]
+                day_data = build_kepler_day_data(day_result, settings, day_sessions, strict=True)
+                pushed = db.push([{
+                    'id': 'kp_' + day, 'kind': 'kepler_day', 'data': day_data,
+                    'author': str(author or 'Kepler API')[:200],
+                }], expected_db_id=captured['dbId'], expected_epoch=captured['epoch'],
+                    expected_min_rev=captured['rev'], write_guard=lambda con: check_write(con, day, day_data))
+                result['saved'].extend(pushed['saved'])
+                result['rev'] = pushed['rev']
+                if day_data['tier'] == 'B':
+                    result['tier'] = 'B'
+            except state.HttpError as exc:
+                if exc.status == 409:
+                    return conflict(uniq_dates[index:])
+                errors([day], exc, 'incomplete' if isinstance(exc, KeplerIncomplete) else 'upstream')
+        # Загрузка могла завершиться ошибкой уже после восстановления базы.
+        with state.LOCK, db.db_tx() as con:
+            try:
+                check_context(con, todo[-1])
+                captured['rev'] = db.get_server_seq(con)
+            except state.HttpError:
+                if result['remainingDates']:
+                    return conflict(result['remainingDates'])
+                return conflict([])
+        captured['sessions'] = {d: captured['sessions'][d] for d in result['remainingDates']}
+        return result
+    finally:
+        _SYNC_SOURCE.reset(pinned)

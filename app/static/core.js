@@ -451,6 +451,27 @@
     };
   }
 
+  // Просев полноценный: по нему можно сказать, однороден ли замес. «Мало проб» этого не говорит.
+  function siftJudged(c) { return c.unif === 'Однородно' || c.unif === 'Допустимо' || c.unif === 'Неоднородно'; }
+
+  // Просевы группы за день — один итог для «Главной» и «Диагностики»: по номеру замеса и времени записи, порядок записей
+  // в базе не важен. Однородность решают только полноценные просевы. items: [{ s, c }]; в ответе они же по порядку.
+  function siftDay(items, st) {
+    var sorted = items.slice().sort(function (a, b) {
+      return (a.s.loadNo || 1) - (b.s.loadNo || 1) || String(a.s.createdAt || '').localeCompare(String(b.s.createdAt || '')) ||
+        JSON.stringify(a.s).localeCompare(JSON.stringify(b.s));
+    });
+    var agg = dayFeedSummary(sorted, st);
+    if (!agg) return null;
+    var judged = sorted.filter(function (x) { return siftJudged(x.c); });
+    if (judged.length && judged.length < sorted.length) {
+      var j = dayFeedSummary(judged, st);
+      agg.c = Object.assign({}, agg.c, { unif: j.c.unif, worst: j.c.worst });
+    }
+    agg.items = sorted;
+    return agg;
+  }
+
   function normalizeGroupType(t) {
     if (t === 'dry') return 'dry1';
     if (GROUP_TYPE_LABEL[t]) return t;
@@ -478,8 +499,10 @@
     return 'lact';
   }
 
+  var KEPLER_WAREHOUSE_RE = /склад|(?:^|[\s.,()\-–_/·])(?:зерно|комбикорм|шрот|премикс)(?:$|[\s.,()\-–_/·])/i;
+
   function isKeplerWarehouseName(name) {
-    return Boolean(name && /склад/i.test(String(name)));
+    return Boolean(name && KEPLER_WAREHOUSE_RE.test(String(name)));
   }
 
   function _keplerGroupKey(name) {
@@ -487,19 +510,21 @@
       .split(/[\s.,()\-–_/·]+/).filter(Boolean).sort().join(' ');
   }
 
-  function matchKeplerGroupToLocal(keplerName, localGroups) {
+  // Точное имя без учёта регистра, иначе все группы с тем же набором слов.
+  function _keplerGroupCandidates(keplerName, localGroups) {
     var kTrim = String(keplerName || '').trim();
-    if (!kTrim || !Array.isArray(localGroups) || !localGroups.length) return '';
+    if (!kTrim || !Array.isArray(localGroups) || !localGroups.length) return [];
     var kLow = kTrim.toLowerCase();
     for (var i = 0; i < localGroups.length; i++) {
-      if (String(localGroups[i] || '').trim().toLowerCase() === kLow) return localGroups[i];
+      if (String(localGroups[i] || '').trim().toLowerCase() === kLow) return [localGroups[i]];
     }
     var key = _keplerGroupKey(kTrim);
-    if (!key) return '';
-    var hits = [];
-    for (var j = 0; j < localGroups.length; j++) {
-      if (_keplerGroupKey(localGroups[j]) === key) hits.push(localGroups[j]);
-    }
+    if (!key) return [];
+    return localGroups.filter(function (g) { return _keplerGroupKey(g) === key; });
+  }
+
+  function matchKeplerGroupToLocal(keplerName, localGroups) {
+    var hits = _keplerGroupCandidates(keplerName, localGroups);
     return hits.length === 1 ? hits[0] : '';
   }
 
@@ -1023,25 +1048,99 @@
     return null;
   }
 
+  // Надой, перенесённый из DairyPlan: milkDp = {kg, heads} — прочитанные кг всей группы и поголовье, на которое их делили.
+  function milkDpValue(kg, heads) {
+    return isNum(kg) && kg > 0 && validIntakeHeads(heads) ? Math.round(kg / heads * 100) / 100 : null;
+  }
+
+  // null — привязки нет. ok — голов и надой в строке всё ещё те, что получены из этих килограммов.
+  function milkDpState(row) {
+    var dp = row && row.milkDp;
+    if (!dp) return null;
+    var value = milkDpValue(dp.kg, dp.heads);
+    return { kg: dp.kg, heads: dp.heads, ok: value !== null && row.heads === dp.heads && row.milk === value };
+  }
+
+  // Тот же надой на другое поголовье: {milk, milkDp} из исходных килограммов. null — пересчитывать нельзя
+  // (нет привязки, надой меняли, голов или кг/гол вне допустимого). Строку не меняет.
+  function milkDpRebind(row, heads) {
+    var dp = row && row.milkDp;
+    if (!dp || row.milk == null || row.milk !== milkDpValue(dp.kg, dp.heads)) return null;
+    var milk = milkDpValue(dp.kg, heads);
+    return milk > 0 && validIntakeMilk(milk) ? { milk: milk, milkDp: { kg: dp.kg, heads: heads } } : null;
+  }
+
   // Потребление: одна группа за сутки.
+  function milkIndicators(calc, row, dairy, verifiedRation) {
+    var manual = isNum(row.milk) && row.milk > 0 && row.milk <= 120;
+    var automatic = dairy && dairy.source === 'dairyplan' && dairy.complete === true &&
+      isNum(dairy.autoMilk) && dairy.autoMilk >= 0 && isNum(dairy.kg) && dairy.kg >= 0 && dairy.heads > 0;
+    var heads = manual ? row.heads : (automatic ? dairy.heads : null);
+    var sameHerd = !row.headsIncomplete && !row.headsPartial && row.headsSource !== 'current' &&
+      !(Array.isArray(row.headsRange) && row.headsRange[0] !== row.headsRange[1]);
+    var milk = manual ? row.milk : (automatic ? dairy.autoMilk : null);
+    // Перенесённый надой считаем по исходным килограммам. Разошедшийся с поголовьем в итоги и FE не идёт.
+    var bound = manual ? milkDpState(row) : null;
+    var mismatch = Boolean(bound && !bound.ok);
+    var kg = manual ? (bound ? bound.kg : row.milk * heads) : (automatic ? dairy.kg : null);
+    var weighted = heads > 0 && (!manual || (sameHerd && !mismatch));
+    var fixKind = calc.fix && calc.fix.kind;
+    var coverage = sameHerd && !mismatch && (manual || (verifiedRation && heads === row.heads));
+    var feedReason = calc.feFeedReason || (row.fedEstimated && fixKind !== 'load' ? 'Вес раздачи группы оценочный' : '');
+    var usableFeed = !feedReason && !row.refNone && !row.noFeed && !calc.noFeed && !/^(unknown|part|bad|est)$/.test(fixKind || '');
+    var dm = calc.valid && usableFeed && calc.dmi > 0 && coverage ? calc.dmi * heads : null;
+    return {
+      milkDpMismatch: mismatch,
+      milk: milk, milkSource: manual ? 'manual' : (automatic ? 'dairyplan' : null),
+      milkPair: milk !== null && weighted ? [kg, heads] : null,
+      fePair: milk !== null && dm > 0 ? [kg, dm] : null,
+      feReason: milk === null || dm > 0 ? null : (!coverage ? 'coverage' : 'dry_matter'),
+      feFeedReason: feedReason
+    };
+  }
+
+  function applyMilk(calc, row, dairy, verifiedRation) {
+    var m = milkIndicators(calc, row, dairy, verifiedRation);
+    Object.assign(calc, m);
+    if (!m.milkDpMismatch) delete calc.milkDpMismatch;
+    if (m.milk === null) delete calc.milk;
+    if (m.fePair) {
+      calc.fe = m.fePair[0] / m.fePair[1];
+      calc.feStatus = feStatus(calc.fe, calc.stage);
+    } else {
+      delete calc.fe;
+      if (calc.noFeed || /^(unknown|part|bad|est)$/.test((calc.fix || {}).kind || '')) delete calc.fePair;
+      delete calc.feStatus;
+    }
+    return calc;
+  }
+
+  function validIntakeHeads(value) {
+    return isNum(value) && value >= 1 && value <= 1000000 && Math.floor(value) === value;
+  }
+
+  function validIntakeMilk(value) {
+    return value == null || (isNum(value) && value > 0 && value <= 120);
+  }
+
   function intakeCalc(row, st) {
     var r = { valid: false, check: '' };
     var has = function (x) { return isNum(x); };
     if (!row.date) r.check = 'Нет даты';
     else if (!row.group) r.check = 'Нет группы';
-    else if (!(has(row.heads) && row.heads > 0)) r.check = 'Укажите поголовье';
+    else if (!validIntakeHeads(row.heads)) r.check = 'Укажите поголовье';
     else if (!(has(row.fed) && row.fed > 0)) r.check = 'Укажите, сколько корма роздано';
     else if (!has(row.dm)) r.check = 'Укажите СВ корма';
     else if (row.dm <= 0 || row.dm > 100) r.check = 'СВ корма должно быть от 0 до 100 %';
     else if (has(row.ref) && row.ref < 0) r.check = 'Остатки не могут быть отрицательными';
     else if (has(row.ref) && row.ref > row.fed) r.check = 'Остатков больше, чем роздано';
     else if (has(row.refdm) && (row.refdm <= 0 || row.refdm > 100)) r.check = 'СВ остатков должно быть от 0 до 100 %';
-    else if (has(row.milk) && (row.milk <= 0 || row.milk > 120)) r.check = 'Надой должен быть от 0 до 120 кг/гол';
+    else if (!validIntakeMilk(row.milk)) r.check = 'Ручной надой должен быть больше 0 и не больше 120 кг/гол';
     else if (has(row.batchKg) && (row.batchKg <= 0 || row.batchKg > 1000000)) r.check = 'Масса замеса должна быть от 0 до 1 000 000 кг';
     else if (has(row.mixerFillPct) && (row.mixerFillPct <= 0 || row.mixerFillPct > 300)) r.check = 'Загрузка миксера должна быть от 0 до 300 %';
     else if (has(row.mixerFillMinPct) && (row.mixerFillMinPct <= 0 || row.mixerFillMinPct > 300)) r.check = 'Мин. загрузка миксера должна быть от 0 до 300 %';
     else if (has(row.mixerFillMaxPct) && (row.mixerFillMaxPct <= 0 || row.mixerFillMaxPct > 300)) r.check = 'Макс. загрузка миксера должна быть от 0 до 300 %';
-    if (r.check) return r;
+    if (r.check) return applyMilk(r, row);
     var hasExplicitType = Boolean(st && st.groupTypes && row.group && normalizeGroupType(st.groupTypes[row.group]));
     var stage = hasExplicitType ? groupTypeFor(row.group, st) : (normalizeGroupType(row.stage) || groupTypeFor(row.group, st));
     var refNorm = intakeRefNormFor(stage, st);
@@ -1050,21 +1149,16 @@
     r.refNorm = [refLo, refHi];
     r.feddm = row.fed * row.dm / 100 / row.heads;
     r.mixerFill = intakeMixerFill(row, st);
-    if (has(row.milk) && row.milk > 0) r.milk = row.milk;
-    if (!has(row.ref)) { r.valid = true; r.check = row.refNone ? 'Остатки не взвешивали — потребление не считается' : 'Нет остатков — потребление не считается'; return r; }
+    if (!has(row.ref)) { r.valid = true; r.check = row.refNone ? 'Остатки не взвешивали — потребление не считается' : 'Нет остатков — потребление не считается'; return applyMilk(r, row); }
     var dmi = (row.fed * row.dm - row.ref * (has(row.refdm) ? row.refdm : row.dm)) / 100 / row.heads;
-    if (dmi < 0) { r.check = 'Потребление СВ меньше нуля — проверьте массу и СВ остатков'; return r; }
+    if (dmi < 0) { r.check = 'Потребление СВ меньше нуля — проверьте массу и СВ остатков'; return applyMilk(r, row); }
     r.valid = true;
     r.refpct = row.ref / row.fed * 100;
     r.asfed = (row.fed - row.ref) / row.heads;
     r.dmi = dmi;
-    if (has(r.milk) && r.milk > 0 && dmi > 0) {
-      r.fe = r.milk / dmi;
-      r.feStatus = feStatus(r.fe, stage);
-    }
     r.verdict = r.refpct < refLo ? 'Мало остатков' : (r.refpct > refHi ? 'Много остатков' : 'В норме');
     r.check = 'ОК';
-    return r;
+    return applyMilk(r, row);
   }
 
   // Неправдоподобное в записи потребления — не запрет, а повод переспросить перед сохранением.
@@ -1140,7 +1234,7 @@
       dedup[k] = c;
     });
     var dmSum = 0, dmHeads = 0, dmDays = 0;
-    var mSum = 0, mDmSum = 0, mHeads = 0, feDays = 0;
+    var milkKg = 0, milkHeads = 0, feMilkKg = 0, feDmKg = 0, feHeads = 0, feDays = 0;
     order.forEach(function (item) {
       var c = typeof item === 'string' ? dedup[item] : item;
       if (!c || !c.row) return;
@@ -1150,12 +1244,16 @@
         dmSum += c.dmi * h;
         dmHeads += h;
         dmDays++;
-        if (isNum(c.milk) && c.milk > 0 && c.dmi > 0) {
-          mSum += c.milk * h;
-          mDmSum += c.dmi * h;
-          mHeads += h;
-          feDays++;
-        }
+      }
+      if (c.milkPair) {
+        milkKg += c.milkPair[0];
+        milkHeads += c.milkPair[1];
+      }
+      if (c.fePair) {
+        feMilkKg += c.fePair[0];
+        feDmKg += c.fePair[1];
+        feHeads += c.milkPair[1];
+        feDays++;
       }
     });
     return {
@@ -1163,9 +1261,9 @@
       totalDmKg: dmSum,
       headDays: dmHeads,
       rowsCount: dmDays,
-      milkWeighted: mHeads > 0 ? (mSum / mHeads) : null,
-      feWeighted: mDmSum > 0 ? (mSum / mDmSum) : null,
-      feHeadDays: mHeads,
+      milkWeighted: milkHeads > 0 ? (milkKg / milkHeads) : null,
+      feWeighted: feDmKg > 0 ? (feMilkKg / feDmKg) : null,
+      feHeadDays: feHeads,
       feRowsCount: feDays
     };
   }
@@ -1262,6 +1360,8 @@
   }
 
   /* Почему потребление на голову отличается от обычного. calcs — результаты intakeAll по одной группе.
+     Дни noFeed и дни перевода коров moved (и то и другое отдаёт intakeFixed) не участвуют ни в чём: ни в обычном уровне
+     и пороге, ни как «прошлый раз» для поголовья. «Диагностика» дни перевода отбирает сама, в diagJumps.
      Обычный уровень — среднее за 7 предыдущих суток. Разница раскладывается на раздачу на голову, остаток на голову
      и СВ корма: каждый из прошлых дней сравнивается с сегодняшним, вклады усредняются по всем порядкам замены
      и по дням, поэтому их сумма всегда равна показанному отклонению.
@@ -1272,13 +1372,21 @@
      После просадки среднее за 7 дней занижено, и обычный день похож на скачок вверх (после подъёма — наоборот). Такой день
      сравнивается с обычным уровнем до просадки: медианой дней до её начала, не старше двух недель. Если он в пределах
      порога, это возврат к обычному (back), а не скачок. Но когда дни просадки составляют больше половины базы, они уже
-     стали новым уровнем, и возврат — настоящий скачок. */
+     стали новым уровнем, и возврат — настоящий скачок.
+     dropMax — предел порога просадки, %: у дойных просадкой считаем и то, что меньше разброса группы. Он действует везде,
+     где судится просадка: сам скачок, «усилилось», конец отклонения и возврат к прежнему уровню. Подъёмы — по обычному порогу.
+     minDays — сколько дней должно быть в «обычном», чтобы показать сравнение (без настройки — два). Если их два и больше,
+     но меньше minDays, день возвращается как день без истории, но отклонения начинает и заканчивает как обычный —
+     выводы о соседних днях от настройки не зависят. Переезжает только знак: если первый пришёлся на скрытый день, он
+     ставится на следующий показанный день того же отклонения со скачком; since, marks, deeper и back.since считаются
+     от показанных знаков. Отклонение без единого показанного знака остаётся для back с датой своего начала.
+     thr — порог в ту сторону, куда отклонился день; capped — день ниже обычного, и его порог урезан до dropMax. */
   var JUMP_PCT = 8, JUMP_SAME_PCT = 3;
   var JUMP_ORDERS = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
   function intakeJumps(calcs, opts) {
     var o = opts || {}, asfed = o.metric === 'asfed', key = asfed ? 'asfed' : 'dmi', byDay = {};
     (calcs || []).forEach(function (c) {
-      var d = c && c.valid && c.row ? dayNum(c.row.date) : NaN;
+      var d = c && c.valid && !c.noFeed && !c.moved && c.row ? dayNum(c.row.date) : NaN;
       if (isNum(d)) byDay[d] = c;
     });
     // Все дни с раздачей — для поголовья; дни с посчитанным потреблением — для уровня.
@@ -1309,7 +1417,9 @@
       if (Math.abs(dh) < 0.08 - 1e-9 || Math.abs(df) >= Math.abs(dh) * 0.5 || dh * feedPart >= 0) return null;
       return { from: from.heads, to: x.row.heads, fedPct: df * 100, vs: from.vs };
     };
-    var judge = function (x, prev, base, thr) {
+    // lim — пороги дня: up для подъёма, down для просадки.
+    var limOf = function (lim, pct) { return pct < 0 ? lim.down : lim.up; };
+    var judge = function (x, prev, base, lim) {
       var r = { base: null, diff: null, pct: null, parts: null, feedPct: null, fedPct: null, was: null, kind: '', headsShift: null, jump: false };
       if (base.length < 2) return r;
       r.base = avg(base, function (b) { return b.v; });
@@ -1329,53 +1439,64 @@
         r.headsShift = headsShift(x, prev, r.parts.feed) || headsShift(x, usual, r.parts.feed);
         if (r.headsShift) r.kind = 'heads';
       }
-      r.jump = Boolean(r.kind) && Math.abs(r.pct) > thr;
+      r.jump = Boolean(r.kind) && Math.abs(r.pct) > limOf(lim, r.pct);
       return r;
     };
     var run = null, past = null;       // отклонение, которое держится сейчас, и последнее закончившееся
     // Вернулся ли показатель к уровню до закончившегося отклонения; null — нет или судить не по чему.
-    var backTo = function (x, near, base, thr) {
+    var backTo = function (x, near, base, lim) {
       var before = near.filter(function (b) { return b.i < past.from; });
       var level = before.length < 2 ? null : medianNum(before.map(function (b) { return b.v; }));
       if (!(level > 0)) return null;
       // Дни отклонения: пока оно держалось и позже, если показатель так и не вернулся, а просто стал привычным.
       var off = base.filter(function (b) {
-        return b.i >= past.from && (b.i <= past.to || (b.v / level - 1) * 100 * past.dir > thr / 2);
-      }).length;
-      if (!off || off * 2 > base.length || Math.abs(x.v / level - 1) * 100 > thr + 1e-9) return null;
+        return b.i >= past.from && (b.i <= past.to || (b.v / level - 1) * 100 * past.dir > limOf(lim, past.dir) / 2);
+      }).length, dev = (x.v / level - 1) * 100;
+      if (!off || off * 2 > base.length || Math.abs(dev) > limOf(lim, dev) + 1e-9) return null;
       return { since: past.date, dir: past.dir, level: level };
     };
     return days.map(function (x, i) {
       var near = days.slice(Math.max(0, i - 14), i).filter(function (b) { return b.day >= x.day - 14; }), steps = [];
       for (var k = 1; k < near.length; k++) if (near[k - 1].v > 0) steps.push(Math.abs(near[k].v / near[k - 1].v - 1) * 100);
       var thr = Math.max(JUMP_PCT, 2 * (medianNum(steps) || 0));
+      var lim = { up: thr, down: isNum(o.dropMax) ? Math.min(o.dropMax, thr) : thr };
       var base = near.filter(function (b) { return b.day >= x.day - 7; }), p = x.i ? all[x.i - 1] : null;
       var prev = p && p.day >= x.day - 7 ? { heads: p.row.heads, fed: p.row.fed, vs: 'prev' } : null;
-      var r = judge(x, prev, base, thr), dir = r.pct < 0 ? -1 : 1;
-      r.date = x.row.date; r.value = x.v; r.now = { feed: x.f[0], ref: x.f[1].kg, dm: x.f[2] }; r.days = base.length; r.thr = thr; r.doubt = '';
+      // Мало истории для показа: день считается как обычно, но прячется.
+      var few = base.length >= 2 && base.length < o.minDays;
+      var r = judge(x, prev, base, lim), dir = r.pct < 0 ? -1 : 1, own = limOf(lim, r.pct);
+      r.date = x.row.date; r.value = x.v; r.now = { feed: x.f[0], ref: x.f[1].kg, dm: x.f[2] }; r.days = base.length; r.thr = own; r.capped = own < thr; r.doubt = '';
       if (r.jump) {
         var sure = base.filter(function (b) { return b.row.ref !== 0; });
         if (r.kind === 'appetite' && x.row.ref === 0) r.doubt = 'today';
         else if (sure.length < base.length) {
-          var r2 = judge(x, prev, sure, thr);
+          var r2 = judge(x, prev, sure, lim);
           if (!r2.jump || r2.kind !== r.kind || r2.pct * r.pct < 0) r.doubt = 'base';
         }
       }
       // Пока отклонение той же стороны не вернулось хотя бы к половине порога, это всё ещё тот же скачок.
-      if (run && (r.pct === null || run.dir !== dir || Math.abs(r.pct) <= thr / 2)) { past = run; run = null; }
-      r.back = r.jump && !run && past && past.dir !== dir ? backTo(x, near, base, thr) : null;
+      if (run && (r.pct === null || run.dir !== dir || Math.abs(r.pct) <= own / 2)) { past = run; run = null; }
+      r.back = r.jump && !run && past && past.dir !== dir ? backTo(x, near, base, lim) : null;
       if (r.back) { r.jump = false; r.doubt = ''; }
-      r.since = run ? run.date : '';
-      r.deeper = r.jump && run && Math.abs(r.pct) > Math.abs(run.last.pct) + thr ? run.last : null;
-      r.mark = r.jump && (!run || Boolean(r.deeper));
+      // Отклонение могло начаться в скрытый день: тогда знаков у него ещё нет.
+      var seen = Boolean(run && run.marks.length);
+      r.since = seen ? run.date : '';
+      r.deeper = r.jump && seen && Math.abs(r.pct) > Math.abs(run.last.pct) + own ? run.last : null;
+      r.mark = r.jump && !few && (!seen || Boolean(r.deeper));
+      if (r.jump && !run) run = { dir: dir, date: r.date, from: x.i, marks: [] };
       if (r.mark) {
-        if (!run) run = { dir: dir, date: r.date, from: x.i, marks: [] };
+        if (!seen) run.date = r.date;
         run.last = { date: r.date, pct: r.pct };
         run.marks.push(r.date);
       }
       if (run) run.to = x.i;
       r.marks = run ? run.marks.slice() : [];
-      return r;
+      if (!few) return r;
+      // Скрытый день: выводы по нему учтены выше, а наружу он выходит как день без истории.
+      var hid = judge(x, prev, [], lim);
+      hid.date = r.date; hid.value = r.value; hid.now = r.now; hid.days = r.days; hid.thr = thr; hid.capped = false;
+      hid.doubt = ''; hid.back = null; hid.since = ''; hid.deeper = null; hid.mark = false; hid.marks = [];
+      return hid;
     });
   }
 
@@ -1432,6 +1553,32 @@
     if (!iso || typeof iso !== 'string') return '';
     var a = iso.split('-');
     return a.length === 3 ? a[2] + '.' + a[1] + '.' + a[0] : iso;
+  }
+
+  // ---------- погода ----------
+  // Сутки погоды: [средняя, минимум, максимум, влажность], °C и %.
+  function tempText(v) {
+    var r = Math.round(v);
+    return (r > 0 ? '+' : (r < 0 ? '−' : '')) + Math.abs(r) + '\u00A0°C';
+  }
+  // У сегодняшних суток часть часов ещё не прошла: там прогноз.
+  function weatherText(w, forecast) {
+    var bare = function (v) { return tempText(v).replace('\u00A0°C', ''); };
+    return tempText(w[0]) + ' (от ' + bare(w[1]) + ' до ' + bare(w[2]) + ')' + (isNum(w[3]) ? ', влажность ' + w[3] + '\u00A0%' : '') + (forecast ? ', часть суток по прогнозу' : '');
+  }
+  // Поиск населённого пункта: «п.Омск», «г. Омск» и «омск» — одно и то же, «ё» и «е» не различаем.
+  // places — строки places.json [номер, название, …] по убыванию числа жителей.
+  var PLACE_KIND = /^(?:п\.? ?г\.? ?т|р\.? ?п|город|г|поселок|пос|п|село|с|деревня|дер|д|станица|ст|аул|хутор|х)(?:\. ?| )/;
+  function findPlaces(places, query, limit) {
+    var key = function (s) { return String(s || '').toLowerCase().replace(/ё/g, 'е').replace(/[\s-]+/g, ' ').trim(); };
+    var q = key(query).replace(PLACE_KIND, ''), hits = [[], [], []];
+    if (q.length < 2) return { list: [], total: 0 };
+    places.forEach(function (p) {
+      var k = key(p[1]), at = k.indexOf(q);
+      if (at >= 0) hits[k === q ? 0 : (at ? 2 : 1)].push(p);
+    });
+    var all = hits[0].concat(hits[1], hits[2]);
+    return { list: all.slice(0, limit), total: all.length };
   }
 
   // Текст итога по замесу — для Telegram и для копирования.
@@ -1576,6 +1723,9 @@
     r.check = 'ОК';
     return r;
   }
+
+  // Промывка не в норме — одно правило для плитки «Главной» и «Диагностики». c — ответ manureCalc.
+  function manureOff(c) { return c.verdict !== 'В норме' || c.starchHigh; }
 
   // ------------------------------------------------------------ обход группы: жвачка + балльная оценка навоза (1–5)
   var MANURE_SCORES = [
@@ -1771,8 +1921,10 @@
    * Возвращает плитки цепочки, список выводов и сравнение двух последних промывок.
    * Выводы — сопоставление фактов, а не диагноз: в тексте они названы возможными причинами.
    */
-  function groupInsights(group, data, st) {
+  function groupInsights(group, data, st, opts) {
     var P = st.p, M = st.m, W = (st && st.w) || defaults().w, items = [];
+    var optObj = typeof opts === 'string' ? { today: opts } : (opts || {});
+    var todayStr = typeof optObj.today === 'string' ? optObj.today : '';
     var add = function (level, title, text, basis) { items.push({ level: level, title: title, text: text, basis: basis || '' }); };
     var rawFeeds = (data.sessions || []).filter(function (s) { return s.group === group && (s.kind || 'TMR') === 'TMR' && s.date; })
       .map(function (s) { return { s: s, c: sessionCalc(s, st) }; }).filter(function (x) { return x.c.n; })
@@ -1787,8 +1939,16 @@
       feedsByDate[x.s.date].push(x);
     });
     var feeds = feedDates.map(function (d) { return dayFeedSummary(feedsByDate[d], st); }).filter(Boolean);
-    var intakes = intakeAll((data.intakes || []).filter(function (r) { return r.group === group && r.date; }), st)
-      .sort(function (a, b) { return a.row.date.localeCompare(b.row.date); });
+    var intakes;
+    if (Array.isArray(optObj.intakesFixed)) {
+      intakes = optObj.intakesFixed.filter(function (c) { return c && c.row && c.row.group === group && c.row.date; }).slice();
+    } else if (Array.isArray(data.keplerDays) && data.keplerDays.length) {
+      intakes = intakeFixed(data.intakes || [], data.keplerDays, st, data.events || [], todayStr)
+        .filter(function (c) { return c && c.row && c.row.group === group && c.row.date; });
+    } else {
+      intakes = intakeAll((data.intakes || []).filter(function (r) { return r.group === group && r.date; }), st);
+    }
+    intakes.sort(function (a, b) { return a.row.date.localeCompare(b.row.date); });
     var walks = (data.walks || []).filter(function (r) { return r.group === group && r.date; })
       .map(function (r) { return { row: r, c: walkCalc(r, st) }; }).filter(function (x) { return x.c.valid; })
       .sort(function (a, b) { return a.row.date.localeCompare(b.row.date) || String(a.row.createdAt || '').localeCompare(String(b.row.createdAt || '')); });
@@ -1823,13 +1983,13 @@
       };
     };
     var lastFeed = feeds.length ? feeds[feeds.length - 1] : null;
-    var lastIntake = null;
+    var lastIntake = null, lastIntakeAny = intakes.length ? intakes[intakes.length - 1] : null;
     for (var i = intakes.length - 1; i >= 0 && !lastIntake; i--) if (isNum(intakes[i].dmi)) lastIntake = intakes[i];
     var withRefs = null;
     for (var j = feeds.length - 1; j >= 0 && !withRefs; j--) if (feeds[j].c.sort) withRefs = feeds[j];
     var lastW = walks.length ? walks[walks.length - 1] : null;
     var lastM = mans.length ? mans[mans.length - 1] : null, prevM = mans.length > 1 ? mans[mans.length - 2] : null;
-    var chain = { feed: lastFeed, refs: withRefs, intake: lastIntake, walk: lastW, manure: lastM };
+    var chain = { feed: lastFeed, refs: withRefs, intake: lastIntake, lastIntakeAny: lastIntakeAny, walk: lastW, manure: lastM };
 
     var wLag = isNum(W.lagDays) ? W.lagDays : 3;
     var I = lastM ? intakeFor(lastM.row.date) : null;
@@ -2428,14 +2588,6 @@
     return nums.length % 2 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
   }
 
-  function hmDiffSigned(actualMin, targetMin) {
-    if (!isNum(actualMin) || !isNum(targetMin)) return 0;
-    var d = actualMin - targetMin;
-    if (d > 720) d -= 1440;
-    if (d < -720) d += 1440;
-    return Math.round(d);
-  }
-
   function clusterUnloadSlots(unloadObs, firstAt, lastAt, extraTimes) {
     var mins = [];
     (unloadObs || []).forEach(function (o) {
@@ -2478,54 +2630,6 @@
     };
   }
 
-  function matchScheduleSlots(planMinsRaw, factMinsRaw, opts) {
-    var plans = (planMinsRaw || []).filter(isNum).slice().sort(function (a, b) { return a - b; });
-    if (!plans.length) return null;
-    var facts = [];
-    (factMinsRaw || []).filter(isNum).sort(function (a, b) { return a - b; }).forEach(function (m) {
-      if (!facts.length || facts[facts.length - 1] !== m) facts.push(m);
-    });
-    var o = opts || {};
-    var isToday = Boolean(o.isToday);
-    var nowMin = isNum(o.nowMin) ? o.nowMin : null;
-    var slots = [], matchedCount = 0, missedCount = 0, pendingCount = 0, maxAbsDelay = 0, worstSignedDelay = 0;
-    for (var i = 0; i < plans.length; i++) {
-      var p = plans[i];
-      var lo = i === 0 ? Math.max(0, p - 210) : Math.round((plans[i - 1] + p) / 2);
-      var hi = i === plans.length - 1 ? Math.min(1439, p + 210) : Math.round((p + plans[i + 1]) / 2) - 1;
-      var bestF = null, bestAbs = Infinity;
-      facts.forEach(function (f) {
-        if (f >= lo && f <= hi) {
-          var ad = Math.abs(f - p);
-          if (ad < bestAbs) { bestAbs = ad; bestF = f; }
-        }
-      });
-      if (bestF !== null) {
-        var del = Math.round(bestF - p);
-        matchedCount++;
-        if (Math.abs(del) > maxAbsDelay) maxAbsDelay = Math.abs(del);
-        if (Math.abs(del) > Math.abs(worstSignedDelay)) worstSignedDelay = del;
-        slots.push({ planMin: p, factMin: bestF, delayMin: del, status: 'matched' });
-      } else if (isToday && nowMin !== null && nowMin <= Math.min(1439, p + 45)) {
-        pendingCount++;
-        slots.push({ planMin: p, factMin: null, delayMin: 0, status: 'pending' });
-      } else {
-        missedCount++;
-        slots.push({ planMin: p, factMin: null, delayMin: 0, status: 'missed' });
-      }
-    }
-    return {
-      slots: slots,
-      planCount: plans.length,
-      matchedCount: matchedCount,
-      missedCount: missedCount,
-      pendingCount: pendingCount,
-      maxAbsDelay: maxAbsDelay,
-      worstSignedDelay: worstSignedDelay,
-      onTime: missedCount === 0 && maxAbsDelay <= 30 && (matchedCount > 0 || pendingCount === plans.length)
-    };
-  }
-
   function utf8ByteLen(str) {
     var s = String(str || '');
     if (typeof TextEncoder === 'function') return new TextEncoder().encode(s).length;
@@ -2545,15 +2649,101 @@
     return Math.round(v * k) / k;
   }
 
-  function sanitizeKeplerDayData(kd, maxBytes) {
+  function _keplerStrictLimitsIssue(kd) {
+    if (!kd || typeof kd !== 'object') return 'Пустой ответ сводки Kepler';
+    var dateStr = String(kd.date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return 'Некорректная дата сводки Kepler';
+    if (kd.incomplete) return 'Сводка Kepler помечена как неполная';
+    var groups = Array.isArray(kd.groups) ? kd.groups : [];
+    var batches = Array.isArray(kd.batches) ? kd.batches : [];
+    if (groups.length > 100) return 'Сводка Kepler превышает лимит групп (' + groups.length + ' из 100)';
+    if (batches.length > 120) return 'Сводка Kepler превышает лимит замесов (' + batches.length + ' из 120)';
+    for (var i = 0; i < groups.length; i++) {
+      var g = groups[i];
+      if (!g || typeof g !== 'object') continue;
+      var gid = String(g.gid || '');
+      if (gid.length > 40) return 'Идентификатор группы Kepler превышает 40 символов (' + gid.length + ')';
+      if (String(g.kn || '').length > 200 || String(g.g || g.kn || '').length > 200) {
+        return 'Название группы Kepler превышает 200 символов';
+      }
+      if (Array.isArray(g.times)) {
+        var validTimes = 0;
+        g.times.forEach(function (tv) { if (_cleanHm(tv)) validTimes++; });
+        if (validTimes > 12) return 'Сводка Kepler превышает лимит раздач группы (' + validTimes + ' из 12)';
+      }
+    }
+    for (var j = 0; j < batches.length; j++) {
+      var b = batches[j];
+      if (!b || typeof b !== 'object') continue;
+      var pid = String(b.pid || '');
+      if (pid.length > 80) return 'Идентификатор замеса Kepler превышает 80 символов (' + pid.length + ')';
+      if (String(b.mx || '').length > 200 || (b.op && String(b.op).length > 200)) {
+        return 'Название миксера или механизатора в сводке Kepler превышает 200 символов';
+      }
+      var grps = Array.isArray(b.grps) ? b.grps : [];
+      if (grps.length > 20) return 'Сводка Kepler превышает лимит групп замеса (' + grps.length + ' из 20)';
+      for (var k = 0; k < grps.length; k++) {
+        var dg = grps[k];
+        if (!dg || typeof dg !== 'object') continue;
+        var dgid = String(dg.gid || '');
+        if (dgid.length > 40) return 'Идентификатор группы Kepler превышает 40 символов (' + dgid.length + ')';
+        if (String(dg.kn || '').length > 200 || String(dg.g || dg.kn || '').length > 200) {
+          return 'Название группы в раздаче замеса Kepler превышает 200 символов';
+        }
+      }
+      var comps = Array.isArray(b.comps) ? b.comps : [];
+      if (comps.length > 25) return 'Сводка Kepler превышает лимит компонентов замеса (' + comps.length + ' из 25)';
+      for (var cIdx = 0; cIdx < comps.length; cIdx++) {
+        var cp = comps[cIdx];
+        if (cp && typeof cp === 'object' && typeof cp.name === 'string' && cp.name.length > 200) {
+          return 'Название компонента замеса Kepler превышает 200 символов';
+        }
+      }
+    }
+    return '';
+  }
+
+  function _keplerRawIdIssue(unloadsRes) {
+    if (!unloadsRes || typeof unloadsRes !== 'object') return 'Пустой ответ Kepler';
+    var items = Array.isArray(unloadsRes.items) ? unloadsRes.items : [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (!it || typeof it !== 'object') continue;
+      var gid = String(it.groupId || '');
+      if (gid.length > 40) return 'Идентификатор группы Kepler превышает 40 символов (' + gid.length + ')';
+    }
+    var batches = Array.isArray(unloadsRes.batches) ? unloadsRes.batches : [];
+    for (var j = 0; j < batches.length; j++) {
+      var b = batches[j];
+      if (!b || typeof b !== 'object') continue;
+      var pid = String(b.processId || '');
+      if (pid.length > 80) return 'Идентификатор замеса Kepler превышает 80 символов (' + pid.length + ')';
+      var dls = Array.isArray(b.groupDeliveries) ? b.groupDeliveries : [];
+      for (var k = 0; k < dls.length; k++) {
+        var dl = dls[k];
+        if (!dl || typeof dl !== 'object') continue;
+        var dgid = String(dl.groupId || '');
+        if (dgid.length > 40) return 'Идентификатор группы Kepler превышает 40 символов (' + dgid.length + ')';
+      }
+    }
+    return '';
+  }
+
+  function sanitizeKeplerDayData(kd, maxBytes, strict) {
     if (!kd || typeof kd !== 'object') return null;
     var dateStr = String(kd.date || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return null;
     var tier = kd.tier === 'B' ? 'B' : 'A';
-    var target = (isNum(maxBytes) && maxBytes > 1024) ? Math.min(63000, Math.round(maxBytes)) : 63000;
+    var limit = strict ? 65536 : 63000;
+    var target = (isNum(maxBytes) && maxBytes > 1024) ? Math.min(limit, Math.round(maxBytes)) : limit;
+    var groups = Array.isArray(kd.groups) ? kd.groups : [];
+    var batches = Array.isArray(kd.batches) ? kd.batches : [];
+    var strictIssue = _keplerStrictLimitsIssue(kd);
+    var incomplete = Boolean(strictIssue);
+    if (strict && incomplete) return null;
 
     var groupsOut = [];
-    (Array.isArray(kd.groups) ? kd.groups : []).slice(0, 100).forEach(function (g) {
+    groups.slice(0, 100).forEach(function (g) {
       if (!g || typeof g !== 'object') return;
       var ge = {
         gid: String(g.gid || '').slice(0, 40),
@@ -2588,7 +2778,7 @@
     });
 
     var batchesOut = [];
-    (Array.isArray(kd.batches) ? kd.batches : []).slice(0, 120).forEach(function (b) {
+    batches.slice(0, 120).forEach(function (b) {
       if (!b || typeof b !== 'object') return;
       var grpsOut = [];
       (Array.isArray(b.grps) ? b.grps : []).slice(0, 20).forEach(function (dg) {
@@ -2646,6 +2836,9 @@
 
     var out = { date: dateStr, tier: tier, groups: groupsOut, batches: batchesOut };
     var sizeOf = function () { return utf8ByteLen(JSON.stringify(out)); };
+    if (strict) return sizeOf() <= target ? out : null;
+    if (sizeOf() > Math.min(58000, target)) incomplete = true;
+    if (incomplete) out.incomplete = true;
     if (sizeOf() > Math.min(58000, target)) {
       out.batches.forEach(function (be) { delete be.comps; });
     }
@@ -2671,8 +2864,7 @@
     return out;
   }
 
-  function buildKeplerDayData(unloadsRes, st, sessionsForDate) {
-    if (!unloadsRes || !unloadsRes.date) return null;
+  function _assembleKeplerDayRaw(unloadsRes, st, sessionsForDate) {
     var cfg = st || defaults();
     var kgMap = cfg.keplerGroups || {};
     var shiftOp = String((cfg.shiftMap && cfg.shiftMap[unloadsRes.date]) || '').trim();
@@ -2685,10 +2877,10 @@
       var rec = kgMap[String(gid)];
       if (rec && typeof rec === 'object') {
         if (rec.enabled === false) return '';
-        return String(rec.localGroup || '').trim();
+        return String(rec.localGroup || '').trim() || matchKeplerGroupToLocal(kn, cfg.groups);
       }
       if (isKeplerWarehouseName(kn)) return '';
-      return String(kn || '').trim();
+      return matchKeplerGroupToLocal(kn, cfg.groups) || String(kn || '').trim();
     };
     var groupsOut = [];
     (unloadsRes.items || []).forEach(function (it) {
@@ -2697,7 +2889,7 @@
       if (!loc && !kgMap[gid] && isKeplerWarehouseName(kn)) return;
       var slots = clusterUnloadSlots(it.unloadObs, it.firstAt, it.lastAt, it.unloadTimes);
       var ge = {
-        gid: gid.slice(0, 40), kn: kn.slice(0, 200), g: (loc || kn).slice(0, 200),
+        gid: gid, kn: kn, g: loc || kn,
         fed: Math.round((it.fedKg || 0) * 10) / 10,
         n: Math.round(it.unloadCount || 0),
         est: Math.round(it.estimatedCount || 0),
@@ -2717,16 +2909,16 @@
       if (slots.times && slots.times.length) ge.times = slots.times;
       groupsOut.push(ge);
     });
-    var batchesOut = (unloadsRes.batches || []).slice(0, 120).map(function (b) {
+    var batchesOut = (unloadsRes.batches || []).map(function (b) {
       var mx = localMixer(b.mixerName, cfg);
       var op = String(b.operator || '').trim();
       var opSrc = op ? 'kepler' : '';
       if (!op && siftOpsByMixer[mixerKey(mx)]) { op = siftOpsByMixer[mixerKey(mx)]; opSrc = 'sift'; }
       else if (!op && shiftOp) { op = shiftOp; opSrc = 'shift'; }
-      var grpsOut = (b.groupDeliveries || []).slice(0, 20).map(function (dl) {
+      var grpsOut = (b.groupDeliveries || []).map(function (dl) {
         var gid = String(dl.groupId || ''), kn = String(dl.keplerName || '');
         var outD = {
-          gid: gid.slice(0, 40), kn: kn.slice(0, 200), g: (resolveLocal(gid, kn) || kn).slice(0, 200),
+          gid: gid, kn: kn, g: resolveLocal(gid, kn) || kn,
           rawKg: Math.round((dl.rawKg || 0) * 10) / 10, effKg: Math.round((dl.effKg || 0) * 10) / 10,
           est: Boolean(dl.estimated)
         };
@@ -2735,7 +2927,7 @@
         return outD;
       });
       var be = {
-        pid: String(b.processId || '').slice(0, 80), mx: mx.slice(0, 200),
+        pid: String(b.processId || ''), mx: mx,
         loadKg: Math.round((b.loadKg || 0) * 10) / 10,
         unlKg: Math.round((isNum(b.rawUnloadedKg) ? b.rawUnloadedKg : (b.unloadedKg || 0)) * 10) / 10,
         effUnlKg: Math.round((b.unloadedKg || 0) * 10) / 10,
@@ -2744,22 +2936,46 @@
         iss: Math.round(b.issuesCount || 0),
         grps: grpsOut
       };
-      if (op) { be.op = op.slice(0, 200); be.opSrc = opSrc; }
+      if (op) { be.op = op; be.opSrc = opSrc; }
       if (isNum(b.plannedKg) && b.plannedKg > 0) be.planKg = Math.round(b.plannedKg * 10) / 10;
       if (isNum(b.fillPct)) be.fill = Math.round(b.fillPct * 10) / 10;
       if (isNum(b.mixMin)) be.mixMin = Math.round(b.mixMin * 10) / 10;
       if (b.firstLoadAt && isNum(parseHmMin(b.firstLoadAt))) be.t0 = b.firstLoadAt;
       if (b.firstAt && isNum(parseHmMin(b.firstAt))) be.t1 = b.firstAt;
       if (b.lastAt && isNum(parseHmMin(b.lastAt)) && b.lastAt !== b.firstAt) be.t2 = b.lastAt;
-      if (Array.isArray(b.components) && b.components.length) be.comps = b.components.slice(0, 25);
+      if (Array.isArray(b.components) && b.components.length) be.comps = b.components;
       return be;
     });
-    return sanitizeKeplerDayData({
+    return {
       date: unloadsRes.date,
       tier: unloadsRes.tier || (batchesOut.some(function (b) { return b.comps && b.comps.length; }) ? 'B' : 'A'),
-      groups: groupsOut.slice(0, 100),
+      groups: groupsOut,
       batches: batchesOut
-    });
+    };
+  }
+
+  function keplerDayIssue(unloadsRes, st, sessionsForDate) {
+    if (!unloadsRes || !unloadsRes.date) return 'Некорректная дата сводки Kepler';
+    if (unloadsRes.leftoversIncomplete) return 'Kepler не вернул все страницы данных по остаткам';
+    if (unloadsRes.missingSnapshots || unloadsRes.invalidRows || unloadsRes.mixerWarning || unloadsRes.incomplete) {
+      return 'Kepler вернул неполные данные за день';
+    }
+    var idIssue = _keplerRawIdIssue(unloadsRes);
+    if (idIssue) return idIssue;
+    var raw = _assembleKeplerDayRaw(unloadsRes, st, sessionsForDate);
+    var limIssue = _keplerStrictLimitsIssue(raw);
+    if (limIssue) return limIssue;
+    if (!sanitizeKeplerDayData(raw, null, true)) {
+      return 'Размер суточной сводки Kepler превышает 64 КиБ';
+    }
+    return '';
+  }
+
+  function buildKeplerDayData(unloadsRes, st, sessionsForDate) {
+    if (!unloadsRes || !unloadsRes.date || unloadsRes.incomplete || unloadsRes.leftoversIncomplete ||
+        unloadsRes.missingSnapshots || unloadsRes.mixerWarning) return null;
+    if (_keplerRawIdIssue(unloadsRes)) return null;
+    return sanitizeKeplerDayData(_assembleKeplerDayRaw(unloadsRes, st, sessionsForDate), null, true);
   }
 
   // ---------- график смен ----------
@@ -2821,13 +3037,60 @@
     return out;
   }
 
-  function analyzeKeplerPeriod(keplerDaysRaw, sessionsRaw, intakesRaw, st, opts) {
+  // Доля годных. 100 — только когда нарушений нет, 0 — только когда годных нет совсем: округление этого не скрывает.
+  function keplerPct(n, total) {
+    if (!total) return null;
+    var p = Math.round(n / total * 100);
+    return n < total && p > 99 ? 99 : (n > 0 && p < 1 ? 1 : p);
+  }
+
+  // errPct пуст, когда сравнивать нечего: вес неизвестен, нормы нет или показания весов отвергнуты правкой в ведомости.
+  function keplerMeasuredDelivery(badScales, delivery) {
+    return !badScales && !delivery.approx && delivery.errPct !== null;
+  }
+
+  // Составу из замеса со сбоем весов не верим ни в показателе дозировки, ни в доске смен.
+  function keplerComps(batch) { return batch.hasSensorIssue ? [] : batch.components; }
+
+  function keplerBatchViolations(entry, deliveries, components) {
+    var out = [];
+    var add = function (code, level, text) { out.push({ code: code, level: level, text: text }); };
+    if (entry.bad) {
+      add('SCALES', 'bad', 'Весы ошиблись: загружено ' + diagKg(entry.loadKg) + ' кг, выгружено ' + diagKg(entry.unlKg) + ' кг');
+    } else {
+      if (entry.kind === 'check') {
+        add('CHECK', 'warn', 'Выгружено ' + fmt(entry.unlKg / entry.loadKg * 100, 1) + ' % загруженного (' + diagKg(entry.unlKg) + ' из ' + diagKg(entry.loadKg) + ' кг)');
+      }
+      var overload = diagOverloadReason(entry.fill, 1);
+      if (overload) add('FILL', overload.level, overload.text);
+    }
+    deliveries.forEach(function (d) {
+      var diff = d.effKg - d.planKg;
+      if (keplerMeasuredDelivery(entry.bad, d) && diagPlanOutside(d.planKg, Math.abs(diff))) {
+        add('PLAN', 'bad', d.group + ': ' + (diff < 0 ? 'недодали ' : 'дали лишние ') + diagKg(Math.abs(diff)) +
+          ' кг. Дали ' + diagKg(d.effKg) + ' кг при норме ' + diagKg(d.planKg) + ' кг (' + signed(d.errPct, 1) + ' %)');
+      }
+      var shift = diagShiftReason(d.shiftMin, d.slot, d.planSlotsCount, d.time);
+      if (shift) add(shift.code, shift.level, d.group + ': ' + shift.text);
+    });
+    components.forEach(function (c) {
+      if (Math.abs(c.errPct) > c.tol) {
+        add('COMP', 'warn', c.name + ': отклонение ' + signed(c.errPct, 1) + ' % (' + signed(c.diff, 1) + ' кг), допуск ±' + fmt(c.tol, 1) + ' %');
+      }
+    });
+    return out.sort(function (a, b) { return DIAG_RANK[a.level] - DIAG_RANK[b.level] || KEPLER_VIOL_ORDER.indexOf(a.code) - KEPLER_VIOL_ORDER.indexOf(b.code); });
+  }
+
+  var KEPLER_VIOL_ORDER = ['SCALES', 'CHECK', 'PLAN', 'FILL', 'SHIFT', 'COMP'];
+
+  // Номер замеса в отчёте: по нему идёт порядок замесов, а значит и то, чей миксер показывает клетка за день.
+  function diagBatchId(batch, date, i) { return String(batch.pid || date + '#' + i); }
+
+  function analyzeKeplerPeriod(keplerDaysRaw, sessionsRaw, intakesRaw, st, opts, context) {
     var cfg = st || defaults();
     var o = opts || {};
     var daysN = (o.days === 7 || o.days === 30) ? o.days : 14;
     var crewMap = shiftCrewMap(o.shifts, cfg);
-    var kgMap = cfg.keplerGroups || {};
-    var fSched = cfg.feedingSchedule || {};
     var keplerList = (keplerDaysRaw || []).map(function (r) { return (r && r.data) ? r.data : r; }).filter(function (d) { return d && d.date; });
     var sessions = (sessionsRaw || []).map(function (r) { return (r && r.data) ? r.data : r; }).filter(function (d) { return d && d.date && (d.kind || 'TMR') === 'TMR'; });
     var intakes = (intakesRaw || []).map(function (r) { return (r && r.data) ? r.data : r; }).filter(function (d) { return d && d.date; });
@@ -2844,10 +3107,32 @@
     var dateSet = {};
     dates.forEach(function (d) { dateSet[d] = true; });
 
+    var groupAllowed = keplerReportGroups(cfg);
+    var groups = context ? context.groups : (cfg.groups || []).slice();
+    if (!context) {
+      intakes.concat(sessions).forEach(function (row) {
+        if (dateSet[row.date] && row.group && groups.indexOf(row.group) < 0) groups.push(row.group);
+      });
+      groups = groups.filter(groupAllowed);
+      var events = (o.events || []).map(function (row) { return row && row.data ? row.data : row; }).filter(Boolean);
+      context = diagFeedContext(keplerList, cfg, groups, intakes, events, o.today || o.todayIso || '');
+    }
+    var kDayMap = {};
+    var incompleteSet = new Set(keplerList.filter(function (d) { return d.incomplete; }).map(function (d) { return d.date; }));
+    var incompleteDates = dates.filter(function (d) { return incompleteSet.has(d); });
+    keplerList.forEach(function (d) { if (dateSet[d.date] && !d.incomplete) kDayMap[d.date] = d; });
+    // В «Кормоцехе» есть и группы, известные только по Kepler; в клетки «Диагностики» они не идут.
+    var reportGroups = groups.slice();
+    Object.keys(context.model).forEach(function (d) {
+      Object.keys(context.model[d].feeds).forEach(function (g) {
+        if (reportGroups.indexOf(g) < 0) reportGroups.push(g);
+      });
+    });
+
     // Карта просевов TMR по (date|group) и (date|mixer) для ср. CV и атрибуции смены
     var siftByDM = {}, siftByDG = {};
     sessions.forEach(function (s) {
-      if (!dateSet[s.date]) return;
+      if (!dateSet[s.date] || (s.group && !groupAllowed(s.group))) return;
       var sc = sessionCalc(s, cfg);
       if (sc.n <= 0) return;
       if (s.mixer) {
@@ -2862,82 +3147,14 @@
       }
     });
 
-    var resolveLocal = function (gid, kn, gRaw) {
-      var rec = gid ? kgMap[String(gid)] : null;
-      if (rec && typeof rec === 'object') {
-        if (rec.enabled === false) return '';
-        return String(rec.localGroup || gRaw || kn || '').trim();
-      }
-      if (kn && isKeplerWarehouseName(kn)) return '';
-      return String(gRaw || kn || '').trim();
-    };
-
-    // Сбор базовых окон кормления по каждой группе (от 1 до 4 слотов)
-    var slotObsByGrp = {}, mealCountsByGrp = {};
-    var kDayMap = {};
-    var extractGrpFactMins = function (g) {
-      if (g && Array.isArray(g.times) && g.times.length) {
-        return g.times.map(parseHmMin).filter(isNum).sort(function (a, b) { return a - b; });
-      }
-      return [g && g.t1, g && g.t2].map(parseHmMin).filter(isNum).sort(function (a, b) { return a - b; });
-    };
-    keplerList.forEach(function (d) {
-      if (!dateSet[d.date]) return;
-      kDayMap[d.date] = d;
-      (d.groups || []).forEach(function (g) {
-        var loc = resolveLocal(g.gid, g.kn, g.g);
-        if (!loc) return;
-        var fms = extractGrpFactMins(g);
-        if (!fms.length) return;
-        if (!slotObsByGrp[loc]) slotObsByGrp[loc] = [];
-        for (var si = 0; si < Math.min(4, fms.length); si++) {
-          if (!slotObsByGrp[loc][si]) slotObsByGrp[loc][si] = [];
-          slotObsByGrp[loc][si].push(fms[si]);
-        }
-        (mealCountsByGrp[loc] = mealCountsByGrp[loc] || []).push(Math.min(4, fms.length));
-      });
-    });
-
-    var baselineByGrp = {};
-    Object.keys(slotObsByGrp).concat(Object.keys(fSched)).forEach(function (loc) {
-      if (baselineByGrp[loc]) return;
-      var custom = Array.isArray(fSched[loc]) ? fSched[loc].map(parseHmMin).filter(isNum).sort(function (a, b) { return a - b; }).slice(0, 4) : [];
-      var histSlots = (slotObsByGrp[loc] || []).map(function (arr) { return arr && arr.length ? Math.round(medianNum(arr)) : null; }).filter(isNum);
-      var mArr = mealCountsByGrp[loc] || [];
-      var bMeals = custom.length ? custom.length : (mArr.length ? Math.max(1, Math.min(4, Math.round(medianNum(mArr)))) : Math.max(1, histSlots.length));
-      var planMins = custom.length ? custom : histSlots.slice(0, bMeals);
-      baselineByGrp[loc] = {
-        t1Min: isNum(planMins[0]) ? planMins[0] : null,
-        t2Min: isNum(planMins[1]) ? planMins[1] : null,
-        planMins: planMins,
-        meals: Math.max(1, planMins.length || bMeals),
-        isCustom: custom.length > 0
-      };
-    });
-
     var batches = [];
     var hasCompsAny = false;
-    var todayNowIso = o.todayIso || '';
-    var todayNowMin = isNum(o.nowMin) ? o.nowMin : null;
     dates.forEach(function (dIso) {
-      var kd = kDayMap[dIso];
-      if (!kd) return;
-      var kGrpSections = {};
-      (kd.groups || []).forEach(function (g) {
-        var loc = resolveLocal(g.gid, g.kn, g.g);
-        if (!loc) return;
-        if (!kGrpSections[loc]) kGrpSections[loc] = [];
-        kGrpSections[loc].push(g);
-      });
-      Object.keys(kGrpSections).forEach(function (loc) {
-        kGrpSections[loc].sort(function (a, b) {
-          return String(a.gid || '').localeCompare(String(b.gid || '')) ||
-            String(a.kn || a.g || '').localeCompare(String(b.kn || b.g || ''), 'ru');
-        });
-      });
-
-      (kd.batches || []).forEach(function (b) {
-        var mx = localMixer(b.mx, cfg) || 'Миксер';
+      var day = context.model[dIso];
+      if (!day) return;
+      day.batches.forEach(function (entry, i) {
+        if (!entry.recips.length) return;
+        var b = entry.source, mx = entry.mixer;
         var op = String(b.op || '').trim();
         var opSrc = b.opSrc || (op ? 'kepler' : '');
         var dmHits = siftByDM[dIso + '|' + mixerKey(mx)] || [];
@@ -2947,64 +3164,21 @@
         if (!op && cfg.shiftMap && cfg.shiftMap[dIso]) { op = String(cfg.shiftMap[dIso]); opSrc = 'shift'; }
         if (!op) { op = 'Смена ' + dIso.slice(8); opSrc = 'date'; }
 
-        var grps = (b.grps || []).map(function (dl) {
-          var loc = resolveLocal(dl.gid, dl.kn, dl.g) || String(dl.g || dl.kn || '');
-          var secs = kGrpSections[loc] || [];
-          var matchedSec = (dl.gid && secs.filter(function (s0) { return String(s0.gid || '') === String(dl.gid); })[0]) || secs[0] || null;
-          var checkSecs = matchedSec && secs.length <= 1 ? [matchedSec] : (secs.length ? secs : (matchedSec ? [matchedSec] : []));
-          var base = baselineByGrp[loc] || {};
-          var planMins = Array.isArray(base.planMins) ? base.planMins : [];
-          var d1 = 0, d2 = 0, missedSlots = 0, maxDelayAbsGrp = 0, worstSignedGrp = 0;
-          var schedOnTime = true, hasSchedEval = false;
-          var primaryInfo = matchedSec || {};
-          var t1Fact = primaryInfo.t1 || dl.t || b.t1 || '';
-          var t2Fact = primaryInfo.t2 || '';
-
-          if (planMins.length && checkSecs.length) {
-            hasSchedEval = true;
-            checkSecs.forEach(function (secInfo) {
-              var fms = extractGrpFactMins(secInfo);
-              if (!fms.length && (dl.t || b.t1)) {
-                var fbM = parseHmMin(dl.t || b.t1);
-                if (isNum(fbM)) fms = [fbM];
-              }
-              var ms = matchScheduleSlots(planMins, fms, {
-                isToday: Boolean(todayNowIso && dIso === todayNowIso),
-                nowMin: todayNowMin
-              });
-              if (ms) {
-                if (ms.missedCount > 0) missedSlots = Math.max(missedSlots, ms.missedCount);
-                if (!ms.onTime) schedOnTime = false;
-                if (ms.maxAbsDelay > maxDelayAbsGrp) maxDelayAbsGrp = ms.maxAbsDelay;
-                if (Math.abs(ms.worstSignedDelay) > Math.abs(worstSignedGrp)) worstSignedGrp = ms.worstSignedDelay;
-                if (ms.slots[0] && ms.slots[0].status === 'matched' && Math.abs(ms.slots[0].delayMin) >= Math.abs(d1)) {
-                  d1 = ms.slots[0].delayMin;
-                }
-                if (ms.slots[1] && ms.slots[1].status === 'matched' && Math.abs(ms.slots[1].delayMin) >= Math.abs(d2)) {
-                  d2 = ms.slots[1].delayMin;
-                }
-              }
-            });
-          } else {
-            d1 = (t1Fact && isNum(base.t1Min)) ? hmDiffSigned(parseHmMin(t1Fact), base.t1Min) : 0;
-            d2 = (t2Fact && isNum(base.t2Min)) ? hmDiffSigned(parseHmMin(t2Fact), base.t2Min) : 0;
-            if ((base.meals || 1) >= 2 && !t2Fact) missedSlots = 1;
-            maxDelayAbsGrp = Math.max(Math.abs(d1), Math.abs(d2));
-            schedOnTime = missedSlots === 0 && maxDelayAbsGrp <= 30;
-            hasSchedEval = Boolean(t1Fact || missedSlots > 0);
-          }
-
-          var missed2 = missedSlots > 0;
-          var gPlan = isNum(dl.planKg) && dl.planKg > 0 ? dl.planKg : null;
-          var errPct = (gPlan && isNum(dl.effKg)) ? Math.round(((dl.effKg / gPlan) - 1) * 1000) / 10 : null;
+        var grps = entry.recips.map(function (r) {
+          var daily = diagDailyFeed(context, r.group, dIso);
+          var f = daily.feed, shift = daily.shifts[r.slot], times = f.usualTimes;
+          var known = r.kg !== null;
+          // Весы под вопросом, а раздачу за день исправили в ведомости: их показание — не недодача
+          var rejected = entry.kind === 'check' && f.manual;
+          var errPct = known && !rejected && r.planKg > 0 ? (r.kg - r.planKg) / r.planKg * 100 : null;
           return {
-            gid: dl.gid || '', group: loc, rawKg: dl.rawKg || 0, effKg: dl.effKg || 0,
-            planKg: gPlan, errPct: errPct, estimated: Boolean(dl.est),
-            t1Plan: fmtHmMin(base.t1Min), t1Fact: t1Fact, delayT1: d1,
-            t2Plan: fmtHmMin(base.t2Min), t2Fact: t2Fact, delayT2: d2,
-            missedT2: missed2, missedSlots: missedSlots, planSlotsCount: planMins.length || (base.meals || 1),
-            onTime: schedOnTime, hasSchedEval: hasSchedEval, maxDelayAbs: maxDelayAbsGrp,
-            schedSource: base.isCustom ? 'custom' : 'history'
+            group: r.group, effKg: r.kg, keplerKg: r.keplerKg,
+            planKg: r.planKg || null, errPct: isNum(errPct) ? Math.round(errPct * 10) / 10 : null,
+            unknown: !known, approx: known && r.est,
+            time: fmtHmMin(r.at), usualTime: times[r.slot] || '', shiftMin: isNum(shift) ? shift : null,
+            slot: r.slot,
+            missedSlots: diagHas(daily.reasons, 'MISSED') ? f.usualN - f.n : 0, planSlotsCount: f.usualN,
+            onTime: isNum(shift) && !diagShiftLevel(shift), hasSchedEval: isNum(shift)
           };
         });
 
@@ -3024,33 +3198,16 @@
         }) : [];
         if (comps.length) hasCompsAny = true;
 
-        var loadKg = b.loadKg || 0;
-        var unlKg = isNum(b.unlKg) ? b.unlKg : (b.effUnlKg || 0);
-        var residKg = loadKg > 0 ? Math.round((unlKg - loadKg) * 10) / 10 : null;
-        var residPct = (loadKg > 0 && isNum(residKg)) ? Math.round((residKg / loadKg) * 1000) / 10 : null;
-        var worstD1 = 0, worstD2 = 0, anyMissed2 = false, maxMissedSlots = 0, allGrpsOnTime = true, anySchedEval = false;
-        grps.forEach(function (dg) {
-          if (Math.abs(dg.delayT1) > Math.abs(worstD1)) worstD1 = dg.delayT1;
-          if (Math.abs(dg.delayT2) > Math.abs(worstD2)) worstD2 = dg.delayT2;
-          if (dg.missedT2) anyMissed2 = true;
-          if ((dg.missedSlots || 0) > maxMissedSlots) maxMissedSlots = dg.missedSlots;
-          if (dg.hasSchedEval) anySchedEval = true;
-          if (dg.hasSchedEval && !dg.onTime) allGrpsOnTime = false;
-        });
         batches.push({
-          id: b.pid, date: dIso, mixer: mx, oper: op, opSrc: opSrc,
+          id: diagBatchId(b, dIso, i), date: dIso, mixer: mx, oper: op, opSrc: opSrc,
           groupLabel: grps.map(function (x) { return x.group; }).join(' + ') || '—',
           sharedCount: grps.length,
-          loadKg: loadKg, unlKg: unlKg, effUnlKg: b.effUnlKg || unlKg,
-          planKg: isNum(b.planKg) ? b.planKg : null,
-          residualKg: residKg, residualPct: residPct,
-          fillPct: isNum(b.fill) ? b.fill : null,
-          mixMin: isNum(b.mixMin) ? b.mixMin : null,
-          t0: b.t0 || '', t1: b.t1 || '', t2: b.t2 || '',
-          delayT1: worstD1, delayT2: worstD2, missedT2: anyMissed2, missedSlots: maxMissedSlots,
-          onTime: anySchedEval ? allGrpsOnTime : (Math.abs(worstD1) <= 30 && Math.abs(worstD2) <= 30 && !anyMissed2),
-          zeroCnt: b.zeroCnt || 0, issCnt: b.iss || 0,
-          hasSensorIssue: (b.zeroCnt || 0) > 0 || (b.iss || 0) > 0,
+          loadKg: entry.loadKg, unlKg: entry.unlKg,
+          effUnlKg: grps.reduce(function (sum, dl) { return sum + dl.effKg; }, 0),
+          planKg: grps.reduce(function (sum, dl) { return sum + (dl.planKg || 0); }, 0) || null,
+          fillPct: entry.fill, mixMin: entry.mixMin, t1: b.t1 || '',
+          weightKind: entry.kind, hasSensorIssue: entry.bad,
+          viol: keplerBatchViolations(entry, grps, comps),
           cv: isNum(avgCv) ? Math.round(avgCv * 10) / 10 : null,
           deliveries: grps, components: comps
         });
@@ -3058,11 +3215,13 @@
     });
 
     // Fallback: если keplerDays ещё не подтянуты, собираем сводку по имеющимся intake + session с миксерами
-    var fallbackFromIntake = !batches.length;
+    var fallbackFromIntake = !dates.some(function (d) {
+      return kDayMap[d] && (kDayMap[d].batches || []).length;
+    });
     if (fallbackFromIntake) {
       var seenFB = {};
       intakes.forEach(function (rw) {
-        if (!dateSet[rw.date] || !rw.mixer) return;
+        if (!dateSet[rw.date] || !rw.mixer || !groupAllowed(rw.group)) return;
         var keyFB = rw.date + '|' + rw.mixer + '|' + rw.group;
         if (seenFB[keyFB]) return;
         seenFB[keyFB] = true;
@@ -3079,12 +3238,15 @@
           oper: op, opSrc: planOpFb ? 'plan' : (op !== '—' ? 'sift' : ''),
           groupLabel: rw.group, sharedCount: 1,
           loadKg: rw.batchKg || rw.fed || 0, unlKg: rw.fed || 0, effUnlKg: rw.fed || 0, planKg: null,
-          residualKg: null, residualPct: null, fillPct: isNum(rw.mixerFillPct) ? rw.mixerFillPct : null,
-          mixMin: null, t0: '', t1: '', t2: '', delayT1: 0, delayT2: 0, missedT2: false,
-          zeroCnt: rw.fedEstimated ? 1 : 0, issCnt: 0, hasSensorIssue: Boolean(rw.fedEstimated),
+          fillPct: isNum(rw.mixerFillPct) ? rw.mixerFillPct : null,
+          mixMin: null, t1: '', hasSensorIssue: Boolean(rw.fedEstimated),
           cv: (dmH[0] && isNum(dmH[0].c.worst)) ? Math.round(dmH[0].c.worst * 10) / 10 : null,
-          deliveries: [{ group: rw.group, rawKg: rw.fed || 0, effKg: rw.fed || 0, planKg: null, errPct: null, estimated: Boolean(rw.fedEstimated) }],
-          components: []
+          deliveries: [{
+            group: rw.group, effKg: rw.fed || 0, planKg: null, errPct: null,
+            approx: Boolean(rw.fedEstimated), unknown: false,
+            time: '', usualTime: '', shiftMin: null, slot: null
+          }],
+          components: [], viol: [], weightKind: null
         });
       });
     }
@@ -3099,33 +3261,45 @@
     }).sort(function (a, b) { return b.date.localeCompare(a.date) || b.id.localeCompare(a.id); });
 
     var compTot = 0, compOk = 0, delivTot = 0, delivOk = 0, delivAbs = 0;
-    var schedTot = 0, schedOk = 0, maxDelay = 0, missedCnt = 0;
-    var fillTot = 0, fillOk = 0, fillOver = 0, fillLow = 0;
-    var residTot = 0, residOk = 0, sensorCnt = 0;
-    var compMap = {}, grpPlanMap = {}, daySchedMap = {}, boardOper = {}, boardMixer = {}, boardCrew = {}, boardShift = {};
+    var schedTot = 0, schedOk = 0, maxDelay = 0, missedCnt = 0, missedNone = 0;
+    var fillTot = 0, fillSum = 0, fillOver = 0, sensorCnt = 0, checkCnt = 0;
+    var compMap = {}, grpPlanMap = {}, daySchedMap = {}, selectedFeeds = {};
+    var boardOper = {}, boardMixer = {}, boardCrew = {}, boardShift = {};
+
+    var scheduleDay = function (date) {
+      return daySchedMap[date] || (daySchedMap[date] = {
+        date: date, delayT1: 0, delayT2: 0, groupT1: '', groupT2: '', missedT2: false, missedT2Groups: []
+      });
+    };
 
     var updBoard = function (map, key, b) {
       if (!map[key]) {
         map[key] = {
-          key: key, date: b.date, mixer: b.mixer || '—', oper: b.oper || '—', opSrc: b.opSrc || '', days: {}, kg: 0,
-          n: 0, mOk: 0, mTot: 0, fillOk: 0, fillTot: 0, fillSum: 0, schOk: 0, schTot: 0, cvSum: 0, cvCnt: 0, residOk: 0, residTot: 0, missed: 0, sensor: 0
+          key: key, date: b.date, mixer: b.mixer || '—', oper: b.oper || '—', days: {}, kg: 0,
+          n: 0, compOk: 0, compTot: 0, delivOk: 0, delivTot: 0, fillTot: 0, fillSum: 0,
+          schOk: 0, schTot: 0, schBad: 0, cvSum: 0, cvCnt: 0, missed: {}, sensor: 0, unknown: 0
         };
       }
       var r = map[key];
       r.n++;
       r.days[b.date] = true;
       r.kg += b.effUnlKg || 0;
-      if (b.missedT2) r.missed++;
       if (b.hasSensorIssue) r.sensor++;
-      if (isNum(b.fillPct)) { r.fillTot++; r.fillSum += b.fillPct; if (b.fillPct >= 40 && b.fillPct <= 85) r.fillOk++; }
-      if (b.t1 || b.missedT2) { r.schTot++; if (b.onTime !== undefined ? b.onTime : (Math.abs(b.delayT1) <= 30 && Math.abs(b.delayT2) <= 30 && !b.missedT2)) r.schOk++; }
-      if (isNum(b.residualPct)) { r.residTot++; if (Math.abs(b.residualPct) <= 2.0) r.residOk++; }
-      if (isNum(b.cv)) { r.cvSum += b.cv; r.cvCnt++; }
-      if (activeTier === 'B') {
-        b.components.forEach(function (c) { r.mTot++; if (Math.abs(c.errPct) <= c.tol) r.mOk++; });
-      } else {
-        b.deliveries.forEach(function (dl) { if (isNum(dl.errPct)) { r.mTot++; if (Math.abs(dl.errPct) <= 3.0) r.mOk++; } });
+      if ((!b.hasSensorIssue || fallbackFromIntake) && isNum(b.fillPct)) {
+        r.fillTot++;
+        r.fillSum += b.fillPct;
       }
+      if (isNum(b.cv)) { r.cvSum += b.cv; r.cvCnt++; }
+      b.deliveries.forEach(function (dl) {
+        if (dl.missedSlots) r.missed[dl.group + '|' + b.date] = true;
+        if (dl.unknown) r.unknown++;
+        if (dl.hasSchedEval) { r.schTot++; if (dl.onTime) r.schOk++; if (diagShiftLevel(dl.shiftMin) === 'bad') r.schBad++; }
+        if (keplerMeasuredDelivery(b.hasSensorIssue, dl)) {
+          r.delivTot++;
+          if (!diagPlanOutside(dl.planKg, Math.abs(dl.effKg - dl.planKg))) r.delivOk++;
+        }
+      });
+      keplerComps(b).forEach(function (c) { r.compTot++; if (Math.abs(c.errPct) <= c.tol) r.compOk++; });
     };
 
     batches.forEach(function (b) {
@@ -3138,37 +3312,43 @@
     });
 
     filtered.forEach(function (b) {
-      if (isNum(b.fillPct)) {
+      if ((!b.hasSensorIssue || fallbackFromIntake) && isNum(b.fillPct)) {
         fillTot++;
-        if (b.fillPct >= 40 && b.fillPct <= 85) fillOk++;
-        else if (b.fillPct > 85) fillOver++;
-        else fillLow++;
+        fillSum += b.fillPct;
+        if (diagOverloadReason(b.fillPct, 1)) fillOver++;
       }
-      if (b.t1 || b.missedT2) {
-        schedTot++;
-        if (b.onTime !== undefined ? b.onTime : (Math.abs(b.delayT1) <= 30 && Math.abs(b.delayT2) <= 30 && !b.missedT2)) schedOk++;
-        if (Math.abs(b.delayT1) > Math.abs(maxDelay)) maxDelay = b.delayT1;
-        if (Math.abs(b.delayT2) > Math.abs(maxDelay)) maxDelay = b.delayT2;
-        if (b.missedT2) missedCnt++;
-        var prevS = daySchedMap[b.date];
-        if (!prevS || b.missedT2 || Math.abs(b.delayT1) > Math.abs(prevS.delayT1)) daySchedMap[b.date] = b;
-      }
-      if (isNum(b.residualPct)) { residTot++; if (Math.abs(b.residualPct) <= 2.0) residOk++; }
       if (b.hasSensorIssue) sensorCnt++;
+      if (b.weightKind === 'check') checkCnt++;
       b.deliveries.forEach(function (dl) {
-        if (isNum(dl.errPct)) {
-          delivTot++;
-          if (Math.abs(dl.errPct) <= 3.0) delivOk++;
-          delivAbs += Math.abs(dl.errPct);
+        selectedFeeds[dl.group + '|' + b.date] = true;
+        if (dl.hasSchedEval) {
+          schedTot++;
+          if (dl.onTime) schedOk++;
+          if (Math.abs(dl.shiftMin) > Math.abs(maxDelay)) maxDelay = dl.shiftMin;
+          var point = scheduleDay(b.date);
+          if (dl.slot === 0 && (!point.groupT1 || Math.abs(dl.shiftMin) > Math.abs(point.delayT1))) {
+            point.delayT1 = dl.shiftMin;
+            point.groupT1 = dl.group;
+          }
+          if (dl.slot === 1 && (!point.groupT2 || Math.abs(dl.shiftMin) > Math.abs(point.delayT2))) {
+            point.delayT2 = dl.shiftMin;
+            point.groupT2 = dl.group;
+          }
         }
-        if (dl.group && isNum(dl.planKg) && dl.planKg > 0) {
-          var gp = grpPlanMap[dl.group] || (grpPlanMap[dl.group] = { group: dl.group, plan: 0, fact: 0, zeroBugs: 0 });
-          gp.plan += dl.planKg;
-          gp.fact += dl.effKg;
-          if (dl.estimated) gp.zeroBugs++;
+        if (keplerMeasuredDelivery(b.hasSensorIssue, dl)) {
+          var diff = Math.abs(dl.effKg - dl.planKg);
+          delivTot++;
+          if (!diagPlanOutside(dl.planKg, diff)) delivOk++;
+          delivAbs += diff / dl.planKg * 100;
+        }
+        if (!fallbackFromIntake && (b.hasSensorIssue || dl.planKg > 0)) {
+          var gp = grpPlanMap[dl.group] || (grpPlanMap[dl.group] = { group: dl.group, plan: 0, fact: 0, unmeasured: 0 });
+          // Сюда же раздача, чьё показание весов отвергнуто правкой в ведомости: сравнивать с нормой нечего
+          if (b.hasSensorIssue || dl.errPct === null) gp.unmeasured++;
+          else { gp.plan += dl.planKg; gp.fact += dl.effKg; }
         }
       });
-      b.components.forEach(function (c) {
+      keplerComps(b).forEach(function (c) {
         compTot++;
         if (Math.abs(c.errPct) <= c.tol) compOk++;
         var cs = compMap[c.name] || (compMap[c.name] = { name: c.name, tol: c.tol, errs: [], diffKg: 0 });
@@ -3177,18 +3357,34 @@
       });
     });
 
+    var limited = (o.oper && o.oper !== 'all') || (o.mixer && o.mixer !== 'all');
+    dates.forEach(function (d) {
+      if ((o.date && o.date !== d) || !context.model[d]) return;
+      reportGroups.forEach(function (g) {
+        if (!groupAllowed(g) || (limited && !selectedFeeds[g + '|' + d])) return;
+        var daily = diagDailyFeed(context, g, d), f = daily.feed;
+        if (!diagHas(daily.reasons, 'MISSED')) return;
+        missedCnt++;
+        if (!f.n) missedNone++;   // корм не привезли ни разу: у такого пропуска нет ни замеса, ни смены
+        if (f.usualN >= 2 && f.n < 2) {
+          var point = scheduleDay(d);
+          point.missedT2 = true;
+          point.missedT2Groups.push(g);
+        }
+      });
+    });
+
     var finishBoard = function (m) {
       return Object.keys(m).map(function (k) {
         var r = m[k];
         return {
           key: r.key, n: r.n,
-          date: r.date, mixer: r.mixer, oper: r.oper, opSrc: r.opSrc,
-          shifts: Object.keys(r.days).length, kg: Math.round(r.kg), missed: r.missed, sensor: r.sensor,
+          date: r.date, mixer: r.mixer, oper: r.oper,
+          shifts: Object.keys(r.days).length, kg: Math.round(r.kg), missed: Object.keys(r.missed).length, sensor: r.sensor,
+          shiftedCount: r.schTot - r.schOk, shiftedBad: r.schBad, unknownCount: r.unknown,
           avgFill: r.fillTot ? Math.round(r.fillSum / r.fillTot) : null,
-          accPct: r.mTot ? Math.round(r.mOk / r.mTot * 100) : null,
-          fillPct: r.fillTot ? Math.round(r.fillOk / r.fillTot * 100) : null,
-          schedPct: r.schTot ? Math.round(r.schOk / r.schTot * 100) : null,
-          residPct: r.residTot ? Math.round(r.residOk / r.residTot * 100) : null,
+          accPct: activeTier === 'B' ? keplerPct(r.compOk, r.compTot) : keplerPct(r.delivOk, r.delivTot),
+          delivOkPct: keplerPct(r.delivOk, r.delivTot),
           avgCv: r.cvCnt ? Math.round(r.cvSum / r.cvCnt * 10) / 10 : null
         };
       }).sort(function (a, b) { return b.n - a.n || String(a.key).localeCompare(String(b.key), 'ru'); });
@@ -3198,21 +3394,18 @@
     var missingDates = dates.filter(function (d) { return !kDayMap[d]; });
 
     return {
-      anchorDate: anchorDate, dates: dates, coveredDays: coveredDays, missingDates: missingDates,
-      hasKeplerDays: !fallbackFromIntake, fallbackFromIntake: fallbackFromIntake,
+      dates: dates, coveredDays: coveredDays, missingDates: missingDates, incompleteDates: incompleteDates, fallbackFromIntake: fallbackFromIntake,
       detectedTier: detectedTier, activeTier: activeTier,
       batches: filtered, totalBatchesAll: batches.length,
       sharedCount: filtered.filter(function (b) { return b.sharedCount > 1; }).length,
       kpis: {
-        compOkPct: compTot ? Math.round(compOk / compTot * 100) : null,
-        delivOkPct: delivTot ? Math.round(delivOk / delivTot * 100) : null,
+        compOkPct: keplerPct(compOk, compTot),
+        delivOkPct: keplerPct(delivOk, delivTot),
         delivAbsAvg: delivTot ? Math.round(delivAbs / delivTot * 10) / 10 : null,
-        schedOkPct: schedTot ? Math.round(schedOk / schedTot * 100) : null,
-        maxDelay: maxDelay, missedCount: missedCnt,
-        fillOkPct: fillTot ? Math.round(fillOk / fillTot * 100) : null,
-        fillOver: fillOver, fillLow: fillLow,
-        residOkPct: residTot ? Math.round(residOk / residTot * 100) : null,
-        sensorIssues: sensorCnt
+        schedOkPct: keplerPct(schedOk, schedTot),
+        maxDelay: maxDelay, missedCount: missedCnt, missedNone: missedNone,
+        avgFill: fillTot ? Math.round(fillSum / fillTot) : null, fillOver: fillOver,
+        sensorIssues: sensorCnt, checkCount: checkCnt, batchCount: fallbackFromIntake ? 0 : filtered.length
       },
       compStats: Object.keys(compMap).map(function (k) {
         var cs = compMap[k];
@@ -3224,7 +3417,7 @@
           group: gp.group, plan: Math.round(gp.plan), fact: Math.round(gp.fact),
           diff: Math.round(gp.fact - gp.plan),
           errPct: gp.plan > 0 ? Math.round(((gp.fact / gp.plan) - 1) * 1000) / 10 : 0,
-          zeroBugs: gp.zeroBugs
+          unmeasured: gp.unmeasured
         };
       }).sort(function (a, b) { return Math.abs(b.errPct) - Math.abs(a.errPct); }),
       schedSeries: Object.keys(daySchedMap).sort().map(function (d) { return daySchedMap[d]; }),
@@ -3235,9 +3428,1082 @@
       }),
       boardShift: finishBoard(boardShift).sort(function (a, b) {
         return b.date.localeCompare(a.date) || a.mixer.localeCompare(b.mixer, 'ru');
-      }),
-      baselineByGrp: baselineByGrp
+      })
     };
+  }
+
+  // ---------- диагностика: раздача по замесам Kepler, обычное, причины клеток ----------
+  var DIAG_PAST_DAYS = 14;     // столько прошлых дней берём в «обычное»
+  var DIAG_MIN_DAYS = 4;       // меньше годных дней — «мало истории»
+  var DIAG_MOVED_PCT = 8;      // перевод коров: поголовье изменилось на столько процентов
+  var DIAG_LACT_DROP = 12;     // дойные и новотельные: «съели меньше» не строже этого порога, %
+  var DIAG_RANK = { bad: 0, warn: 1, info: 2 };
+  var DIAG_EPS = 1e-6;         // пороги сравниваются с точными значениями; допуск гасит только ошибку двоичной дроби
+  var DIAG_CODES = ['MISSED', 'FEWER', 'UNDERFED', 'LEFTOVERS', 'ATE_LESS', 'SHIFT', 'NORM_CUT', 'SIFT', 'WALK', 'MANURE', 'OVERLOAD',
+    'REF_RANGE', 'LONG_MIX', 'SCALES', 'UNKNOWN', 'CHECK', 'PART_DAY', 'MOVED', 'ZERO_REF', 'NO_DM', 'NO_REF', 'REF_SKIPPED', 'FEW_DAYS', 'HEADS'];
+
+  // Килограммы для текста: целое число с пробелами между тысячами.
+  function diagKg(x) { return String(Math.round(x)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0'); }
+  // Слово по числу: 1 замес, 2 замеса, 5 замесов.
+  function plural(n, one, few, many) {
+    var a = Math.abs(n) % 100, b = a % 10;
+    return a > 10 && a < 20 ? many : (b === 1 ? one : (b >= 2 && b <= 4 ? few : many));
+  }
+  // Минуты для текста: «2 ч 35 мин».
+  function diagDur(min) {
+    var m = Math.abs(Math.round(min)), h = Math.floor(m / 60), r = m % 60;
+    return (h ? h + ' ч' : '') + (h && r ? ' ' : '') + (r || !h ? r + ' мин' : '');
+  }
+  // Дата для текста: «22.12».
+  function diagDm(iso) { return ruDate(iso).slice(0, 5); }
+  // До десятых, в обе стороны одинаково.
+  function diagRound1(x) { return (x < 0 ? -1 : 1) * Math.round(Math.abs(x) * 10) / 10 || 0; }
+  function diagHas(list, code) { return list.some(function (r) { return r.code === code; }); }
+  // Причина клетки с этим кодом или null.
+  function diagReason(cell, code) {
+    return ((cell && cell.reasons) || []).filter(function (r) { return r.code === code; })[0] || null;
+  }
+
+  // Группа программы для получателя замеса Kepler. '' — склад или отключённая группа.
+  // Как в ведомости: правило из настроек главнее названия «Склад…».
+  function diagLocalGroup(dl, cfg) {
+    var rec = dl.gid ? (cfg.keplerGroups || {})[String(dl.gid)] : null;
+    if (rec && rec.enabled === false) return '';
+    var local = String((rec && rec.localGroup) || '').trim();
+    if (local) return local;
+    var kn = String(dl.kn || '').trim(), g = String(dl.g || '').trim(), group = g || kn;
+    if ([kn, rec && rec.name, group].some(isKeplerWarehouseName)) return rec ? matchKeplerGroupToLocal(kn, cfg.groups) : '';
+    if (g && kn && g !== kn) return g; // имя распознали ещё при сборке сводки
+    return matchKeplerGroupToLocal(group, cfg.groups) || group;
+  }
+
+  // Группы, между которыми нельзя выбрать получателя без явной привязки.
+  function diagAmbiguousGroups(dl, cfg) {
+    var rec = dl.gid ? (cfg.keplerGroups || {})[String(dl.gid)] : null;
+    if (rec && (rec.enabled === false || String(rec.localGroup || '').trim())) return [];
+    var kn = String(dl.kn || '').trim(), g = String(dl.g || '').trim(), name = kn || g;
+    if ((g && kn && g !== kn) || (!rec && isKeplerWarehouseName(name))) return [];
+    var hits = _keplerGroupCandidates(name, cfg.groups);
+    return hits.length > 1 ? hits : [];
+  }
+
+  // В ведомости и просевах нет gid. Если локальное имя общее у нескольких секций, достаточно одной включённой.
+  function keplerReportGroups(cfg) {
+    var rules = cfg.keplerGroups || {}, enabled = {}, disabled = {};
+    Object.keys(rules).forEach(function (gid) {
+      var rec = rules[gid];
+      if (!rec || typeof rec !== 'object') return;
+      var own = rec.localGroup || (isKeplerWarehouseName(rec.name) ? matchKeplerGroupToLocal(rec.name, cfg.groups) : rec.name);
+      var group = String(own || rec.name || '').trim();
+      if (group) (rec.enabled === false || !own ? disabled : enabled)[group] = true;
+    });
+    return function (group) { return Boolean(enabled[group]) || (!disabled[group] && !isKeplerWarehouseName(group)); };
+  }
+
+  // Правило весов для замеса. 'ok' — выгрузке верим; 'check' — выгружено 50–80 % загруженного, вес берём как есть;
+  // 'load' — весы выгрузки ошиблись, раздачу берём по загрузке; 'unknown' — загружено больше предела, раздача неизвестна.
+  function diagBatchKind(loadKg, unlKg, limitKg) {
+    if (!(loadKg > 0)) return 'ok';
+    if (loadKg > limitKg) return 'unknown';
+    if (unlKg > limitKg || unlKg * 2 < loadKg || unlKg * 10 > loadKg * 12) return 'load';
+    return unlKg * 10 <= loadKg * 8 ? 'check' : 'ok';
+  }
+
+  // Раздача группе по загрузке: её доля в норме замеса. null — нормы нет или вес расходится с ней больше чем на 20 %.
+  function diagLoadShare(loadKg, planKg, planSum, single) {
+    if (!(planKg > 0)) return null;
+    var kg = loadKg * (single ? 1 : planKg / planSum);
+    return Math.abs(kg - planKg) * 5 <= planKg + 1e-6 ? kg : null;
+  }
+
+  // Замесы фермы за день Kepler: миксер программы, правило весов, получатели — все группы фермы.
+  // Замес из одних складов и отключённых групп пропускаем. Время замеса — первая выгрузка, в минутах.
+  function diagDayBatches(kd, cfg) {
+    var out = [];
+    (kd.batches || []).forEach(function (b) {
+      var grps = b.grps || [], planSum = 0, planComplete = true, farm = false, byGroup = {}, recips = [];
+      var mixer = localMixer(b.mx, cfg) || 'Миксер', maxKg = mixerMaxKgFor(mixer, cfg);
+      var loadKg = b.loadKg || 0, unlKg = isNum(b.unlKg) ? b.unlKg : (b.effUnlKg || 0);
+      var kind = diagBatchKind(loadKg, unlKg, maxKg ? Math.round(maxKg * 105) / 100 : 20000);
+      var at = parseHmMin(b.t1), first = null;
+      grps.forEach(function (dl) {
+        var g = diagLocalGroup(dl, cfg), t = parseHmMin(dl.t), plan = dl.planKg > 0 ? dl.planKg : 0;
+        planSum += plan;
+        if (!plan) planComplete = false;
+        if (isNum(t) && (first === null || t < first)) first = t;
+        if (!g) return;
+        farm = true;
+        var r = byGroup[g];
+        if (!r) { r = byGroup[g] = { group: g, planKg: 0, kg: 0, keplerKg: 0, est: false, at: null, slot: null }; recips.push(r); }
+        r.planKg += plan;
+        r.kg += dl.effKg || 0;
+        r.keplerKg += dl.effKg || 0;
+        if (dl.est) r.est = true;
+        if (isNum(t) && (r.at === null || t < r.at)) r.at = t;
+      });
+      if (!farm) return;
+      if (!isNum(at)) at = first;
+      recips.forEach(function (r) {
+        if (!isNum(r.at)) r.at = at;
+        if (kind === 'unknown') r.kg = null;
+        if (kind !== 'load') return;
+        r.kg = diagLoadShare(loadKg, r.planKg, planSum, grps.length === 1);
+        r.est = r.kg !== null;
+        r.unverifiedSplit = r.est && !planComplete;
+      });
+      out.push({
+        source: b, mixer: mixer, loadKg: loadKg, unlKg: unlKg, kind: kind, bad: kind === 'load' || kind === 'unknown', at: at,
+        fill: isNum(b.fill) ? b.fill : null, mixMin: isNum(b.mixMin) ? b.mixMin : null, recips: recips
+      });
+    });
+    return out;
+  }
+
+  // Раздача групп за день: число раздач, времена, вес и норма. «Неизвестна» и «≈» достаются дню от любого замеса.
+  // fills — загрузка бункера только по замесам с исправными весами. keplerKg — вес по Kepler без поправок,
+  // suspect — есть замес, весам которого нельзя верить вполне: плохой или выгруженный на 50–80 %.
+  function diagDayFeeds(batches) {
+    var feeds = {}, timed = {};
+    batches.forEach(function (b) {
+      b.recips.forEach(function (r) {
+        var f = feeds[r.group] || (feeds[r.group] = {
+          badMixers: [],
+          n: 0, ats: [], kg: 0, keplerKg: 0, plan: 0, est: false, unknown: false, check: false, byLoad: false, manual: false, suspect: false,
+          fills: [], mixMin: null, part: false
+        });
+        f.n++;
+        if (isNum(r.at)) (timed[r.group] || (timed[r.group] = [])).push(r);
+        f.plan += r.planKg;
+        f.keplerKg += r.keplerKg;
+        if (b.kind !== 'ok') f.suspect = true;
+        if (r.kg === null) f.unknown = true; else f.kg += r.kg;
+        if (r.est) f.est = true;
+        if (b.kind === 'load' && r.kg !== null) f.byLoad = true;
+        if (r.unverifiedSplit) f.unverifiedSplit = true;
+        if (!b.bad && (r.est || r.kg <= 0)) f.estimatedDelivery = true;
+        if (b.kind === 'check') f.check = true;
+        if (!b.bad && isNum(b.fill)) f.fills.push(b.fill);
+        if (b.bad && f.badMixers.indexOf(b.mixer) < 0) f.badMixers.push(b.mixer);
+        if (isNum(b.mixMin) && (f.mixMin === null || b.mixMin > f.mixMin)) f.mixMin = b.mixMin;
+      });
+    });
+    Object.keys(timed).forEach(function (g) {
+      var recips = timed[g], feed = feeds[g];
+      recips.sort(function (a, b) { return a.at - b.at; });
+      feed.ats = recips.map(function (r, slot) {
+        if (recips.length === feed.n) r.slot = slot;
+        return r.at;
+      });
+    });
+    return feeds;
+  }
+
+  // Раздачи по всем дням Kepler: { дата: { batches, feeds } }. Для «обычного» нужны и дни до окна экрана.
+  function diagFeedModel(keplerDays, cfg) {
+    var model = {};
+    keplerDays.forEach(function (kd) {
+      var batches = diagDayBatches(kd, cfg);
+      if (!batches.length) return;
+      model[kd.date] = {
+        mixers: diagMixerDay(batches),
+        batches: batches, feeds: diagDayFeeds(batches)
+      };
+    });
+    return model;
+  }
+
+  // Весы ошибаются, и человек сам правит раздачу в ведомости: его вес главнее весов миксера и оценки.
+  // За пределами 60–140 % нормы это опечатка или ведомость, загруженная до второй раздачи.
+  function diagManualFeeds(model, rowByGD) {
+    Object.keys(model).forEach(function (d) {
+      var feeds = model[d].feeds;
+      Object.keys(feeds).forEach(function (g) {
+        var rec = feeds[g], row = rowByGD[g + '|' + d], kg = row ? row.fed : 0;
+        if (!(kg > 0)) return;
+        if (rec.plan > 0 && (kg * 5 < rec.plan * 3 - 1e-6 || kg * 5 > rec.plan * 7 + 1e-6)) return;
+        var explicit = Boolean(row && row.fedManual && !row.fedEstimated);
+        var apply = (explicit && (rec.suspect || rec.estimatedDelivery)) ||
+          (rec.suspect && Math.abs(kg - rec.keplerKg) * 50 > rec.keplerKg + 1e-6);
+        if (!apply) return;
+        rec.kg = kg;
+        rec.est = true;
+        rec.manual = true;
+        rec.unknown = false;
+        rec.byLoad = false;
+      });
+    });
+  }
+
+  // Раздача загружена не вся: день ещё идёт или загружен не полностью, раздач группе меньше обычного, а в ведомости
+  // не больше, чем по Kepler (до 2 % сверх). Исправленную вручную не трогаем. isOpen(дата) — идущий или неполный день,
+  // usualN(группа, дата) — обычное число раздач.
+  function diagPartFeeds(model, rowByGD, isOpen, usualN) {
+    Object.keys(model).filter(isOpen).forEach(function (d) {
+      var feeds = model[d].feeds;
+      Object.keys(feeds).forEach(function (g) {
+        var rec = feeds[g], row = rowByGD[g + '|' + d];
+        rec.part = !rec.manual && rec.n < usualN(g, d) && !(row && row.fed > rec.keplerKg * 1.02 + 1e-6);
+      });
+    });
+  }
+
+  function diagFeedContext(keplerDays, cfg, groups, intakes, events, today) {
+    var model = diagFeedModel(keplerDays.filter(function (d) { return !d.incomplete; }), cfg), rawByGD = {};
+    intakes.forEach(function (r) { if (r.group && r.date) rawByGD[r.group + '|' + r.date] = r; });
+    diagManualFeeds(model, rawByGD);
+    var headsAt = function (g, d) { var r = rawByGD[g + '|' + d]; return r && isNum(r.heads) ? r.heads : null; };
+    var moved = diagMovedDays(intakes, events), partial = diagPartialDays(model, today);
+    var pastByDay = {}, usualByGD = {}, dailyByGD = {};
+    var pastOf = function (d) { return pastByDay[d] || (pastByDay[d] = diagPastDays(model, partial, d)); };
+    var isOpen = function (d) { return d === today || Boolean(partial[d]); };
+    var usualOf = function (g, d) {
+      var key = g + '|' + d;
+      return usualByGD[key] || (usualByGD[key] = diagUsualFeed(g, pastOf(d), model, headsAt, moved.at, cfg));
+    };
+    diagPartFeeds(model, rawByGD, isOpen, function (g, d) { return usualOf(g, d).n; });
+    return {
+      model: model, groups: groups, rawByGD: rawByGD, headsAt: headsAt, moved: moved, partial: partial,
+      pastOf: pastOf, isOpen: isOpen, usualOf: usualOf, dailyByGD: dailyByGD
+    };
+  }
+
+  // Обычная раздача, сдвиги и пропуски группы за день для обоих экранов.
+  function diagDailyFeed(context, g, date) {
+    var key = g + '|' + date;
+    if (context.dailyByGD[key]) return context.dailyByGD[key];
+    var row = context.rawByGD[key] || {}, day = context.model[date], open = context.isOpen(date);
+    var rec = day && day.feeds[g], usual = null, feed = null, shifts = [];
+    if (rec) {
+      feed = diagCellFeed(rec, row.heads);
+      usual = context.usualOf(g, date);
+      diagFeedUsual(feed, usual);
+      if (!open) shifts = diagFeedShift(feed, rec, usual);
+    } else if (day && !open && !context.moved.at(g, date) && !(row.fed > 0) && row.heads !== 0 &&
+        diagNoFeedDay(g, context.pastOf(date), context.model)) {
+      feed = diagCellFeed({ n: 0, ats: [], kg: 0, plan: 0, est: false, unknown: false, check: false, byLoad: false, manual: false }, null);
+      usual = context.usualOf(g, date);
+      diagFeedUsual(feed, usual);
+    }
+    return (context.dailyByGD[key] = { feed: feed, usual: usual, shifts: shifts, reasons: diagCountReasons(feed, open) });
+  }
+
+  // Строки ведомости для расчёта потребления: раздача «≈» заменяет fed, день с неизвестной или загруженной не вся
+  // раздачей в расчёт не идёт.
+  function diagIntakeRows(rows, model) {
+    var out = [];
+    rows.forEach(function (r) {
+      var rec = model[r.date] ? model[r.date].feeds[r.group] : null;
+      if (!rec) out.push(r);
+      else if (!rec.unknown && !rec.part) out.push(rec.est ? Object.assign({}, r, { fed: rec.kg }) : r);
+    });
+    return out;
+  }
+
+  /* Потребление с тем же весом раздачи, что в «Диагностике»: по расчёту на каждую строку ведомости, в том же порядке.
+     Записи — сами данные или { data }. Исходные строки не меняются: у исправленной раздачи в c.row новая строка.
+     c.fix — что с весом раздачи: null или { kind, was, kg, n, usualN, today }. was — кг в ведомости, kg — по модели раздач:
+       'load' — весы выгрузки ошиблись, вес взят по загрузке; 'est' — вес оценён; 'manual' — исправлен вручную в ведомости;
+       'unknown' — раздача неизвестна; 'part' — раздачи загружены не все; 'bad' — с исправленным весом строка не считается.
+     У трёх последних видов c.noFeed: потребления нет, и в средние соседних дней такой день не входит.
+     c.moved — был ли в этот день перевод коров ('' | 'prev' | 'range' | 'event', как в diagMovedDays), c.prevHeads —
+     поголовье прошлой записи ведомости или null. */
+  function intakeFixed(rows, keplerDays, st, events, today) {
+    var cfg = st || defaults(), bare = function (r) { return (r && r.data) ? r.data : r; };
+    var list = (rows || []).map(function (r) { return bare(r) || {}; });
+    var days = (keplerDays || []).map(bare).filter(function (d) { return d && d.date; });
+    var evs = (events || []).map(bare).filter(function (d) { return d && d.date && d.title; });
+    var dayCount = new Map(), incompleteGroups = new Set(), ambiguousGroups = new Set();
+    days.forEach(function (d) { dayCount.set(d.date, (dayCount.get(d.date) || 0) + 1); });
+    var complete = function (d) { return !d.incomplete && dayCount.get(d.date) === 1; };
+    var context = diagFeedContext(days.filter(complete), cfg, cfg.groups || [], list, evs, today || ''), model = context.model;
+    days.forEach(function (d) {
+      var feeds = model[d.date] && model[d.date].feeds;
+      var recipients = (d.groups || []).slice();
+      if (!complete(d)) (d.batches || []).forEach(function (b) { recipients = recipients.concat(b.grps || []); });
+      recipients.forEach(function (recipient) {
+        var g = diagLocalGroup(recipient, cfg);
+        if (g && !(feeds && feeds[g])) incompleteGroups.add(d.date + '|' + g);
+      });
+      (d.batches || []).reduce(function (all, b) { return all.concat(b.grps || []); }, d.groups || []).forEach(function (dl) {
+        diagAmbiguousGroups(dl, cfg).forEach(function (g) { ambiguousGroups.add(d.date + '|' + g); });
+      });
+    });
+    // Строка с исправленным весом, которая не считается, в общий расчёт не идёт
+    var used = list.map(function (r) {
+      var u = diagIntakeRows([r], model)[0] || null;
+      return u && u !== r && !intakeCalc(u, cfg).valid ? null : u;
+    });
+    var calcs = intakeAll(used.filter(Boolean), cfg), at = 0;
+    var out = list.map(function (r, i) {
+      var c = used[i] ? calcs[at++] : null, rec = model[r.date] ? model[r.date].feeds[r.group] : null;
+      var kind = !rec ? '' : (rec.unknown ? 'unknown' : (rec.part ? 'part' : (!rec.est ? '' : (rec.manual ? 'manual' : (rec.byLoad ? 'load' : 'est')))));
+      if (!c) {
+        // Без веса раздачи остаётся то, что от него не зависит: голов, СВ корма, загрузка миксера, надой
+        c = intakeCalc(r, cfg);
+        c.row = r;
+        c.fix = null;
+        if (!c.valid) return c;
+        if (kind !== 'unknown' && kind !== 'part') kind = 'bad';
+        c.noFeed = true;
+        ['dmi', 'asfed', 'refpct', 'feddm', 'verdict'].forEach(function (k) { delete c[k]; });
+      }
+      c.feFeedReason = '';
+      // Неоднозначного получателя снимает только вес, подтверждённый человеком.
+      if (incompleteGroups.has(r.date + '|' + r.group) ||
+          (ambiguousGroups.has(r.date + '|' + r.group) && !(r.fedManual && !r.fedEstimated))) c.feFeedReason = 'Сводка Kepler по группе неполная или неоднозначная';
+      else if (kind === 'unknown') c.feFeedReason = 'Вес раздачи группы по Kepler неизвестен';
+      else if (kind === 'part') c.feFeedReason = 'Раздача группы по Kepler загружена не полностью';
+      else if (rec && !rec.manual) {
+        if (rec.unverifiedSplit) c.feFeedReason = 'Для поправки по загрузке нет плана по всем получателям замеса';
+        else if (rec.estimatedDelivery) c.feFeedReason = rec.byLoad ? 'Часть раздачи группы оценочная после поправки по загрузке' : 'Вес раздачи группы оценочный';
+      }
+      c.fix = kind ? {
+        kind: kind, was: isNum(r.fed) ? r.fed : null, kg: rec.unknown ? null : rec.kg,
+        n: rec.n, usualN: context.usualOf(r.group, r.date).n, today: r.date === today
+      } : null;
+      if (c.noFeed) c.check = intakeFixText(c.fix);
+      return applyMilk(c, r);
+    });
+    out.forEach(function (c, i) {
+      var r = list[i], was = context.moved.prev[r.group + '|' + r.date];
+      c.moved = context.moved.at(r.group, r.date);
+      c.prevHeads = isNum(was) ? was : null;
+    });
+    return out;
+  }
+
+  // Что с весом раздачи за день — фраза для разбора дня. Слова те же, что в «Диагностике».
+  function intakeFixText(fix) {
+    if (!fix) return '';
+    var instead = isNum(fix.was) && isNum(fix.kg) && Math.abs(fix.was - fix.kg) >= 1 ? ' вместо ' + diagKg(fix.was) + ' кг в ведомости' : '';
+    if (fix.kind === 'load') return 'Весы ошиблись: раздачу взяли по загрузке, ≈ ' + diagKg(fix.kg) + ' кг' + instead + '.';
+    if (fix.kind === 'est') return 'Весы не записали часть выгрузки: вес оценён, ≈ ' + diagKg(fix.kg) + ' кг' + instead + '.';
+    if (fix.kind === 'manual') return 'Весы ошиблись, раздача исправлена вручную: ' + diagKg(fix.kg) + ' кг.';
+    if (fix.kind === 'unknown') return 'Весы ошиблись, раздача неизвестна. Исправьте её в ведомости, тогда посчитаем потребление.';
+    if (fix.kind === 'part') {
+      return fix.today ? 'День ещё идёт: привезли ' + diagTimes(fix.n) + ' из ' + fix.usualN + '. Потребление посчитаем, когда придут все раздачи.'
+        : 'Замесы за этот день загружены не все: раздач ' + fix.n + ' из ' + fix.usualN + '. Потребление не посчитано.';
+    }
+    return fix.kind === 'bad' ? 'Остатков записано больше, чем роздано. Проверьте ведомость, тогда посчитаем потребление.' : '';
+  }
+
+  // Предел порога просадки для intakeJumps: у дойных и новотельных он есть, у остальных — null.
+  function intakeDropMax(group, st) {
+    var gt = groupTypeFor(group, st);
+    return gt === 'lact' || gt === 'fresh' ? DIAG_LACT_DROP : null;
+  }
+
+  // Раздача группы за день для клетки. Времена — «ЧЧ:ММ» по порядку, вес неизвестной раздачи пуст.
+  function diagCellFeed(rec, heads) {
+    return {
+      n: rec.n, times: rec.ats.map(fmtHmMin), kg: rec.unknown ? null : rec.kg, plan: rec.plan,
+      est: rec.est, unknown: rec.unknown, check: rec.check, byLoad: rec.byLoad, manual: rec.manual,
+      usualN: null, usualTimes: [], usualPerHead: null,
+      shiftMin: null, shiftIdx: null,
+      usualPlanPerHead: null,
+      perHead: !rec.unknown && heads > 0 ? rec.kg / heads : null,
+      planPerHead: rec.plan > 0 && heads > 0 ? rec.plan / heads : null
+    };
+  }
+
+  // Последний миксер группы из замесов, ведомости и просевов не позже дня d. byDate — { дата: миксер }.
+  function diagMixerAt(byDate, d) {
+    var last = Object.keys(byDate || {}).filter(function (x) { return x <= d; }).sort().pop();
+    return last ? byDate[last] : '';
+  }
+
+  // Перевод коров. at(группа, дата): 'prev' — поголовье отличается от предыдущей записи ведомости на 8 % и больше,
+  // 'range' — размах за день не меньше 8 % поголовья, 'event' — на этот день записана перегруппировка, '' — перевода нет.
+  // prev['группа|дата'] — поголовье предыдущей записи.
+  function diagMovedDays(rows, events) {
+    var byGroup = {}, prev = {}, how = {};
+    rows.forEach(function (r) {
+      if (r.group && r.date && r.heads > 0) (byGroup[r.group] = byGroup[r.group] || []).push(r);
+    });
+    Object.keys(byGroup).forEach(function (g) {
+      var last = null;
+      byGroup[g].sort(function (a, b) { return a.date < b.date ? -1 : (a.date > b.date ? 1 : 0); }).forEach(function (r) {
+        var key = g + '|' + r.date, hr = r.headsRange;
+        if (last && last.date < r.date) {
+          prev[key] = last.heads;
+          if (Math.abs(r.heads - last.heads) * 100 >= DIAG_MOVED_PCT * last.heads) how[key] = 'prev';
+        }
+        if (!how[key] && Array.isArray(hr) && hr.length === 2 && Math.abs(hr[1] - hr[0]) * 100 >= DIAG_MOVED_PCT * r.heads) how[key] = 'range';
+        last = r;
+      });
+    });
+    var regroup = (events || []).filter(function (ev) { return ev.eventType === 'regroup'; });
+    return {
+      prev: prev,
+      at: function (g, d) {
+        return how[g + '|' + d] || (regroup.some(function (ev) {
+          return ev.date === d && (!ev.groups || !ev.groups.length || ev.groups.indexOf(g) >= 0);
+        }) ? 'event' : '');
+      }
+    };
+  }
+
+  // Что было в день перевода (x.moved — как в diagMovedDays). «гол.» — сокращение, поэтому в первых двух случаях точка уже стоит.
+  function diagMovedHow(x) {
+    if (x.moved === 'prev') return 'было ' + x.prevHeads + ' гол., стало ' + x.heads + ' гол.';
+    if (x.moved === 'range') return 'за день от ' + x.headsRange[0] + ' до ' + x.headsRange[1] + ' гол.';
+    return x.moved ? 'записано событие' : '';
+  }
+  // Фраза для «Диагностики» и разбора дня в «Сравнении групп».
+  function intakeMovedNote(how) { return 'Перевод коров: ' + how + (how.slice(-1) === '.' ? '' : '.') + ' День с обычным не сравниваем'; }
+  // То же, что diagMovedHow, для расчёта из intakeFixed.
+  function intakeMovedHow(c) {
+    return c && c.moved ? diagMovedHow({ moved: c.moved, prevHeads: c.prevHeads, heads: c.row.heads, headsRange: c.row.headsRange }) : '';
+  }
+
+  // Потребление против обычного по каждой группе, без дней перевода: { 'группа|дата': результат intakeJumps }.
+  function diagJumps(calcs, movedAt) {
+    var byGroup = {}, out = {};
+    calcs.forEach(function (c) {
+      var r = c.row;
+      if (r && r.group && r.date && !movedAt(r.group, r.date)) (byGroup[r.group] = byGroup[r.group] || []).push(c);
+    });
+    Object.keys(byGroup).forEach(function (g) {
+      intakeJumps(byGroup[g]).forEach(function (j) { out[g + '|' + j.date] = j; });
+    });
+    return out;
+  }
+
+  // Дни, загруженные не полностью: последний замес фермы раньше обычного на 2 часа и больше.
+  // Обычное — медиана за прошлые дни (нужно 4), сами неполные дни в неё не идут. Сегодняшний день не проверяем.
+  function diagPartialDays(model, today) {
+    var out = {}, full = [];
+    Object.keys(model).sort().forEach(function (d) {
+      var dn = dayNum(d), last = null;
+      model[d].batches.forEach(function (b) { if (isNum(b.at) && (last === null || b.at > last)) last = b.at; });
+      if (!isNum(last) || (today && d >= today)) return;
+      var hist = full.filter(function (x) { return x.dn >= dn - DIAG_PAST_DAYS; }).map(function (x) { return x.last; });
+      var usual = hist.length >= DIAG_MIN_DAYS ? medianNum(hist) : null;
+      if (isNum(usual) && usual - last >= 120) out[d] = { lastAt: last, usualAt: usual };
+      else full.push({ dn: dn, last: last });
+    });
+    return out;
+  }
+
+  // Прошлые дни для дня d: до 14 календарных дней назад, с замесами и загруженные полностью.
+  function diagPastDays(model, partial, dIso) {
+    var dn = dayNum(dIso), out = [];
+    for (var k = DIAG_PAST_DAYS; k >= 1; k--) {
+      var p = isoFromDayNum(dn - k);
+      if (model[p] && !partial[p]) out.push(p);
+    }
+    return out;
+  }
+
+  // Обычное для раздач группы по прошлым дням: число раздач, их времена в минутах и кг на голову. Нужно 4 прошлых дня,
+  // а для кг на голову — 4 дня с известной раздачей и без перевода коров.
+  // Число и времена берём из графика группы в настройках, если он задан.
+  function diagUsualFeed(group, past, model, headsAt, movedAt, cfg) {
+    var recs = [], perHead = [], u = { n: null, ats: [], perHead: null };
+    past.forEach(function (p) {
+      var rec = model[p].feeds[group], h = headsAt(group, p);
+      if (!rec) return;
+      recs.push(rec);
+      if (!rec.unknown && h > 0 && !movedAt(group, p)) perHead.push(rec.kg / h);
+    });
+    var custom = (cfg.feedingSchedule || {})[group];
+    var sched = Array.isArray(custom) ? custom.map(parseHmMin).filter(isNum).sort(function (a, b) { return a - b; }) : [];
+    var enough = recs.length >= DIAG_MIN_DAYS;
+    if (sched.length) {
+      u.n = sched.length;
+      u.ats = sched;
+      u.isCustom = true;
+    } else if (enough) {
+      u.n = Math.round(medianNum(recs.map(function (rec) { return rec.n; })));
+      var same = recs.filter(function (rec) { return rec.n === u.n && rec.ats.length === u.n; });
+      u.ats = same.length ? same[0].ats.map(function (x, s) { return medianNum(same.map(function (rec) { return rec.ats[s]; })); }) : [];
+    }
+    if (perHead.length >= DIAG_MIN_DAYS) u.perHead = medianNum(perHead);
+    return u;
+  }
+
+  function diagFeedUsual(feed, usual) {
+    feed.usualN = usual.n;
+    feed.usualTimes = usual.ats.map(fmtHmMin);
+    feed.usualPerHead = usual.perHead;
+  }
+
+  // Самый большой сдвиг раздачи против обычного времени, раньше или позже. Считаем, только когда раздач столько же, сколько обычно.
+  function diagFeedShift(feed, rec, usual) {
+    if (rec.n !== usual.n || rec.ats.length !== rec.n || usual.ats.length !== rec.n) return [];
+    var most = -1;
+    return rec.ats.map(function (at, s) {
+      // Обычное время бывает с половиной минуты: отбрасываем её к нулю, чтобы 59,5 не стало часом ни в какую сторону.
+      // Самый большой сдвиг выбираем по точному значению, иначе 120 и 120,5 минуты равны и названа будет первая раздача
+      var exact = at - usual.ats[s], d = (exact < 0 ? -1 : 1) * Math.floor(Math.abs(exact) + DIAG_EPS) || 0;
+      if (Math.abs(exact) > most + DIAG_EPS) { most = Math.abs(exact); feed.shiftMin = d; feed.shiftIdx = s; }
+      return d;
+    });
+  }
+
+  // Группе за день не привезли ни разу, хотя обычно возят: из пяти последних прошлых дней раздача была хотя бы в четырёх,
+  // в том числе в самом последнем. Так расформированная группа не висит две недели, а кормление через день не даёт пропусков.
+  function diagNoFeedDay(group, past, model) {
+    var last = past.slice(-5), had = last.filter(function (p) { return model[p].feeds[group]; });
+    return had.length >= 4 && had[had.length - 1] === last[last.length - 1];
+  }
+
+  // «1 раз», «2 раза».
+  function diagTimes(n) { return n + ' ' + plural(n, 'раз', 'раза', 'раз'); }
+
+  function diagShiftLevel(min) {
+    var abs = Math.abs(min);
+    return abs >= 120 ? 'bad' : (abs >= 60 ? 'warn' : '');
+  }
+
+  function diagShiftReason(min, slot, usualN, time) {
+    var level = diagShiftLevel(min);
+    return level ? {
+      code: 'SHIFT', level: level,
+      text: (usualN > 1 ? (slot + 1) + '-я раздача' : 'Раздача') + ' в ' + time + ', на ' +
+        diagDur(min) + (min > 0 ? ' позже' : ' раньше') + ' обычного'
+    } : null;
+  }
+
+  // Причины клетки про число и время раздач. open — день ещё идёт или загружен не полностью: судить рано.
+  function diagCountReasons(feed, open) {
+    var out = [];
+    if (!feed || open || !isNum(feed.usualN)) return out;
+    if (!feed.n) {
+      out.push({ code: 'MISSED', level: 'bad', text: 'Не привезли ни разу, обычно ' + diagTimes(feed.usualN) + ' в день' });
+    } else if (feed.n < feed.usualN) {
+      var known = isNum(feed.perHead) && isNum(feed.usualPerHead);
+      var came = 'Привезли ' + diagTimes(feed.n) + ' вместо ' + feed.usualN;
+      var kg = known ? 'на голову ' + fmt(feed.perHead, 1) + ' кг, обычно ' + fmt(feed.usualPerHead, 1) : '';
+      if (known && feed.perHead < 0.75 * feed.usualPerHead - DIAG_EPS) out.push({ code: 'MISSED', level: 'bad', text: came + ': ' + kg });
+      else {
+        var why = known ? ', но корма хватило: ' + kg : (feed.unknown ? ', вес раздачи неизвестен'
+          : (isNum(feed.usualPerHead) ? '' : ', на голову сравнить не с чем: мало истории'));
+        out.push({ code: 'FEWER', level: 'warn', text: came + why });
+      }
+    } else {
+      var shift = diagShiftReason(feed.shiftMin, feed.shiftIdx, feed.usualN, feed.times[feed.shiftIdx]);
+      if (shift) out.push(shift);
+    }
+    return out;
+  }
+
+  // Обычная норма Kepler на голову: медиана по последним 7 прошлым дням без перевода и с тем же числом раздач. Нужно 4 дня.
+  function diagUsualPlan(group, n, past, model, headsAt, movedAt) {
+    var vals = [];
+    for (var i = past.length - 1; i >= 0 && vals.length < 7; i--) {
+      var rec = model[past[i]].feeds[group], h = headsAt(group, past[i]);
+      if (rec && rec.n === n && rec.plan > 0 && h > 0 && !movedAt(group, past[i])) vals.push(rec.plan / h);
+    }
+    return vals.length >= DIAG_MIN_DAYS ? medianNum(vals) : null;
+  }
+
+  function diagPlanOutside(plan, diff) {
+    return plan > 0 && diff > 50 + DIAG_EPS && diff * 10 >= plan - DIAG_EPS;
+  }
+
+  // Причины клетки про норму Kepler: недодали и норму снизили. Видно в тот же день, без остатков.
+  // У «норму снизили» since — первый день снижения: x.prevCut — такая же причина этой группы за вчера.
+  function diagPlanReasons(x, list) {
+    var out = [], f = x.feed;
+    if (!f) return out;
+    var short = f.plan - f.kg;
+    if (!f.est && !f.unknown && diagPlanOutside(f.plan, short) && !diagHas(list, 'MISSED')) {
+      out.push({
+        code: 'UNDERFED', level: 'bad',
+        text: 'Недодали ' + diagKg(short) + ' кг: дали ' + diagKg(f.kg) + ' при норме ' + diagKg(f.plan) + ' (−' + fmt(short / f.plan * 100, 0) + ' %)' +
+          (f.check ? '. Выгрузка не сходится с загрузкой: проверьте весы' : '')
+      });
+    }
+    var cut = isNum(f.planPerHead) && f.usualPlanPerHead > 0 ? (1 - f.planPerHead / f.usualPlanPerHead) * 100 : null;
+    if (isNum(cut) && cut >= 10 - DIAG_EPS && !x.moved && !diagHas(list, 'MISSED') && !diagHas(list, 'FEWER')) {
+      var since = x.prevCut ? x.prevCut.since : x.date;
+      out.push({
+        code: 'NORM_CUT', level: 'warn', since: since,
+        text: 'Норму на голову снизили на ' + fmt(cut, 0) + ' % с ' + diagDm(since) + ': ' + fmt(f.planPerHead, 1) + ' кг вместо ' + fmt(f.usualPlanPerHead, 1)
+      });
+    }
+    return out;
+  }
+
+  // Причины клетки про остатки и потребление. «Съели меньше» пишем, только когда другой причины за день нет.
+  function diagIntakeReasons(x, list) {
+    var out = [], f = x.feed, j = x.jump, lo = x.refNorm[0], hi = x.refNorm[1];
+    var goal = ' %, цель ' + fmt(lo, 1) + '–' + fmt(hi, 1) + ' %';
+    // В день перевода остаток — корм ушедших коров: это только «вне нормы», без карточки
+    var much = isNum(x.refPct) && x.refPct > 2 * hi + DIAG_EPS && !x.moved && !(f && (f.unknown || (f.est && !f.manual)));
+    if (much) out.push({ code: 'LEFTOVERS', level: x.isLact ? 'bad' : 'warn', text: 'Много осталось: ' + fmt(x.refPct, 1) + goal });
+    var other = much || ['MISSED', 'FEWER', 'UNDERFED', 'NORM_CUT'].some(function (code) { return diagHas(list, code); });
+    if (j && !x.moved && !other && j.days >= DIAG_MIN_DAYS && !j.back && isNum(j.pct) &&
+        -j.pct > (x.isLact ? Math.min(DIAG_LACT_DROP, j.thr) : j.thr) + DIAG_EPS) {
+      var why = j.kind ? jumpText(Object.assign({}, j, { jump: true })) : '';
+      out.push({ code: 'ATE_LESS', level: 'bad', text: 'Съели на ' + fmt(-j.pct, 1) + ' % меньше обычного' + (why ? '. ' + why : '') });
+    }
+    if (isNum(x.refPct) && !much && x.raw.ref !== 0 && (x.refPct < lo - DIAG_EPS || x.refPct > hi + DIAG_EPS)) {
+      out.push({ code: 'REF_RANGE', level: 'warn', text: (x.refPct < lo ? 'Остаток меньше цели: ' : 'Остаток больше цели: ') + fmt(x.refPct, 1) + goal });
+    }
+    return out;
+  }
+
+  function diagOverloadReason(fill, digits) {
+    if (!(fill > 85 + DIAG_EPS)) return null;
+    var bad = fill > 95 + DIAG_EPS;
+    return { code: 'OVERLOAD', level: bad ? 'bad' : 'warn', fill: fill,
+      text: (bad ? 'Бункер перегружен: ' : 'Бункер загружен почти до предела: ') + fmt(fill, digits) + ' %' };
+  }
+
+  // Что не так на обходе: всё, по чему walkCalc снизил уровень, с числом и нормой.
+  function diagWalkText(c, spreadThr) {
+    var parts = [], n0 = function (x) { return fmt(x, 0) + ' %'; };
+    var avg = 'средний балл ' + fmt(c.scoreAvg, 2) + ' при норме ' + (c.scoreNorm ? fmt(c.scoreNorm[0], 1) + '–' + fmt(c.scoreNorm[1], 1) : '');
+    if (c.rumVerdict === 'Низкая жвачка') parts.push('жуют мало, ' + n0(c.rumPct) + ' при норме от ' + n0(c.rumMin));
+    else if (c.rumVerdict === 'Ниже цели') parts.push('жвачка ' + n0(c.rumPct) + ', цель от ' + n0(c.rumTarget));
+    if (c.bolusFl) parts.push('жеваний на ком ' + fmt(c.chewsPerBolus, 0) + ', норма ' + c.bolusRange[0] + '–' + c.bolusRange[1]);
+    if (c.scoreVerdict === 'Жидкий навоз') parts.push('навоз жидкий: ' + (c.scorePct[0] >= 10 ? 'водянистого (1 балл) ' + n0(c.scorePct[0]) + ', а должно быть меньше 10 %' : avg));
+    else if (c.scoreVerdict === 'Плотный навоз') parts.push('навоз плотный: ' + (c.scorePct[4] >= 15 ? 'твёрдого (5 баллов) ' + n0(c.scorePct[4]) + ', а должно быть меньше 15 %' : avg));
+    else if (c.scoreVerdict === 'Разброс баллов') parts.push('навоз очень разный: жидкого (1–2 балла) ' + n0(c.loosePct) + ', плотного (4–5) ' + n0(c.firmPct) + ', разброс считаем с ' + n0(spreadThr));
+    else if (c.scoreVerdict === 'Много жидких (1–2 б.)') parts.push('много жидкого навоза (1–2 балла): ' + n0(c.loosePct) + ', норма до ' + n0(c.looseMax));
+    else if (c.hasScore && c.scoreVerdict !== 'В норме') parts.push('навоз ' + (c.scoreAvg < c.scoreNorm[0] ? 'жидковат' : 'густоват') + ': ' + avg);
+    return 'Обход: ' + parts.join('; ');
+  }
+
+  // Крахмал и каждое сито вне нормы, с числом и нормой.
+  function diagManureText(m, c, starchMax) {
+    var parts = c.starchHigh ? ['крахмал ' + fmt(m.starch, 1) + ' %, допустимо до ' + fmt(starchMax, 1) + ' %'] : [];
+    c.fl.forEach(function (f, i) {
+      if (f) parts.push('на ' + ['верхнем', 'среднем', 'нижнем'][i] + ' сите ' + fmt(c.p[i], 1) + ' %, норма ' + (f < 0 ? 'от ' : 'до ') + fmt(c.norms[i], 1) + ' %');
+    });
+    return 'Промывка навоза: ' + parts.join('; ');
+  }
+
+  // Причины клетки из замеров: просев, обход, промывка навоза, бункер и время смешивания. Малая загрузка бункера причиной не считается.
+  // Обход и промывка — по тем же правилам, что у плитки «Главной».
+  function diagObsReasons(x) {
+    var out = [], sf = x.sift, wk = x.walk, mn = x.manure;
+    var add = function (code, level, text) { out.push({ code: code, level: level, text: text }); };
+    if (sf && sf.c.unif === 'Неоднородно') add('SIFT', 'bad', 'Просев TMR неоднородный: CV ' + fmt(sf.c.worst, 1) + ' %');
+    if (wk && wk.c.level !== 'good') add('WALK', wk.c.level, diagWalkText(wk.c, x.spreadThr));
+    if (mn && manureOff(mn.c)) add('MANURE', 'bad', diagManureText(mn.m, mn.c, x.starchMax));
+    var overload = diagOverloadReason(x.fillMax, 0);
+    if (overload) out.push(overload);
+    if (x.mixDurMin > 75 + DIAG_EPS) add('LONG_MIX', 'warn', 'Замес шёл ' + fmt(x.mixDurMin, 0) + ' мин, это дольше 75');
+    return out;
+  }
+
+  // Пометки клетки про весы миксера. Цвет клетки они не меняют.
+  function diagScaleReasons(feed) {
+    var out = [];
+    if (!feed) return out;
+    if (feed.unknown) out.push({ code: 'UNKNOWN', level: 'info', text: 'Весы ошиблись, раздача неизвестна. Исправьте её в ведомости, тогда посчитаем потребление' });
+    else if (feed.manual) out.push({ code: 'SCALES', level: 'info', text: 'Весы ошиблись, раздача исправлена вручную: ' + diagKg(feed.kg) + ' кг' });
+    else if (feed.est) {
+      out.push({
+        code: 'SCALES', level: 'info',
+        text: (feed.byLoad ? 'Весы ошиблись: раздачу взяли по загрузке' : 'Весы не записали часть выгрузки: вес оценён') + ', ≈ ' + diagKg(feed.kg) + ' кг'
+      });
+    }
+    if (feed.check) out.push({ code: 'CHECK', level: 'info', text: 'Выгружено 50–80 % загруженного: проверьте весы миксера' });
+    return out;
+  }
+
+  // Пометки клетки: перевод коров, остаток, история, поголовье.
+  function diagInfoReasons(x) {
+    var out = [], raw = x.raw;
+    var info = function (code, text) { out.push({ code: code, level: 'info', text: text }); };
+    if (x.part && raw && isNum(raw.ref)) info('PART_DAY', 'Раздача за день загружена не вся: потребление не считаем');
+    if (x.moved) info('MOVED', intakeMovedNote(diagMovedHow(x)));
+    if (raw && raw.ref === 0) info('ZERO_REF', 'Остаток 0: съели всё или не взвешивали');
+    // Остаток внесён, а посчитать не из чего
+    if (raw && isNum(raw.ref) && !(raw.dm > 0 && raw.heads > 0)) {
+      info('NO_DM', (raw.dm > 0 ? 'Поголовье не внесено' : 'СВ корма не внесено') + ': потребление не посчитано');
+    }
+    if (raw && !isNum(raw.ref)) {
+      info(raw.refNone ? 'REF_SKIPPED' : 'NO_REF', (raw.refNone ? 'Остаток не взвешивали' : 'Остаток не внесён') + ': потребление не посчитано');
+    }
+    if (isNum(x.dmi) && !x.moved && !(x.jump && x.jump.days >= DIAG_MIN_DAYS)) {
+      info('FEW_DAYS', 'Мало истории: для сравнения нужно ' + DIAG_MIN_DAYS + ' дня, есть ' + (x.jump ? x.jump.days : 0));
+    }
+    if (raw && (raw.headsIncomplete || raw.headsPartial)) {
+      info('HEADS', raw.headsIncompleteNote || raw.headsPartialNote || 'Поголовье из Kepler неполное: расчёт на голову приблизительный');
+    }
+    return out;
+  }
+
+  // Раздач меньше обычного, а остаток не меньше цели: коровы корм получили, и раздачу могли просто не записать.
+  // Причины про число раздач общие с «Кормоцехом», поэтому их не меняем на месте.
+  // unrecorded — оговорка дописана: по нему карточка пропуска выбирает действие.
+  function diagMissedNote(x) {
+    var note = x.feed && x.feed.n && isNum(x.refPct) && x.raw.ref !== 0 && x.refPct >= x.refNorm[0] - DIAG_EPS;
+    return x.countReasons.map(function (r) {
+      return note && r.code === 'MISSED' ? { code: r.code, level: r.level, text: r.text + '. Остаток при этом ' + fmt(x.refPct, 1) + ' %: возможно, одну раздачу не записали', unrecorded: true } : r;
+    });
+  }
+
+  // Причины клетки, сначала серьёзные. Из них получаются и цвет клетки, и карточки.
+  function diagCellReasons(x) {
+    var list = diagMissedNote(x);
+    list = list.concat(diagPlanReasons(x, list));
+    list = list.concat(diagIntakeReasons(x, list));
+    list = list.concat(diagObsReasons(x));
+    list = list.concat(diagScaleReasons(x.feed));
+    list = list.concat(diagInfoReasons(x));
+    return list.sort(function (a, b) {
+      return DIAG_RANK[a.level] - DIAG_RANK[b.level] || DIAG_CODES.indexOf(a.code) - DIAG_CODES.indexOf(b.code);
+    });
+  }
+
+  // Цвет клетки по самой серьёзной причине; без красных и жёлтых — по пометкам.
+  function diagCellStatus(reasons, hasObs) {
+    if (!hasObs) return 'empty';
+    if (reasons.length && reasons[0].level !== 'info') return reasons[0].level;
+    var status = 'good';
+    [['FEW_DAYS', 'few'], ['PART_DAY', 'incomplete'], ['NO_DM', 'incomplete'], ['NO_REF', 'incomplete'], ['REF_SKIPPED', 'incomplete'], ['UNKNOWN', 'unknown'], ['MOVED', 'confounder']]
+      .forEach(function (p) { if (diagHas(reasons, p[0])) status = p[1]; });
+    return status;
+  }
+
+  // ---------- диагностика: миксеры, карточки событий, итог дня ----------
+  var DIAG_SHOW_CARDS = 5;     // столько карточек показывают экран и сводка, остальные под «Ещё»
+  var DIAG_BRIEF_MAX = 3900;   // Telegram не принимает больше 4 096 знаков
+  var DIAG_CARD_ORDER = ['MIXER_IDLE', 'MISSED', 'UNDERFED', 'LEFTOVERS', 'ATE_LESS', 'SHIFT', 'NORM_CUT', 'FEWER', 'SCALES', 'SIFT'];
+  // Слова карточек по причинам клеток: заголовок, текст до даты и после неё, действие. Поилки — только в «много осталось».
+  // Пятое слово — как сказать, с какого дня это длится; по умолчанию «Повторяется с».
+  var DIAG_CARD_TEXT = {
+    MISSED: ['Пропущена раздача', '', ' корм не привезли совсем или привезли меньше раз, чем обычно, и на голову вышло меньше 75 % обычного', 'Выяснить, почему не привезли корм, и проследить за раздачей сегодня'],
+    FEWER: ['Раздач меньше обычного', '', ' привезли меньше раз, чем обычно', 'Уточнить у механизатора, почему раздач меньше обычного'],
+    UNDERFED: ['Недодали корма', '', ' раздали меньше нормы Kepler на 10 % и больше', 'Узнать у механизатора, почему выгрузили меньше нормы'],
+    SHIFT: ['Раздача не по времени', '', ' корм привезли на час и больше раньше или позже обычного', 'Выяснить причину и вернуть обычное время раздачи'],
+    LEFTOVERS: ['Много осталось корма', 'За ', ' остаток вдвое выше цели', 'Проверить поилки, свежесть корма на столе и здоровье коров'],
+    ATE_LESS: ['Съели меньше обычного', 'За ', ' съели заметно меньше обычного', 'Осмотреть группы: корм на столе, подталкивание, самочувствие коров'],
+    NORM_CUT: ['Норму на голову снизили', '', ' норма Kepler на голову ниже обычной на 10 % и больше', 'Проверить в Kepler, специально ли снизили норму', 'Снижена с']
+  };
+
+  // Действие у «съели меньше», когда причина спада (kind из intakeJumps) у всех групп карточки одна.
+  var DIAG_ATE_ACTION = { feed: 'Выяснить, почему раздали меньше обычного', calc: 'Проверить СВ корма в ведомости', heads: 'Сверить поголовье и раздачу' };
+
+  // «у 9 групп», «раздача 1 группы».
+  function diagOfGroups(n) { return n + ' ' + plural(n, 'группы', 'групп', 'групп'); }
+  // Названия групп для текста: первые шесть, остальные числом. С date — у группы с другой датой она стоит рядом.
+  function diagNames(hits, date) {
+    return hits.slice(0, 6).map(function (h) { return h.group + (date && h.date !== date ? ' (' + diagDm(h.date) + ')' : ''); }).join(', ') +
+      (hits.length > 6 ? ' и ещё ' + (hits.length - 6) : '');
+  }
+
+  // Работа миксеров за день: { миксер: { n — замесов, ats — их времена по порядку, bad — замесов с неверными весами } }.
+  function diagMixerDay(batches) {
+    var out = {};
+    batches.forEach(function (b) {
+      var m = out[b.mixer] || (out[b.mixer] = { n: 0, ats: [], bad: 0 });
+      m.n++;
+      if (isNum(b.at)) m.ats.push(b.at);
+      if (b.bad) m.bad++;
+    });
+    Object.keys(out).forEach(function (mx) { out[mx].ats.sort(function (a, b) { return a - b; }); });
+    return out;
+  }
+
+  // Простой миксера за день или null. now — его работа за день (пусто, если замесов не было).
+  // Обычное число замесов — медиана по прошлым дням, когда миксер работал, времени первого и последнего — по тем из них,
+  // где время известно; и там и там нужно 4 дня. Замесы без времени в счёт идут, время по ним не судим.
+  // kind: 'day' — не работал весь день; 'start' — начал на 90 минут позже обычного и больше, стоял с from до to;
+  // 'end' — закончил на 120 минут раньше и больше, стоял с from; 'few' — сделал не больше половины обычного числа замесов.
+  // Позднее начало и ранний конец судим порознь; если было и то и другое, называем тот сдвиг, что больше.
+  function diagMixerIdle(mixer, now, past, model) {
+    var hist = [], timed = [];
+    past.forEach(function (p) {
+      var m = model[p].mixers[mixer];
+      if (!m) return;
+      hist.push(m);
+      if (m.ats.length) timed.push(m);
+    });
+    if (hist.length < DIAG_MIN_DAYS) return null;
+    var usualN = medianNum(hist.map(function (m) { return m.n; })), usualFirst = null, usualLast = null;
+    if (timed.length >= DIAG_MIN_DAYS) {
+      usualFirst = medianNum(timed.map(function (m) { return m.ats[0]; }));
+      usualLast = medianNum(timed.map(function (m) { return m.ats[m.ats.length - 1]; }));
+    }
+    var ats = now ? now.ats : [], n = now ? now.n : 0, seen = ats.length > 0 && isNum(usualFirst);
+    var late = seen ? ats[0] - usualFirst : 0, early = seen ? usualLast - ats[ats.length - 1] : 0;
+    var idle = { mixer: mixer, n: n, usualN: Math.round(usualN), usualLast: usualLast, kind: 'day', from: null, to: null };
+    if (!n) return idle;
+    if (late >= 90 && (early < 120 || late >= early)) { idle.kind = 'start'; idle.from = usualFirst; idle.to = ats[0]; }
+    else if (early >= 120) { idle.kind = 'end'; idle.from = ats[ats.length - 1]; }
+    else if (n * 2 <= usualN) idle.kind = 'few';
+    else return null;
+    return idle;
+  }
+
+  // Простои всех миксеров за день: и тех, что в этот день не сделали ни одного замеса.
+  function diagIdleMixers(dIso, model, past) {
+    var names = {}, out = [];
+    past.concat([dIso]).forEach(function (p) {
+      Object.keys(model[p].mixers).forEach(function (mx) { names[mx] = true; });
+    });
+    Object.keys(names).sort().forEach(function (mx) {
+      var idle = diagMixerIdle(mx, model[dIso].mixers[mx], past, model);
+      if (idle) out.push(idle);
+    });
+    return out;
+  }
+
+  // Последний день окна с замесами раньше сегодняшнего; без today — просто последний день с замесами.
+  function diagLastDay(dates, model, today) {
+    for (var i = dates.length - 1; i >= 0; i--) {
+      if (model[dates[i]] && !(today && dates[i] >= today)) return dates[i];
+    }
+    return '';
+  }
+
+  // Последний день окна, где остатки внесены не меньше чем у 80 % строк ведомости с раздачей, или null.
+  // rows — строк с раздачей, refs — из них с остатком, zeros — с остатком 0.
+  function diagRefDay(rows, dates) {
+    var byDate = {}, best = null;
+    rows.forEach(function (r) {
+      if (!r.date || !(r.fed > 0)) return;
+      var s = byDate[r.date] || (byDate[r.date] = { date: r.date, rows: 0, refs: 0, zeros: 0 });
+      s.rows++;
+      if (isNum(r.ref)) s.refs++;
+      if (r.ref === 0) s.zeros++;
+    });
+    dates.forEach(function (d) {
+      if (byDate[d] && byDate[d].refs * 5 >= byDate[d].rows * 4) best = byDate[d];
+    });
+    return best;
+  }
+
+  // Группы дня с причиной code: { group, date, text, level, since, unrecorded, cell }.
+  function diagHits(cells, groups, dIso, code) {
+    var out = [];
+    groups.forEach(function (g) {
+      var cell = cells[g + '|' + dIso], r = diagReason(cell, code);
+      if (r) out.push({ group: g, date: dIso, text: r.text, level: r.level, since: r.since || '', unrecorded: Boolean(r.unrecorded), cell: cell });
+    });
+    return out;
+  }
+
+  // Группы с причиной code в свой последний день окна с посчитанным остатком, если он не старше дня раздач больше чем на 3 дня.
+  function diagLastRefHits(cells, groups, dates, day, code) {
+    var out = [];
+    groups.forEach(function (g) {
+      var last = dates.filter(function (d) { var c = cells[g + '|' + d]; return Boolean(c && isNum(c.refPct)); }).pop();
+      if (last && (!day || dayNum(day) - dayNum(last) <= 3)) out = out.concat(diagHits(cells, [g], last, code));
+    });
+    return out;
+  }
+
+  // Первый день события, если оно длится несколько дней подряд; '' — началось в этот день.
+  function diagSince(dIso, isOn) {
+    var dn = dayNum(dIso), first = dn;
+    while (dn - first < DIAG_PAST_DAYS && isOn(isoFromDayNum(first - 1))) first--;
+    return first < dn ? isoFromDayNum(first) : '';
+  }
+
+  // Карточка события. hits — её группы, o — уровень, слова и миксер. mixer — название миксера у карточек про миксер, иначе пусто.
+  // name — название события без списка групп: так его называет плитка группы на «Главной».
+  function diagCard(code, date, hits, o) {
+    return {
+      // Прочие знаки названия миксера пишем их кодом: «А 1» и «А-1» — разные карточки
+      id: 'rc-' + code + '-' + date + (o.mixer ? '-' + o.mixer.replace(/[^A-Za-zА-Яа-яЁё0-9]/g, function (ch) { return '_' + ch.charCodeAt(0).toString(16) + '_'; }) : ''),
+      code: code, level: o.level, date: date, since: o.since || '', mixer: o.mixer || '', name: o.name || o.title, title: o.title, text: o.text, action: o.action,
+      groups: hits.map(function (h) { return { group: h.group, date: h.date, text: h.text }; }),
+      cellKeys: hits.map(function (h) { return h.group + '|' + h.date; }),
+      focusGroup: hits.length ? hits[0].group : '', focusDate: hits.length ? hits[0].date : date
+    };
+  }
+
+  // Карточка по причине клеток: все группы с этой причиной в одной, уровень — по самой серьёзной клетке.
+  function diagGroupCard(code, date, hits, since) {
+    var w = DIAG_CARD_TEXT[code];
+    // У «много осталось» и «съели меньше» дни у групп бывают разные
+    var names = diagNames(hits, code === 'LEFTOVERS' || code === 'ATE_LESS' ? date : '');
+    var repeated = hits.filter(function (h) { return h.since; });
+    var repeatText = '';
+    if (since && hits.length > 1) {
+      // «Самое раннее» нужно, только когда дни начала разные
+      var sameStart = repeated.every(function (h) { return h.since === since; });
+      if (repeated.length === hits.length && sameStart) {
+        repeatText = ' ' + (w[4] || 'Повторяется с') + ' ' + diagDm(since) + '.';
+      } else if (repeated.length) {
+        repeatText = ' У ' + diagOfGroups(repeated.length) + (w[4] ? ' норма снижена' : ' повторяется') + (sameStart ? ' с ' : ', самое раннее с ') + diagDm(since) + '.';
+      }
+    }
+    return diagCard(code, date, hits, {
+      level: hits.some(function (h) { return h.level === 'bad'; }) ? 'bad' : 'warn', since: since,
+      name: w[0], title: w[0] + ': ' + (hits.length <= 2 ? names : hits.length + ' ' + plural(hits.length, 'группа', 'группы', 'групп')),
+      text: hits.length === 1 ? diagDm(hits[0].date) + '. ' + hits[0].text + (/[.!?]$/.test(hits[0].text) ? '' : '.')
+        : w[1] + diagDm(date) + w[2] + ': ' + names + '.' + repeatText,
+      // Если у всех групп есть оговорка про незаписанную раздачу, пропуск сначала нужно проверить
+      action: hits.every(function (h) { return h.unrecorded; }) ? 'Проверить в Kepler и у механизатора, была ли раздача' : w[3]
+    });
+  }
+
+  // Карточка простоя миксера: когда стоял и заработал, сколько замесов сделал, у кого сдвинулась раздача.
+  function diagIdleCard(idle, date, hits, since) {
+    var worst = 0;
+    hits.forEach(function (h) { worst = Math.max(worst, Math.abs(h.cell.feed.shiftMin)); });
+    var how = idle.kind === 'day' ? 'не работал весь день, обычно делает ' + idle.usualN + ' ' + plural(idle.usualN, 'замес', 'замеса', 'замесов')
+      : (idle.kind === 'start' ? 'стоял с начала дня и заработал в ' + fmtHmMin(idle.to) + ', обычно начинает в ' + fmtHmMin(idle.from)
+        : (idle.kind === 'end' ? 'стоял с ' + fmtHmMin(idle.from) + ' и больше не работал, обычно работает до ' + fmtHmMin(idle.usualLast)
+          : 'работал меньше обычного'));
+    return diagCard('MIXER_IDLE', date, hits, {
+      level: 'bad', since: since, mixer: idle.mixer,
+      title: 'Миксер «' + idle.mixer + '» простаивал',
+      text: diagDm(date) + ' ' + how + '.' +
+        (idle.n ? ' Сделал ' + idle.n + ' ' + plural(idle.n, 'замес', 'замеса', 'замесов') + ', обычно ' + idle.usualN + '.' : '') +
+        (hits.length ? ' Раздача сдвинулась у ' + diagOfGroups(hits.length) + ', самое большее на ' + diagDur(worst) + '.' : '') +
+        (since ? ' Простаивает с ' + diagDm(since) + '.' : ''),
+      action: 'Узнать у механизатора, почему стоял миксер'
+    });
+  }
+
+  // Карточки ошибок весов за день: своя на каждый миксер, где плохих замесов три и больше.
+  function diagScalesCards(dIso, q) {
+    var day = q.model[dIso], out = [];
+    Object.keys(day.mixers).sort().forEach(function (mx) {
+      var m = day.mixers[mx], hits = [];
+      if (m.bad < 3) return;
+      q.groups.forEach(function (g) {
+        var rec = day.feeds[g], cell = q.cells[g + '|' + dIso];
+        var r = diagReason(cell, 'UNKNOWN') || diagReason(cell, 'SCALES');
+        if (rec && r && rec.badMixers.indexOf(mx) >= 0) hits.push({ group: g, date: dIso, text: r.text, unknown: r.code === 'UNKNOWN' });
+      });
+      // Сначала те, у кого раздача осталась неизвестной: её нужно исправить в ведомости
+      var unknown = hits.filter(function (h) { return h.unknown; }), rest = hits.filter(function (h) { return !h.unknown; });
+      hits = unknown.concat(rest);
+      var since = diagSince(dIso, function (d) { return Boolean(q.model[d] && q.model[d].mixers[mx] && q.model[d].mixers[mx].bad >= 3); });
+      out.push(diagCard('SCALES', dIso, hits, {
+        level: 'warn', since: since, mixer: mx,
+        title: 'Весы миксера «' + mx + '» ошибались',
+        text: diagDm(dIso) + ' у ' + m.bad + ' ' + plural(m.bad, 'замеса', 'замесов', 'замесов') + ' из ' + m.n + ' вес выгрузки не сходится с загрузкой.' +
+          (unknown.length ? ' Раздача неизвестна у ' + diagOfGroups(unknown.length) + ': ' + diagNames(unknown) +
+            '. Исправьте её в ведомости, тогда посчитаем потребление.' : '') +
+          (rest.length ? (unknown.length ? ' Ещё у ' : ' Раздача у ') + diagOfGroups(rest.length) + ' взята по загрузке или исправлена вручную.' : '') +
+          (since ? ' Так с ' + diagDm(since) + '.' : ''),
+        action: 'Проверить весы миксера и их обнуление перед загрузкой'
+      }));
+    });
+    return out;
+  }
+
+  // Карточка просева: последний полноценный просев группы за 14 дней неоднородный, и после него не было нормального
+  // просева этой группы или этого же миксера. sifts — итог просевов каждой группы за день (siftDay) и их миксеры:
+  // у неоднородного дня — тех замесов, что не прошли.
+  function diagSiftCard(sifts, endIso) {
+    var end = dayNum(endIso), lastOf = {}, hits = [], date = '', since = [];
+    var seen = sifts.filter(function (x) { var dn = dayNum(x.s.date); return siftJudged(x.c) && dn <= end && dn > end - DIAG_PAST_DAYS; });
+    seen.forEach(function (x) {
+      if (!lastOf[x.s.group] || x.s.date > lastOf[x.s.group].s.date) lastOf[x.s.group] = x;
+    });
+    Object.keys(lastOf).sort().forEach(function (g) {
+      var x = lastOf[g];
+      if (x.c.unif !== 'Неоднородно') return;
+      var closed = seen.some(function (y) {
+        return y.s.date > x.s.date && y.c.unif !== 'Неоднородно' && y.mixers.some(function (mx) { return x.mixers.indexOf(mx) >= 0; });
+      });
+      if (closed) return;
+      hits.push({ group: g, date: x.s.date, text: 'Просев TMR ' + diagDm(x.s.date) + ' неоднородный: CV ' + fmt(x.c.worst, 1) + ' %' });
+      var first = diagSince(x.s.date, function (d) { return seen.some(function (y) { return y.s.group === g && y.s.date === d && y.c.unif === 'Неоднородно'; }); });
+      if (first) since.push(first);
+      if (x.s.date > date) date = x.s.date;
+    });
+    if (!hits.length) return null;
+    return diagCard('SIFT', date, hits, {
+      level: 'warn', since: since.sort()[0],
+      name: 'Неоднородный просев', title: 'Неоднородный просев: ' + (hits.length <= 2 ? diagNames(hits) : hits.length + ' ' + plural(hits.length, 'группа', 'группы', 'групп')),
+      text: 'Просев TMR неоднородный, повторного пока нет: ' + hits.slice(0, 6).map(function (h) { return h.group + ' (' + diagDm(h.date) + ')'; }).join(', ') +
+        (hits.length > 6 ? ' и ещё ' + (hits.length - 6) : '') + '.',
+      action: 'Повторить просев и проверить порядок загрузки и время смешивания'
+    });
+  }
+
+  // Карточки событий, сначала важные. q: cells, groups, model, day — последний прошедший день с замесами, today — идущий день,
+  // dates — дни окна, idleOn(дата) — простои миксеров, sifts, endDate, jumps.
+  function diagCards(q) {
+    var cards = [], day = q.day, today = q.today && q.model[q.today] ? q.today : '';
+    var hitsOf = function (d, code) { return d ? diagHits(q.cells, q.groups, d, code) : []; };
+    var add = function (code, d, hits, fallbackSince) {
+      if (!hits.length) return;
+      hits.forEach(function (h) {
+        h.since = diagSince(h.date, function (p) { return diagReason(q.cells[h.group + '|' + p], code); });
+      });
+      var since = hits.map(function (h) { return h.since; }).filter(Boolean).sort()[0];
+      cards.push(diagGroupCard(code, d, hits, since || fallbackSince || ''));
+    };
+    if (day) {
+      var shifts = hitsOf(day, 'SHIFT'), idle = q.idleOn(day);
+      idle.forEach(function (it, i) {
+        // Сдвинутые группы идут в карточку своего миксера, а если стоял не он — в первую.
+        var mine = shifts.filter(function (h) {
+          var own = idle.filter(function (o) { return o.mixer === h.cell.mixer; })[0] || idle[0];
+          return own === it;
+        });
+        cards.push(diagIdleCard(it, day, mine, diagSince(day, function (p) {
+          return q.idleOn(p).some(function (o) { return o.mixer === it.mixer; });
+        })));
+      });
+      if (!idle.length && shifts.length >= 3) add('SHIFT', day, shifts);
+      ['MISSED', 'FEWER', 'UNDERFED'].forEach(function (code) { add(code, day, hitsOf(day, code)); });
+      cards = cards.concat(diagScalesCards(day, q));
+    }
+    if (today) {
+      add('UNDERFED', today, hitsOf(today, 'UNDERFED'));
+      cards = cards.concat(diagScalesCards(today, q));
+    }
+    // Снижение нормы за прошедший и за идущий день — одна карточка, группа в ней один раз.
+    var cutBy = {}, cutDay = hitsOf(day, 'NORM_CUT').length ? day : today;
+    hitsOf(day, 'NORM_CUT').concat(hitsOf(today, 'NORM_CUT')).forEach(function (h) { cutBy[h.group] = h; });
+    var cuts = q.groups.filter(function (g) { return cutBy[g]; }).map(function (g) { return cutBy[g]; });
+    // Виден и за прошедший, и за идущий день, пусть даже у разных групп, — значит, длится уже два дня
+    var cutDates = cuts.map(function (h) { return h.date; }).sort();
+    add('NORM_CUT', cutDay, cuts, cutDates[0] < cutDates[cutDates.length - 1] ? cutDates[0] : '');
+    // Остатки — сразу после ввода, у каждой группы свой последний день; дата карточки — самая поздняя из них
+    ['LEFTOVERS', 'ATE_LESS'].forEach(function (code) {
+      var hits = diagLastRefHits(q.cells, q.groups, q.dates, day, code);
+      add(code, hits.map(function (h) { return h.date; }).sort().pop(), hits);
+      if (code !== 'ATE_LESS' || !hits.length) return;
+      var kinds = hits.map(function (h) { return q.jumps[h.group + '|' + h.date].kind; });
+      if (kinds.every(function (k) { return k === kinds[0]; }) && DIAG_ATE_ACTION[kinds[0]]) cards[cards.length - 1].action = DIAG_ATE_ACTION[kinds[0]];
+    });
+    var sift = diagSiftCard(q.sifts, q.endDate);
+    if (sift) cards.push(sift);
+    return cards.sort(function (a, b) {
+      return DIAG_RANK[a.level] - DIAG_RANK[b.level] || DIAG_CARD_ORDER.indexOf(a.code) - DIAG_CARD_ORDER.indexOf(b.code) ||
+        b.groups.length - a.groups.length || (a.date < b.date ? 1 : (a.date > b.date ? -1 : 0)) || (a.id < b.id ? -1 : 1);
+    });
+  }
+
+  // Итог дня: сколько СВ съели и сколько едят обычно одни и те же группы, плюсы вместе с минусами.
+  // Входят группы без перевода, с известной раздачей и хотя бы 4 днями для сравнения. ref — день из diagRefDay.
+  function diagDayTotal(ref, groups, cells, jumps) {
+    if (!ref) return null;
+    var all = { n: 0, eaten: 0, usual: 0 }, lact = { n: 0, eaten: 0, usual: 0 };
+    groups.forEach(function (g) {
+      var cell = cells[g + '|' + ref.date], j = jumps[g + '|' + ref.date];
+      if (!cell || cell.confounder || !(cell.heads > 0) || !j || !(j.days >= DIAG_MIN_DAYS) || !isNum(j.base)) return;
+      [all, cell.isLact ? lact : null].forEach(function (s) {
+        if (!s) return;
+        s.n++;
+        s.eaten += j.value * cell.heads;
+        s.usual += j.base * cell.heads;
+      });
+    });
+    var kg = function (x) { return Math.round(x) || 0; };
+    var pct = function (s) { return s.usual > 0 ? diagRound1((s.eaten / s.usual - 1) * 100) : null; };
+    return {
+      date: ref.date, groups: all.n, rows: ref.rows, refs: ref.refs, zeros: ref.zeros,
+      eatenKg: kg(all.eaten), usualKg: kg(all.usual), diffKg: kg(all.eaten - all.usual), pct: pct(all),
+      asUsual: all.usual > 0 && Math.abs(all.eaten / all.usual - 1) * 100 < 3 - DIAG_EPS,
+      lact: { groups: lact.n, diffKg: kg(lact.eaten - lact.usual), pct: pct(lact) }
+    };
+  }
+
+  // Итог дня одной строкой — для экрана и сводки.
+  function diagTotalText(total) {
+    if (!total) return 'Итог дня не посчитан: нет дня, где остатки внесены хотя бы у 80 % групп.';
+    if (!total.groups) return 'Итог за ' + diagDm(total.date) + ' не посчитан: сравнивать пока не с чем.';
+    return 'Съели за ' + diagDm(total.date) + ': ' + fmt(total.eatenKg / 1000, 1) + ' т СВ, ' +
+      (total.asUsual ? 'как обычно' : 'на ' + fmt(Math.abs(total.pct), 1) + ' % ' + (total.pct < 0 ? 'меньше' : 'больше') + ' обычного') +
+      ', ' + total.groups + ' ' + plural(total.groups, 'группа', 'группы', 'групп');
   }
 
   function diagnoseFarm(allData, st, opts) {
@@ -3249,14 +4515,11 @@
     var intakesRaw = (data.intakes || []).map(function (r) { return (r && r.data) ? r.data : r; }).filter(Boolean);
     var walks = (data.walks || []).map(function (r) { return (r && r.data) ? r.data : r; }).filter(Boolean);
     var manures = (data.manures || []).map(function (r) { return (r && r.data) ? r.data : r; }).filter(Boolean);
-    var dms = (data.dms || []).map(function (r) { return (r && r.data) ? r.data : r; }).filter(Boolean);
     var events = (data.events || []).map(function (r) { return (r && r.data) ? Object.assign({ id: r.id }, r.data) : r; }).filter(function (d) { return d && d.date && d.title; });
     var keplerDays = (data.keplerDays || []).map(function (r) { return (r && r.data) ? r.data : r; }).filter(function (d) { return d && d.date; });
 
-    var intakeCalcs = data.intakeCalcs || intakeAll(intakesRaw, cfg);
-
     var allDates = [];
-    intakeCalcs.forEach(function (ic) { if (ic.row && ic.row.date) allDates.push(ic.row.date); });
+    intakesRaw.forEach(function (r) { if (r.date) allDates.push(r.date); });
     sessions.forEach(function (s) { if (s.date) allDates.push(s.date); });
     walks.forEach(function (w) { if (w.date) allDates.push(w.date); });
     manures.forEach(function (m) { if (m.date) allDates.push(m.date); });
@@ -3265,23 +4528,36 @@
     allDates.sort();
     var latestDataDate = allDates.length ? allDates[allDates.length - 1] : '';
     var todayStr = o.today || latestDataDate || '';
-    var hasRecentToday = Boolean(todayStr && latestDataDate && (dayNum(todayStr) - dayNum(latestDataDate)) <= daysN);
+    var hasRecentToday = Boolean(todayStr && latestDataDate && (dayNum(todayStr) - dayNum(latestDataDate)) < daysN);
     var anchorDate = hasRecentToday ? todayStr : (latestDataDate || todayStr);
     var anchoredToHistory = Boolean(!hasRecentToday && latestDataDate);
-    var dates = anchorDate ? dateListEndingAt(anchorDate, daysN) : [];
-    var dateSet = {};
+    // Считаем всегда за 14 дней: от ширины окна зависит только то, что показано, а не причины, карточки и итог.
+    var calcDates = anchorDate ? dateListEndingAt(anchorDate, DIAG_PAST_DAYS) : [];
+    var dates = calcDates.slice(-daysN);
+    var calcSet = {}, dateSet = {};
+    calcDates.forEach(function (d) { calcSet[d] = true; });
     dates.forEach(function (d) { dateSet[d] = true; });
 
-    var groups = (cfg.groups || []).slice();
-    var pushG = function (g) { if (g && groups.indexOf(g) < 0) groups.push(g); };
-    intakeCalcs.forEach(function (ic) { if (ic.row && dateSet[ic.row.date]) pushG(ic.row.group); });
-    sessions.forEach(function (s) { if (dateSet[s.date] && (s.kind || 'TMR') === 'TMR') pushG(s.group); });
-    walks.forEach(function (w) { if (dateSet[w.date]) pushG(w.group); });
-    manures.forEach(function (m) { if (dateSet[m.date]) pushG(m.group); });
+    var groupsIn = function (set) {
+      var list = (cfg.groups || []).slice();
+      var push = function (row) { if (set[row.date] && row.group && list.indexOf(row.group) < 0) list.push(row.group); };
+      intakesRaw.forEach(push);
+      sessions.forEach(function (s) { if ((s.kind || 'TMR') === 'TMR') push(s); });
+      walks.forEach(push);
+      manures.forEach(push);
+      return list;
+    };
+    var groups = groupsIn(calcSet);
 
-    var keplerStat = analyzeKeplerPeriod(keplerDays, sessions, intakesRaw, cfg, { days: daysN, endDate: anchorDate, shifts: data.shifts });
+    var liveDay = o.today || '';
+    var context = diagFeedContext(keplerDays, cfg, groups, intakesRaw, events, liveDay);
+    var model = context.model, rawByGD = context.rawByGD, moved = context.moved, partial = context.partial, pastOf = context.pastOf;
+    var keplerReport = function (days) {
+      return analyzeKeplerPeriod(keplerDays, sessions, intakesRaw, cfg, { days: days, endDate: anchorDate, shifts: data.shifts }, context);
+    };
+    var calcStat = keplerReport(DIAG_PAST_DAYS), keplerStat = daysN === DIAG_PAST_DAYS ? calcStat : keplerReport(daysN);
     var kBatchByDG = {};
-    keplerStat.batches.forEach(function (b) {
+    calcStat.batches.forEach(function (b) {
       b.deliveries.forEach(function (dl) {
         if (!dl.group) return;
         var k = dl.group + '|' + b.date;
@@ -3290,23 +4566,62 @@
       });
     });
 
+    var intakeCalcs = intakeAll(diagIntakeRows(intakesRaw, model), cfg);
+    var jumps = diagJumps(intakeCalcs, moved.at);
+
     // Индексация по group|date (для всех дат, включая -3 дн. до окна для До->После)
-    var intByGD = {}, siftByGD = {}, walkByGD = {}, manByGD = {}, lastMixerByG = {};
+    var intByGD = {}, siftByGD = {}, walkByGD = {}, manByGD = {}, lastMixerByG = {}, mixerDays = {};
+    var seeMixer = function (g, d, mixer) { (mixerDays[g] || (mixerDays[g] = {}))[d] = mixer; };
+    // Миксеры группы за самый поздний день из ведомостей и просевов: порядок записей на ответ не влияет.
+    // В записи может стоять несколько миксеров через запятую.
+    var seeLastMixer = function (g, d, mixer) {
+      var names = String(mixer || '').split(',').map(mixerKey).filter(Boolean);
+      if (!names.length) return;
+      var last = lastMixerByG[g];
+      if (!last || d > last.date) lastMixerByG[g] = { date: d, names: names };
+      else if (d === last.date) last.names = last.names.concat(names);
+    };
     intakeCalcs.slice().sort(function (a, b) {
       var da = a.row.date || '', db = b.row.date || '';
       return da < db ? -1 : (da > db ? 1 : 0);
     }).forEach(function (ic) {
       if (!ic.row || !ic.row.group || !ic.row.date) return;
       intByGD[ic.row.group + '|' + ic.row.date] = ic;
-      if (ic.row.mixer) lastMixerByG[ic.row.group] = ic.row.mixer;
+      seeLastMixer(ic.row.group, ic.row.date, ic.row.mixer);
     });
+    var siftItems = {};
     sessions.forEach(function (s) {
       if ((s.kind || 'TMR') !== 'TMR' || !s.group || !s.date) return;
       var sc = sessionCalc(s, cfg);
       if (sc.n <= 0) return;
-      if (s.mixer) lastMixerByG[s.group] = s.mixer;
+      seeLastMixer(s.group, s.date, s.mixer);
       var k = s.group + '|' + s.date;
-      if (!siftByGD[k] || sc.n > siftByGD[k].c.n) siftByGD[k] = { s: s, c: sc };
+      (siftItems[k] || (siftItems[k] = [])).push({ s: s, c: sc });
+    });
+    Object.keys(siftItems).forEach(function (k) {
+      var agg = siftDay(siftItems[k], cfg), bad = agg.c.unif === 'Неоднородно';
+      agg.items.forEach(function (x) { if (x.s.mixer) seeMixer(x.s.group, x.s.date, x.s.mixer); });
+      siftByGD[k] = {
+        s: agg.s, c: agg.c,
+        mixers: agg.items.filter(function (x) { return bad ? x.c.unif === 'Неоднородно' : siftJudged(x.c); })
+          .map(function (x) { return mixerKey(localMixer(x.s.mixer, cfg)); }).filter(Boolean)
+      };
+    });
+    intakesRaw.forEach(function (r) { if (r.group && r.date && r.mixer) seeMixer(r.group, r.date, r.mixer); });
+    // Замес главнее ведомости и просева, как и в самой клетке за этот день. Если группу кормили два миксера,
+    // помним тот же замес, что показывает клетка: первый в списке замесов, то есть с наибольшим номером.
+    Object.keys(model).forEach(function (d) {
+      var shown = {};
+      model[d].batches.forEach(function (b, i) {
+        var id = diagBatchId(b.source, d, i);
+        b.recips.forEach(function (r) {
+          if (!shown[r.group] || id.localeCompare(shown[r.group].id) > 0) shown[r.group] = { id: id, batch: b };
+        });
+      });
+      Object.keys(shown).forEach(function (g) {
+        var b = shown[g].batch;
+        if (b.source.mx) seeMixer(g, d, b.mixer);
+      });
     });
     walks.forEach(function (w) {
       if (!w.group || !w.date) return;
@@ -3320,23 +4635,23 @@
     });
 
     var cells = {}, cellList = [];
-    var allCheckDates = dates.slice();
-    if (dates.length) {
-      var firstDn = dayNum(dates[0]);
-      for (var pre = 3; pre >= 1; pre--) allCheckDates.unshift(isoFromDayNum(firstDn - pre));
+    // Ещё три дня до окна расчёта — для «До → После»; дни идут по порядку, «норму снизили» помнит вчерашнее.
+    var allCheckDates = calcDates.slice();
+    if (calcDates.length) {
+      var firstDn = dayNum(calcDates[0]);
+      for (var pre = 1; pre <= 3; pre++) allCheckDates.unshift(isoFromDayNum(firstDn - pre));
     }
 
     groups.forEach(function (g) {
       var gt = groupTypeFor(g, cfg);
       var refNorm = intakeRefNormFor(gt, cfg);
-      var mNorm = manureNormsFor(gt, cfg);
-      var wNorm = walkNormsFor(gt, cfg);
       var isLact = gt === 'lact' || gt === 'fresh';
 
       allCheckDates.forEach(function (dIso) {
         var key = g + '|' + dIso;
         var ic = intByGD[key] || null;
-        var row = ic ? ic.row : {};
+        var raw = rawByGD[key] || null, row = raw || {};
+        var rec = model[dIso] ? (model[dIso].feeds[g] || null) : null;
         var sf = siftByGD[key] || null;
         var wk = walkByGD[key] || null;
         var mn = manByGD[key] || null;
@@ -3344,300 +4659,61 @@
         var kbMain = kbHits[0] || null;
 
         var dmi = ic && isNum(ic.dmi) ? ic.dmi : null;
-        var baseAvg = ic && isNum(ic.prevAvg7) ? ic.prevAvg7 : (ic && isNum(ic.avg7) ? ic.avg7 : null);
-        var dmiDev = ic && isNum(ic.effDev) ? Math.round(ic.effDev * 10) / 10 : (ic && isNum(ic.dev) ? Math.round(ic.dev * 10) / 10 : null);
+        var j = jumps[key] || null, cmp = Boolean(j && j.days >= DIAG_MIN_DAYS && isNum(j.pct));
+        var baseAvg = cmp ? j.base : null, dmiDev = cmp ? diagRound1(j.pct) : null;
         var refPct = ic && isNum(ic.refpct) ? Math.round(ic.refpct * 10) / 10 : null;
-        var mixer = (kbMain && kbMain.batch.mixer) || row.mixer || (sf && sf.s.mixer) || lastMixerByG[g] || '';
+        var mixer = (kbMain && kbMain.batch.mixer) || row.mixer || (sf && sf.s.mixer) || diagMixerAt(mixerDays[g], dIso);
         var icFill = ic && ic.mixerFill ? (isNum(ic.mixerFill.pct) ? ic.mixerFill.pct : (isNum(ic.mixerFill.fillPct) ? ic.mixerFill.fillPct : null)) : null;
         var sfFill = sf && sf.c.mixerFill ? (isNum(sf.c.mixerFill.fillPct) ? sf.c.mixerFill.fillPct : (isNum(sf.c.mixerFill.pct) ? sf.c.mixerFill.pct : null)) : null;
-        var fillPct = isNum(icFill) ? icFill : (kbMain && isNum(kbMain.batch.fillPct) ? kbMain.batch.fillPct : sfFill);
-        var delayT1 = (kbMain && isNum(kbMain.dl.delayT1)) ? kbMain.dl.delayT1 : 0;
-        var delayT2 = (kbMain && isNum(kbMain.dl.delayT2)) ? kbMain.dl.delayT2 : 0;
-        var missedT2 = Boolean(kbMain && kbMain.dl.missedT2);
-        var mixDurMin = kbMain ? kbMain.batch.mixMin : null;
-        var heads = ic && isNum(row.heads) ? row.heads : null;
-        var prevHeads = ic && isNum(ic.prevDayHeads) ? ic.prevDayHeads : null;
-        var headsRange = (ic && Array.isArray(row.headsRange) && row.headsRange.length === 2) ? row.headsRange : null;
+        var fillPct = rec ? (rec.fills.length ? Math.round(mean(rec.fills) * 10) / 10 : null) : (isNum(icFill) ? icFill : sfFill);
+        // Перегруз — по самому загруженному замесу группы, а в клетке — средняя загрузка
+        var fillMax = rec ? Math.max.apply(null, rec.fills) : fillPct;
+        var mixDurMin = rec ? rec.mixMin : null;
+        var heads = isNum(row.heads) ? row.heads : null;
+        var mv = moved.at(g, dIso), prevHeads = isNum(moved.prev[key]) ? moved.prev[key] : null;
+        var headsRange = (Array.isArray(row.headsRange) && row.headsRange.length === 2) ? row.headsRange : null;
 
-        // Проверка конфаундера «Перегруппировка / скачок поголовья»
-        var confounder = null;
-        var qualityNote = '';
-        if (isNum(heads) && heads > 0) {
-          var jumpPct = (isNum(prevHeads) && prevHeads > 0) ? Math.abs(heads - prevHeads) / prevHeads : 0;
-          var rangePct = headsRange ? Math.abs(headsRange[1] - headsRange[0]) / heads : 0;
-          if (jumpPct >= 0.08 || rangePct >= 0.08) {
-            var nextIso = isoFromDayNum(dayNum(dIso) + 1);
-            var nextIc = intByGD[g + '|' + nextIso];
-            var recoveredNext = Boolean(nextIc && isNum(nextIc.effDev) && nextIc.effDev > -4);
-            var hasRegroupEv = events.some(function (ev) {
-              return ev.eventType === 'regroup' && Math.abs(dayNum(dIso) - dayNum(ev.date)) <= 1 &&
-                (!ev.groups || !ev.groups.length || ev.groups.indexOf(g) >= 0);
-            });
-            var prevIso = ic ? ic.prevDayDate : '';
-            var prevIc = prevIso ? intByGD[g + '|' + prevIso] : null;
-            var fedJumpPct = (prevIc && prevIc.row && isNum(prevIc.row.fed) && prevIc.row.fed > 0 && isNum(row.fed))
-              ? Math.abs(row.fed - prevIc.row.fed) / prevIc.row.fed : 0;
-            if (hasRegroupEv || recoveredNext || (fedJumpPct < Math.max(jumpPct, rangePct) * 0.5)) {
-              confounder = 'regroup';
-              qualityNote = 'Скачок поголовья (' + (isNum(prevHeads) ? prevHeads + '→' + heads : (headsRange ? headsRange[0] + '–' + headsRange[1] : heads)) + ' гол.): расход на голову за этот день неточный.';
-            }
-          }
-        }
+        var confounder = mv ? 'regroup' : null;
 
-        // Индекс достоверности
         var hasIntakeNoRef = Boolean(ic && !isNum(dmi));
-        var dqRow = ic ? intakeDataQuality(row) : null;
-        var conf = 95;
-        if (!ic && !sf && !wk && !mn && !kbMain) conf = 0;
-        else {
-          if (hasIntakeNoRef) { conf -= 35; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.refNone ? 'Остатки в этот день не взвешивали — потребление СВ не рассчитано.' : 'Не внесены остатки — потребление СВ не рассчитано.'); }
-          if (row.headsIncomplete) { conf -= 25; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.headsIncompleteNote || 'Неполное поголовье секций Kepler.'); }
-          if (row.headsPartial) { conf -= 15; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.headsPartialNote || 'Поголовье из Kepler неполное.'); }
-          if (row.headsSource === 'current') { conf -= 15; qualityNote = (qualityNote ? qualityNote + ' ' : '') + 'Поголовье взято из текущего справочника Kepler.'; }
-          if (row.fedEstimated) { conf -= 20; qualityNote = (qualityNote ? qualityNote + ' ' : '') + (row.fedEstimatedNote || 'Выгрузка оценена по загрузке миксера.'); }
-          if (!sf && !wk && !mn) conf -= 10;
-          conf = Math.max(20, conf);
-        }
-
-        var lostDmKg = (!confounder && isNum(heads) && isNum(dmi) && isNum(baseAvg) && isNum(dmiDev) && dmiDev < -3)
-          ? Math.round(heads * Math.max(0, baseAvg - dmi)) : 0;
-
-        var hasAnyObs = Boolean(ic || sf || wk || mn || kbMain);
-        var status = 'empty';
-        if (hasAnyObs) {
-          status = 'good';
-          if (confounder === 'regroup') {
-            status = 'confounder';
-          } else if (conf < 55 && isNum(dmiDev) && dmiDev <= -5) {
-            status = 'warn';
-          } else if (
-            (sf && sf.c.unif === 'Неоднородно') ||
-            (isNum(fillPct) && (fillPct > 95 || fillPct < 30)) ||
-            (wk && (wk.c.varied || (wk.c.hasRum && wk.c.rumPct < wNorm.rumMin))) ||
-            (mn && ((isNum(mn.m.starch) && mn.m.starch > cfg.m.starchMax) || mn.c.p[0] > mNorm[0])) ||
-            (isNum(dmiDev) && dmiDev < -8) || Math.abs(delayT1) > 45 || Math.abs(delayT2) > 45 || missedT2
-          ) {
-            status = 'bad';
-          } else if (
-            (isNum(dmiDev) && dmiDev <= -5) ||
-            (isNum(fillPct) && (fillPct > 85 || fillPct < 40)) ||
-            (isNum(refPct) && (refPct < refNorm[0] || refPct > refNorm[1])) ||
-            (wk && wk.c.hasRum && wk.c.rumPct < wNorm.rumTarget) ||
-            Math.abs(delayT1) > 30 || Math.abs(delayT2) > 30 || (isNum(mixDurMin) && mixDurMin > 75)
-          ) {
-            status = 'warn';
-          } else if (hasIntakeNoRef) {
-            status = 'incomplete';
-          }
-        }
+        var daily = diagDailyFeed(context, g, dIso), feed = daily.feed;
+        if (rec) feed.usualPlanPerHead = diagUsualPlan(g, rec.n, pastOf(dIso), model, context.headsAt, moved.at);
+        var hasAnyObs = Boolean(raw || sf || wk || mn || kbMain || feed);
+        var reasons = diagCellReasons({
+          raw: raw, heads: heads, prevHeads: prevHeads, headsRange: headsRange, moved: mv, dmi: dmi, jump: j,
+          countReasons: daily.reasons, part: Boolean(rec && rec.part),
+          date: dIso, prevCut: diagReason(cells[g + '|' + isoFromDayNum(dayNum(dIso) - 1)], 'NORM_CUT'),
+          refPct: ic && isNum(ic.refpct) ? ic.refpct : null, refNorm: refNorm, isLact: isLact,
+          sift: sf, walk: wk, manure: mn, fillMax: fillMax, mixDurMin: mixDurMin, spreadThr: cfg.w.spreadThr, starchMax: cfg.m.starchMax,
+          feed: feed
+        });
+        var status = diagCellStatus(reasons, hasAnyObs);
 
         var cellObj = {
           key: key, group: g, stage: gt, stageLabel: GROUP_TYPE_LABEL[gt] || 'Дойные', isLact: isLact,
           date: dIso, heads: heads, prevHeads: prevHeads, headsRange: headsRange,
-          dmi: dmi, baseAvg: baseAvg, dmiDev: dmiDev, lostDmKg: lostDmKg,
+          reasons: reasons, approx: Boolean((feed && feed.est) || row.headsIncomplete || row.headsPartial), feed: feed,
+          dmi: dmi, baseAvg: baseAvg, dmiDev: dmiDev,
           refPct: refPct, refNorm: refNorm,
           mixer: mixer, fillPct: fillPct, batchKg: row.batchKg || (kbMain ? kbMain.batch.loadKg : null),
-          mixDurMin: mixDurMin, delayT1: delayT1, delayT2: delayT2, missedT2: missedT2,
+          mixDurMin: mixDurMin,
           sift: sf, walk: wk, manure: mn, kepler: kbMain, intake: ic,
-          hasIntakeNoRef: hasIntakeNoRef, refNone: Boolean(hasIntakeNoRef && row.refNone), isEstimated: dqRow ? dqRow.isEstimated : false,
-          confounder: confounder, qualityNote: qualityNote, confidence: conf, status: status
+          hasIntakeNoRef: hasIntakeNoRef, refNone: Boolean(hasIntakeNoRef && row.refNone),
+          confounder: confounder, status: status
         };
         cells[key] = cellObj;
         if (dateSet[dIso]) cellList.push(cellObj);
       });
     });
 
-    // Сборка коренных причин по кластерам
-    var roots = [];
     var minD = dates[0] || '', maxD = dates[dates.length - 1] || '';
-
-    var summarizeKeys = function (keys) {
-      var latestByG = {};
-      keys.forEach(function (k) {
-        var c = cells[k];
-        if (!c || c.confounder) return;
-        if (!latestByG[c.group] || c.date > latestByG[c.group].date) latestByG[c.group] = c;
-      });
-      var lostDm = 0, milkRisk = 0, confArr = [], gNames = [], latestDate = minD;
-      Object.keys(latestByG).forEach(function (g) {
-        var c = latestByG[g];
-        lostDm += c.lostDmKg || 0;
-        if (c.isLact) milkRisk += Math.round((c.lostDmKg || 0) * 1.6);
-        if (c.confidence > 0) confArr.push(c.confidence);
-        gNames.push(g);
-        if (c.date > latestDate) latestDate = c.date;
-      });
-      return {
-        lostDmKg: lostDm, milkRiskKg: milkRisk,
-        confidence: confArr.length ? Math.round(mean(confArr)) : 80,
-        groupsCount: gNames.length, groups: gNames, latestDate: latestDate
-      };
-    };
-
-    // 1) Кластер FEED_WEATHER: синхронная просадка на >= 2 миксерах (или >= 3 группах)
-    var dmIssues = dms.length && anchorDate ? dmBoard(dms, cfg, anchorDate).filter(function (x) {
-      return x.crop !== 'Готовый TMR' && x.needsAdj && x.daysAgo !== null && x.daysAgo >= 0 && x.daysAgo <= 14;
-    }) : [];
-    var allowedStageForFeed = function (stage) {
-      if (!dmIssues.length || !cfg.feedStages) return true;
-      return dmIssues.some(function (fi) {
-        var stList = cfg.feedStages[fi.name];
-        return !Array.isArray(stList) || !stList.length || stList.indexOf(stage) >= 0;
-      });
-    };
-    var feedByDayMixers = {};
-    cellList.forEach(function (c) {
-      if (c.confounder || c.confidence < 55 || !isNum(c.dmiDev) || c.dmiDev > -5) return;
-      if (!allowedStageForFeed(c.stage)) return;
-      var mKey = c.mixer || c.group;
-      if (!feedByDayMixers[c.date]) feedByDayMixers[c.date] = {};
-      feedByDayMixers[c.date][mKey] = true;
+    var siftList = Object.keys(siftByGD).map(function (k) { return siftByGD[k]; });
+    var day = diagLastDay(calcDates, model, liveDay), refStat = diagRefDay(intakesRaw, calcDates);
+    var roots = diagCards({
+      cells: cells, groups: groups, model: model, sifts: siftList, endDate: anchorDate,
+      day: day, today: liveDay, dates: calcDates, jumps: jumps,
+      idleOn: function (d) { return model[d] && !partial[d] && d !== liveDay ? diagIdleMixers(d, model, pastOf(d)) : []; }
     });
-    var crossDates = Object.keys(feedByDayMixers).filter(function (d) { return Object.keys(feedByDayMixers[d]).length >= 2; }).sort();
-    if (crossDates.length) {
-      var feedKeys = [];
-      crossDates.forEach(function (d) {
-        groups.forEach(function (g) {
-          var c = cells[g + '|' + d];
-          if (c && !c.confounder && c.confidence >= 55 && isNum(c.dmiDev) && c.dmiDev <= -5 && allowedStageForFeed(c.stage)) {
-            feedKeys.push(c.key);
-          }
-        });
-      });
-      var imp1 = summarizeKeys(feedKeys);
-      var nearFeedEv = events.filter(function (e) {
-        return (e.eventType === 'pit_layer' || e.eventType === 'weather' || e.eventType === 'ration') &&
-          dayNum(e.date) <= dayNum(crossDates[0]) && dayNum(e.date) >= dayNum(crossDates[0]) - 2;
-      })[0];
-      var nonAffected = groups.filter(function (g) {
-        return imp1.groups.indexOf(g) < 0 && crossDates.some(function (d) { var c = cells[g + '|' + d]; return c && c.status === 'good'; });
-      });
-      var feedNames = dmIssues.map(function (x) { return x.name + ' (' + signed(x.last.calc.delta, 1) + ' п.п.)'; });
-      roots.push({
-        id: 'rc-feed-sync', code: 'FEED_WEATHER',
-        level: imp1.confidence < 55 ? 'warn' : 'bad',
-        kind: 'Корм / погода · ' + imp1.groupsCount + ' гр. (' + Object.keys(feedByDayMixers[crossDates[0]]).length + ' миксера)',
-        title: nearFeedEv ? nearFeedEv.title : (dmIssues.length ? ('Не обновлено СВ: ' + dmIssues[0].name) : 'Одновременное падение СВ на разных миксерах'),
-        chain: 'Синхронная просадка потребления с ' + ruDate(crossDates[0]) + (nearFeedEv ? ' после события «' + (EVENT_TYPE_LABEL[nearFeedEv.eventType] || nearFeedEv.eventType) + '»' : '') + (feedNames.length ? '; сдвиг СВ в замерах: ' + feedNames.join(', ') : '') + '.',
-        diffProof: 'Почему не один миксер: затронуты группы разных миксеров' + (nonAffected.length ? '; группы в норме: ' + nonAffected.slice(0, 3).join(', ') + '.' : '.'),
-        action: dmIssues.length ? ('Обновить фактическое СВ «' + dmIssues[0].name + '» в Kepler до утреннего замеса.') : 'Проверить СВ силоса/сенажа и срез траншеи на нагрев и влажность.',
-        cellKeys: feedKeys, focusGroup: imp1.groups[0] || groups[0] || '', focusDate: imp1.latestDate,
-        lostDmKg: imp1.lostDmKg, milkRiskKg: imp1.milkRiskKg, confidence: imp1.confidence
-      });
-    }
-
-    // 2) Кластер MIXER_DOSING: группировка по миксеру
-    var mxCellsMap = {};
-    cellList.forEach(function (c) {
-      if (!c.mixer || c.confounder) return;
-      var hasTechSign = (isNum(c.fillPct) && (c.fillPct > 85 || c.fillPct < 35)) ||
-        (c.sift && c.sift.c.unif === 'Неоднородно') ||
-        (c.walk && c.walk.c.varied) ||
-        (c.manure && isNum(c.manure.m.starch) && c.manure.m.starch > cfg.m.starchMax);
-      if (hasTechSign) {
-        if (!mxCellsMap[c.mixer]) mxCellsMap[c.mixer] = [];
-        mxCellsMap[c.mixer].push(c.key);
-      }
-    });
-    Object.keys(mxCellsMap).forEach(function (mx) {
-      var keys = mxCellsMap[mx];
-      var imp2 = summarizeKeys(keys);
-      var fillVals = keys.map(function (k) { return cells[k].fillPct; }).filter(isNum);
-      var maxFill = fillVals.length ? Math.max.apply(null, fillVals) : null;
-      var cvVals = keys.map(function (k) { return cells[k].sift ? cells[k].sift.c.worst : null; }).filter(isNum);
-      var maxCv = cvVals.length ? Math.max.apply(null, cvVals) : null;
-      var otherMixersOk = (cfg.mixers || []).filter(function (m2) { return m2 !== mx && !mxCellsMap[m2]; });
-      var level2 = (isNum(maxFill) && maxFill > 95) || (isNum(maxCv) && maxCv > cfg.p.cvLimit) ? 'bad' : 'warn';
-      roots.push({
-        id: 'rc-mx-' + mx.replace(/[^A-Za-zА-Яа-я0-9]+/g, '_'), code: 'MIXER_DOSING',
-        level: level2,
-        kind: 'Миксер · ' + mx + ' · ' + imp2.groupsCount + ' гр.',
-        title: (isNum(maxFill) && maxFill > 85 ? ('Перегруз ' + mx + ' (до ' + fmt(maxFill, 0) + '%)') : ('Нарушение смешивания на ' + mx)) + (isNum(maxCv) ? (' · CV до ' + fmt(maxCv, 1) + '%') : ''),
-        chain: 'Отклонения по миксеру ' + mx + ': загрузка бункера / неоднородность просева и физиологический след (жвачка, разброс навоза, крахмал) у групп ' + imp2.groups.join(', ') + '.',
-        diffProof: otherMixersOk.length ? ('Почему не остальные миксеры: ' + otherMixersOk.slice(0, 3).join(', ') + ' работают без системного срыва CV и перегруза.') : 'Подтверждено несколькими независимыми замерами на одном миксере.',
-        action: isNum(maxFill) && maxFill > 85 ? ('Делить замес ' + mx + ' на 2 загрузки (в коридор 40–85%), проверить ножи шнека.') : ('Проверить время смешивания, порядок загрузки и ножи ' + mx + '.'),
-        cellKeys: keys, focusGroup: imp2.groups[0] || '', focusDate: imp2.latestDate,
-        lostDmKg: imp2.lostDmKg, milkRiskKg: imp2.milkRiskKg, confidence: imp2.confidence
-      });
-    });
-
-    // 3) Кластер SCHEDULE: сбой времени раздач или пропуск 2-й раздачи
-    var schedKeys = [], missedTotal = 0, maxDelayAbs = 0;
-    cellList.forEach(function (c) {
-      if (Math.abs(c.delayT1) > 30 || Math.abs(c.delayT2) > 30 || c.missedT2 || (isNum(c.mixDurMin) && c.mixDurMin > 75)) {
-        schedKeys.push(c.key);
-        if (c.missedT2) missedTotal++;
-        maxDelayAbs = Math.max(maxDelayAbs, Math.abs(c.delayT1), Math.abs(c.delayT2));
-      }
-    });
-    if (schedKeys.length) {
-      var imp3 = summarizeKeys(schedKeys);
-      roots.push({
-        id: 'rc-sched', code: 'SCHEDULE',
-        level: missedTotal > 0 || maxDelayAbs > 45 ? 'bad' : 'warn',
-        kind: 'График и кратность · ' + imp3.groupsCount + ' гр.',
-        title: 'Сбой графика раздач (сдвиг до ' + maxDelayAbs + ' мин)' + (missedTotal ? ' и пропуск 2-й раздачи' : ''),
-        chain: 'Выявлены смещения утренней/вечерней раздачи от нормы' + (missedTotal ? ' и пропущенные кормления (' + missedTotal + ' шт.)' : '') + ' — провоцируют жадный захват и сдвиг рубцового pH.',
-        diffProof: 'Подтверждается фактическими отметками времени выгрузок в Kepler по слотам кормления.',
-        action: 'Выровнять график первого выезда (допустимо ±30 мин) и закрыть все плановые кратности раздачи.',
-        cellKeys: schedKeys, focusGroup: imp3.groups[0] || '', focusDate: imp3.latestDate,
-        lostDmKg: Math.round(imp3.lostDmKg * 0.4), milkRiskKg: Math.round(imp3.milkRiskKg * 0.4), confidence: imp3.confidence
-      });
-    }
-
-    // 4) Кластер PEN_LOCAL: метод исключения (локальная просадка при контрольной группе в норме на том же миксере)
-    groups.forEach(function (g) {
-      var badKeys = [], controlsSeen = [];
-      dates.forEach(function (dIso) {
-        var c = cells[g + '|' + dIso];
-        if (!c || c.confounder || c.confidence < 55 || !isNum(c.dmiDev) || c.dmiDev > -5) return;
-        if (isNum(c.fillPct) && c.fillPct > 85) return;
-        var controls = groups.filter(function (g2) {
-          if (g2 === g) return false;
-          var c2 = cells[g2 + '|' + dIso];
-          if (!c2 || c2.confounder || !isNum(c2.dmiDev) || c2.dmiDev <= -3) return false;
-          if (c.mixer && c2.mixer) return c2.mixer === c.mixer && (!isNum(c2.fillPct) || c2.fillPct <= 85);
-          return c2.stage === c.stage;
-        });
-        if (controls.length > 0 && !(crossDates.indexOf(dIso) >= 0 && feedByDayMixers[dIso] && Object.keys(feedByDayMixers[dIso]).length >= 2)) {
-          badKeys.push(c.key);
-          controls.forEach(function (nm) { if (controlsSeen.indexOf(nm) < 0) controlsSeen.push(nm); });
-        }
-      });
-      if (badKeys.length) {
-        var imp4 = summarizeKeys(badKeys);
-        var lastC = cells[badKeys[badKeys.length - 1]];
-        roots.push({
-          id: 'rc-local-' + g.replace(/[^A-Za-zА-Яа-я0-9]+/g, '_'), code: 'PEN_LOCAL',
-          level: lastC.dmiDev <= -8 ? 'bad' : 'warn',
-          kind: 'Секция · метод исключения',
-          title: 'Локальная просадка в «' + g + '» (' + signed(lastC.dmiDev, 1) + '%)',
-          chain: 'Снижение потребления при штатной загрузке миксера' + (isNum(lastC.refPct) ? (' и остатках ' + fmt(lastC.refPct, 1) + '% (цель ' + fmt(lastC.refNorm[0], 1) + '–' + fmt(lastC.refNorm[1], 1) + '%)') : '') + '.',
-          diffProof: 'Почему не корм и не миксер: контрольная группа на том же ' + (lastC.mixer || 'рационе') + ' (' + controlsSeen.slice(0, 3).join(', ') + ') отклонений не дала.',
-          action: 'Осмотреть секцию «' + g + '»: поилки, вентиляцию, скученность, хромоту и ночное подталкивание корма.',
-          cellKeys: badKeys, focusGroup: g, focusDate: lastC.date,
-          lostDmKg: imp4.lostDmKg, milkRiskKg: imp4.milkRiskKg, confidence: imp4.confidence
-        });
-      }
-    });
-
-    // 5) Предохранитель качества данных Kepler
-    var lowConfCells = cellList.filter(function (c) { return !c.confounder && c.confidence > 0 && c.confidence < 55 && isNum(c.dmiDev) && c.dmiDev <= -5; });
-    if (lowConfCells.length) {
-      var imp5 = summarizeKeys(lowConfCells.map(function (c) { return c.key; }));
-      var sampleL = lowConfCells[lowConfCells.length - 1];
-      roots.push({
-        id: 'rc-data-quality', code: 'DATA_QUALITY', level: 'info',
-        kind: 'Сверка Kepler · ' + imp5.groupsCount + ' гр.',
-        title: 'Требуется сверка «' + sampleL.group + '» (достоверность ' + sampleL.confidence + '%)',
-        chain: sampleL.qualityNote || 'Расчёт по оценке: данные Kepler за день неполные.',
-        diffProof: 'Оценочные цифры показаны отдельно от настоящих сбоев кормления.',
-        action: 'Сверить поголовье и выгрузки группы в Kepler за ' + ruDate(sampleL.date) + '.',
-        cellKeys: lowConfCells.map(function (c) { return c.key; }),
-        focusGroup: sampleL.group, focusDate: sampleL.date,
-        lostDmKg: imp5.lostDmKg, milkRiskKg: imp5.milkRiskKg, confidence: sampleL.confidence
-      });
-    }
 
     // 6) Верификация «До → После» для корректирующих мер (на фиксированной базе и фактическом DMI)
     var fixEffects = [];
@@ -3645,7 +4721,7 @@
       var evDn = dayNum(ev.date);
       if (!isNum(evDn) || !dates.length || evDn < dayNum(minD) - 2 || evDn > dayNum(maxD)) return;
       var targetGroups = (ev.groups && ev.groups.length) ? ev.groups : groups.filter(function (g) {
-        if (ev.mixer) return lastMixerByG[g] === ev.mixer;
+        if (ev.mixer) return Boolean(lastMixerByG[g]) && lastMixerByG[g].names.indexOf(mixerKey(ev.mixer)) >= 0;
         var gt = groupTypeFor(g, cfg);
         return gt === 'lact' || gt === 'fresh';
       });
@@ -3729,118 +4805,70 @@
       });
     });
 
-    var rank = { bad: 3, warn: 2, info: 1 };
-    roots.sort(function (a, b) {
-      return (rank[b.level] - rank[a.level]) || (b.lostDmKg - a.lostDmKg) || (b.confidence - a.confidence);
-    });
-
     var confounders = cellList.filter(function (c) { return c.confounder === 'regroup'; });
-    var calcDateLoss = function (targetDateIso) {
-      var dm = 0, mr = 0;
-      if (!targetDateIso) return { dm: 0, milkRisk: 0 };
-      groups.forEach(function (g) {
-        var c = cells[g + '|' + targetDateIso];
-        if (!c || c.confounder || c.confidence < 55 || !(c.lostDmKg > 0)) return;
-        dm += c.lostDmKg;
-        if (c.isLact) mr += Math.round(c.lostDmKg * 1.6);
-      });
-      return { dm: dm, milkRisk: mr };
-    };
-    var curLoss = calcDateLoss(anchorDate);
-    var totalLostDmKg = curLoss.dm;
-    var totalMilkRiskKg = curLoss.milkRisk;
-    var peakLostDmKg = 0, peakMilkRiskKg = 0, peakLostDate = '';
-    dates.forEach(function (dIso) {
-      var dl = calcDateLoss(dIso);
-      if (dl.dm > peakLostDmKg) {
-        peakLostDmKg = dl.dm;
-        peakMilkRiskKg = dl.milkRisk;
-        peakLostDate = dIso;
-      }
-    });
+
+    // Строки матрицы: группы с записями в показанные дни и группы из карточек.
+    var rowGroups = groupsIn(dateSet);
+    roots.forEach(function (r) { r.groups.forEach(function (h) { rowGroups.push(h.group); }); });
 
     return {
       anchorDate: anchorDate, anchoredToHistory: anchoredToHistory,
-      dates: dates, groups: groups, cells: cells, cellList: cellList,
+      dates: dates, groups: groups.filter(function (g) { return rowGroups.indexOf(g) >= 0; }), cells: cells, cellList: cellList,
       events: events.filter(function (e) { return dateSet[e.date]; }),
       roots: roots, confounders: confounders, fixEffects: fixEffects,
-      keplerStat: keplerStat,
-      totalLostDmKg: totalLostDmKg, totalMilkRiskKg: totalMilkRiskKg,
-      peakLostDmKg: peakLostDmKg, peakMilkRiskKg: peakMilkRiskKg, peakLostDate: peakLostDate
+      day: day, refDay: refStat ? refStat.date : '',
+      dayPartial: partial[day] ? day : '',
+      dayPartialText: partial[day] ? 'За ' + diagDm(day) + ' замесы есть только до ' + fmtHmMin(partial[day].lastAt) + ', обычно последний около ' +
+        fmtHmMin(partial[day].usualAt) + '. Либо день загружен не полностью, либо вечером не кормили. Пропуски, сдвиги и простой за него не считаем.' : '',
+      total: diagDayTotal(refStat, groups, cells, jumps),
+      keplerStat: keplerStat
     };
   }
 
-  // Когда число потерь нельзя читать как «потерь нет»: за последний день СВ на голову нет или есть не по всем группам.
-  // '' — число показывать как есть.
-  function diagNoData(diag) {
-    var last = '', all = {}, now = 0;
-    ((diag && diag.cellList) || []).forEach(function (c) {
-      if (!isNum(c.dmi)) return;
-      all[c.group] = true;
-      if (c.date > last) last = c.date;
-      if (c.date === diag.anchorDate) now++;
-    });
-    var total = Object.keys(all).length;
-    if (!now) return 'нет данных ' + (last ? 'с ' + ruDate(last) : 'за эти дни');
-    if (!diag.totalLostDmKg && now < total) return '0 кг СВ/сут, но посчитано только по ' + now + ' из ' + total + ' гр.';
-    return '';
-  }
-
+  // Сводка на планёрку: итог дня, до пяти карточек с действием, переводы коров и контроль мер. Не длиннее 3 900 знаков.
   function buildMorningBriefing(diag, opts) {
     if (!diag) return '';
-    var dLabel = diag.anchorDate ? ruDate(diag.anchorDate) : 'сегодня';
-    var noData = diagNoData(diag);
-    var peakTxt = diag.peakLostDmKg > 0 ? (' (пик ' + ruDate(diag.peakLostDate) + ': −' + diag.peakLostDmKg + ' кг СВ/сут)') : '';
-    var lossHead = noData
-      ? 'потери на ' + dLabel + ': ' + noData + peakTxt
-      : diag.totalLostDmKg > 0
-      ? ('риск потерь на ' + dLabel + ': −' + diag.totalLostDmKg + ' кг СВ/сут' + (diag.totalMilkRiskKg > 0 ? ' (~' + diag.totalMilkRiskKg + ' кг молока/сут)' : ''))
-      : (diag.peakLostDmKg > 0 ? ('на ' + dLabel + ' потери СВ не зафиксированы' + peakTxt) : 'риск потерь: 0 кг СВ/сут');
-    var lines = [
-      'ПЛАНЁРКА МТФ · ' + dLabel + (diag.anchoredToHistory ? ' (последние данные)' : ''),
-      diag.roots.length
-        ? ('Выявлено причин: ' + diag.roots.length + ' · ' + lossHead)
-        : 'Системных отклонений за выбранный период не выявлено.'
-    ];
-    if (diag.roots.length) lines.push('');
-    diag.roots.forEach(function (r, idx) {
-      var lbl = r.level === 'bad' ? 'КРИТИЧНО' : (r.level === 'warn' ? 'ПРОВЕРИТЬ' : 'СВЕРКА');
-      lines.push((idx + 1) + ') [' + lbl + '] ' + r.title);
-      if (r.lostDmKg > 0) lines.push('   Потери (' + (r.latestDate ? 'на ' + ruDate(r.latestDate) : 'эпизод') + '): −' + r.lostDmKg + ' кг СВ/сут' + (r.milkRiskKg ? ' · ~' + r.milkRiskKg + ' кг молока/сут' : '') + ' · достоверность ' + r.confidence + '%');
-      lines.push('   Шаг: ' + r.action);
+    var roots = diag.roots || [], clip = function (s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+    var lines = ['ПЛАНЁРКА МТФ · ' + (diag.anchorDate ? ruDate(diag.anchorDate) : 'сегодня') + (diag.anchoredToHistory ? ' (последние данные)' : '')];
+    lines.push(diagTotalText(diag.total));
+    if (diag.dayPartialText) lines.push(diag.dayPartialText);
+    if (!roots.length) lines.push('Событий, которые нужно разобрать, нет.');
+    roots.slice(0, DIAG_SHOW_CARDS).forEach(function (r, idx) {
+      lines.push('', (idx + 1) + ') [' + (r.level === 'bad' ? 'КРИТИЧНО' : 'ПРОВЕРИТЬ') + '] ' + r.title, '   ' + clip(r.text, 400), '   Шаг: ' + r.action);
     });
-    if (diag.confounders && diag.confounders.length) {
-      lines.push('');
-      lines.push('Исключено перегруппировок: ' + diag.confounders.map(function (c) {
-        return c.group + ' (' + ruDate(c.date) + ')';
-      }).join(', '));
+    if (roots.length > DIAG_SHOW_CARDS) lines.push('', 'Ещё ' + (roots.length - DIAG_SHOW_CARDS) + ' — в программе');
+    var movedCells = (diag.confounders || []).filter(function (c) { return c.date === diag.day || c.date === diag.refDay; });
+    if (movedCells.length) {
+      lines.push('', 'Перевод коров, день с обычным не сравниваем: ' + clip(movedCells.map(function (c) {
+        return c.group + ' (' + diagDm(c.date) + ')';
+      }).join(', '), 500));
     }
     if (diag.fixEffects && diag.fixEffects.length) {
-      lines.push('');
-      lines.push('Контроль мер (До → После): ' + diag.fixEffects.map(function (fe) {
+      lines.push('', 'Контроль мер (До → После): ' + clip(diag.fixEffects.map(function (fe) {
         var stTxt = fe.status === 'confirmed' ? 'эффект подтверждён'
           : (fe.status === 'partial' ? 'частичный отклик'
             : (fe.status === 'unchanged' ? 'без изменений'
               : (fe.status === 'worse' ? 'ухудшение' : 'ожидание')));
         return fe.title + ' — ' + stTxt;
-      }).join('; '));
+      }).join('; '), 700));
     }
-    if (opts && opts.footer) lines.push('', opts.footer);
-    return lines.join('\n');
+    var foot = opts && opts.footer ? '\n\n' + opts.footer : '';
+    return clip(lines.join('\n'), DIAG_BRIEF_MAX - foot.length) + foot;
   }
 
   return {
-    MARKS: MARKS, manureNormsFor: manureNormsFor, manureCalc: manureCalc, groupInsights: groupInsights,
+    MARKS: MARKS, manureNormsFor: manureNormsFor, manureCalc: manureCalc, manureOff: manureOff, groupInsights: groupInsights,
     EVENT_TYPES: EVENT_TYPES, EVENT_TYPE_LABEL: EVENT_TYPE_LABEL,
     parseHmMin: parseHmMin, fmtHmMin: fmtHmMin, isoFromDayNum: isoFromDayNum, dateListEndingAt: dateListEndingAt,
-    medianNum: medianNum, clusterUnloadSlots: clusterUnloadSlots, matchScheduleSlots: matchScheduleSlots,
-    sanitizeKeplerDayData: sanitizeKeplerDayData, buildKeplerDayData: buildKeplerDayData, analyzeKeplerPeriod: analyzeKeplerPeriod,
+    medianNum: medianNum, clusterUnloadSlots: clusterUnloadSlots,
+    sanitizeKeplerDayData: sanitizeKeplerDayData, buildKeplerDayData: buildKeplerDayData, keplerDayIssue: keplerDayIssue, analyzeKeplerPeriod: analyzeKeplerPeriod,
     mixerKey: mixerKey, shiftCrewMap: shiftCrewMap, localMixer: localMixer, shiftOperFor: shiftOperFor, shiftPattern: shiftPattern, shiftPhase: shiftPhase,
-    diagnoseFarm: diagnoseFarm, diagNoData: diagNoData, buildMorningBriefing: buildMorningBriefing,
+    diagnoseFarm: diagnoseFarm, diagTotalText: diagTotalText, buildMorningBriefing: buildMorningBriefing,
     GROUP_TYPES: GROUP_TYPES, GROUP_TYPE_LABEL: GROUP_TYPE_LABEL,
     GROUP_TMR_NORMS: GROUP_TMR_NORMS, HEIFER_TMR_NORMS: HEIFER_TMR_NORMS, tmrProfileFor: tmrProfileFor,
     isHeiferGroupType: isHeiferGroupType, groupTypeFor: groupTypeFor, intakeRefNormFor: intakeRefNormFor, walkNormsFor: walkNormsFor,
     isKeplerWarehouseName: isKeplerWarehouseName, matchKeplerGroupToLocal: matchKeplerGroupToLocal,
+    milkDpValue: milkDpValue, milkDpState: milkDpState, milkDpRebind: milkDpRebind,
     aggregateKeplerItemsByLocal: aggregateKeplerItemsByLocal, mergeKeplerHeads: mergeKeplerHeads,
     VERTICAL_MIXER_FILL_SOURCE: VERTICAL_MIXER_FILL_SOURCE,
     mixerSpecFor: mixerSpecFor, mixerVolumeFor: mixerVolumeFor, mixerMaxKgFor: mixerMaxKgFor, mixerFillStatus: mixerFillStatus, mixerFillCalc: mixerFillCalc,
@@ -3853,11 +4881,14 @@
     dmRepCalc: dmRepCalc, dmCalc: dmCalc, dmEditMark: dmEditMark, dmBoard: dmBoard, dmSummaryText: dmSummaryText,
     SIEVES: SIEVES, KINDS: KINDS, defaults: defaults, isNum: isNum, mean: mean, sd: sd, cv: cv,
     fmt: fmt, fix: fix, signed: signed, sampleCalc: sampleCalc, dgm: dgm, sgm: sgm, normsFor: normsFor,
-    flags: flags, verdictText: verdictText, sessionCalc: sessionCalc, sessionHints: sessionHints, dayFeedSummary: dayFeedSummary,
+    flags: flags, verdictText: verdictText, sessionCalc: sessionCalc, sessionHints: sessionHints, dayFeedSummary: dayFeedSummary, siftDay: siftDay,
     parseSumInput: parseSumInput, parseNumInput: parseNumInput, sanitizeIntakeMixerFields: sanitizeIntakeMixerFields,
-    intakeDefaultStage: intakeDefaultStage, intakeCalc: intakeCalc, feStatus: feStatus,
+    intakeDefaultStage: intakeDefaultStage, intakeCalc: intakeCalc, validIntakeHeads: validIntakeHeads, validIntakeMilk: validIntakeMilk, applyMilk: applyMilk, feStatus: feStatus,
     intakePrev: intakePrev, intakeDoubts: intakeDoubts,
     intakeDataQuality: intakeDataQuality, weightedIntakeStats: weightedIntakeStats, dmiDayTrendStatus: dmiDayTrendStatus,
-    intakeAll: intakeAll, intakeJumps: intakeJumps, jumpText: jumpText, roundParts: roundParts, dmShiftText: dmShiftText, summaryText: summaryText, ruDate: ruDate, dayNum: dayNum
+    intakeAll: intakeAll, intakeFixed: intakeFixed, intakeFixText: intakeFixText, intakeDropMax: intakeDropMax,
+    intakeMovedHow: intakeMovedHow, intakeMovedNote: intakeMovedNote, DIAG_MIN_DAYS: DIAG_MIN_DAYS,
+    intakeJumps: intakeJumps, jumpText: jumpText, roundParts: roundParts, dmShiftText: dmShiftText, summaryText: summaryText, ruDate: ruDate, dayNum: dayNum,
+    tempText: tempText, weatherText: weatherText, findPlaces: findPlaces
   };
 });

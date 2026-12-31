@@ -19,7 +19,7 @@ class TestWindowsBuildVersion(unittest.TestCase):
             )
         ))
         with tempfile.TemporaryDirectory() as work_dir:
-            path = write_windows_version(ROOT, Path(work_dir))
+            path = write_windows_version(ROOT, Path(work_dir), "31.12.2026 17:30:00")
             resource = ast.parse(path.read_text(encoding="utf-8"), mode="eval").body
 
         fixed = next(keyword.value for keyword in resource.keywords if keyword.arg == "ffi")
@@ -34,6 +34,7 @@ class TestWindowsBuildVersion(unittest.TestCase):
         self.assertEqual(numeric["prodvers"], (major, minor, patch, 0))
         self.assertEqual(strings["FileVersion"], version)
         self.assertEqual(strings["ProductVersion"], version)
+        self.assertIn("31.12.2026 17:30:00", strings["FileDescription"])
 
     def test_rejects_invalid_version(self):
         with tempfile.TemporaryDirectory() as directory:

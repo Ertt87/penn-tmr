@@ -166,10 +166,13 @@ def read_connection(filename):
     return ConnectionFile(bind, versions, token)
 
 
-def connection_plan(connection, address, ca_path, **options):
+def connection_plan(connection, address, ca_path, *, allow_loopback=False, **options):
     require(connection is not None, 'Сначала нажмите «Открыть файл подключения…» и выберите файл из мастера TMR.')
     require(address, 'Укажите согласованный HTTPS-адрес приёмника от администратора.')
-    address = connection_address(address)
+    if allow_loopback and address.startswith(('http://127.0.0.1:', 'http://[::1]:')):
+        address = validate_url(address)
+    else:
+        address = connection_address(address)
     require(connection.token.casefold() not in address.casefold(), 'В поле адреса укажите только HTTPS-адрес приёмника.')
     ca = read_ca(ca_path, address)
     if ca is not None:
@@ -203,7 +206,9 @@ def request(url, target, *, token=None, context=None, timeout=5):
         return response.status, result
     except ssl.SSLCertVerificationError:
         raise ConfigError('HTTPS: сертификат не подтверждён. Проверьте публичный PEM, имя/IP в SAN и срок действия.') from None
-    except ssl.SSLError:
+    except ssl.SSLError as exc:
+        if exc.reason in ('WRONG_VERSION_NUMBER', 'HTTP_REQUEST'):
+            raise ConfigError('По этому HTTPS-адресу отвечает обычный HTTP. Проверьте порт HTTPS-моста.') from None
         raise ConfigError('HTTPS: не удалось установить защищённое соединение. Проверьте порт и прокси.') from None
     except (OSError, http.client.HTTPException):
         raise ConfigError('Приёмник не ответил. Проверьте адрес, запущенный приёмник и для двух ПК — HTTPS-прокси.') from None
@@ -320,6 +325,11 @@ def probe(plan):
                 registered = registered[:len(versions)]
         require(all(state.get(key) == receiver[key] for key in ('dbId', 'epoch')) and registered == versions,
                 'Приёмник и файлы настройки расходятся. Администратору нужно выгрузить актуальный календарь и привязку.')
+        high = state.get('highSeq')
+        if type(high) is int and high >= 0:
+            return high > 0
+    # HTTPS-мост публикует agent/run, но в его ответе границы журнала нет.
+    return None
 
 
 def make_plan(*, enabled_binding, versions, address, report_folder, filenames, mode, date, fmt, encoding,
@@ -442,7 +452,12 @@ def check_plan(exe, plan):
             data['receiver']['caFile'] = 'ca.pem'
         path = folder / PROFILE
         path.write_bytes(json_bytes(data))
-        load(path)
+        settings = load(path)
+        if exe is None:
+            from dairyplan_agent.__main__ import check
+
+            return ('Агент не подтвердил доступность отчётов. Проверьте папку, имена и завершение записи.'
+                    if check(settings) else '')
         result = call_agent(exe, path, 'check')
         require(result.returncode in (0, 3), f'Агент отклонил настройки (код {result.returncode}). Проверьте поля профиля.')
         return 'Агент не подтвердил доступность отчётов. Проверьте папку, имена и завершение записи.' if result.returncode == 3 else ''
@@ -462,7 +477,7 @@ def open_profile(filename):
     return OpenProfile(path, data, raw)
 
 
-def saved_plan(profile, *, address=None, token_path=None, ca_path=None):
+def saved_plan(profile, *, address=None, token_path=None, ca_path=None, connection=None):
     data = deepcopy(profile.config)
     receiver = data['receiver']
     if address is not None:
@@ -473,7 +488,13 @@ def saved_plan(profile, *, address=None, token_path=None, ca_path=None):
     token_path = token_path or profile.path.parent / receiver['tokenFile']
     if ca_path is None and 'caFile' in receiver:
         ca_path = profile.path.parent / receiver['caFile']
-    token, ca = read_credentials(token_path, ca_path, receiver['url'])
+    if connection is None:
+        token, ca = read_credentials(token_path, ca_path, receiver['url'])
+    else:
+        require(connection.binding == {key: receiver[key] for key in ('dbId', 'epoch')},
+                'Файл подключения относится к другой базе или эпохе. Запросите файл для текущего профиля.')
+        token, ca = connection.token, read_ca(ca_path, receiver['url'])
+        require(token.casefold() not in receiver['url'].casefold(), 'В поле адреса укажите только адрес приёмника.')
     data['inputs'] = {name: str(local_path(profile.path.parent / value, 'Отчёт'))
                       for name, value in data['inputs'].items()}
     return Prepared(data, token, ca)
@@ -563,7 +584,7 @@ def calendar_extension(profile, connection):
     return new
 
 
-def extend_calendar(profile, connection):
+def extend_calendar(profile, connection, *, embedded=False):
     """Добавляет согласованные версии в существующий профиль, сохраняя привязку, журнал и очередь."""
     versions = calendar_extension(profile, connection)
     folder = profile.path.parent
@@ -589,6 +610,9 @@ def extend_calendar(profile, connection):
                 load(replacement)
                 replacement.replace(profile.path)
     except AlreadyRunning:
+        if embedded:
+            raise ConfigError('Журнал профиля занят. Остановите другой экземпляр агента или его задание '
+                              'и повторите обновление календаря.') from None
         raise ConfigError('Агент этого профиля ещё работает. Остановите его (Ctrl+C в окне агента) '
                           'и повторите обновление календаря.') from None
     return open_profile(profile.path)

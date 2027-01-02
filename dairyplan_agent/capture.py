@@ -107,7 +107,7 @@ def file_identity(chunk):
 
 def history(agent, raw, through):
     part = reports.parse_snapshot(raw, "sessions", fmt=agent.settings.format, completed=True)
-    require(part.valid, "Полный контрольный снимок MSes непригоден.")
+    require(part.trusted, "Полный контрольный снимок MSes непригоден.")
     for row in part.sessions:
         _, _, checked = agent.describe(row)
         require(checked is not None and checked <= through, "В контрольном MSes есть строка за границей.")
@@ -191,7 +191,7 @@ def same_history(left, right):
 
 
 def assess_groups(agent, part, previous, rows, plan, checked, through):
-    require(part and part.valid and checked <= part.report_at.replace(tzinfo=agent.settings.zone) <= through and
+    require(part and part.trusted and checked <= part.report_at.replace(tzinfo=agent.settings.zone) <= through and
             same_history(rows, {row.key: row for row in part.sessions}),
             "Выпуск отсутствует, устарел или его MSes расходятся с контрольным снимком.")
     return reports.assess_release(

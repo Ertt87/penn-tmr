@@ -14,7 +14,7 @@ from dairyplan_agent import reports
 from dairyplan_agent.__main__ import configure_log, local_trigger, run_background
 from dairyplan_agent.config import ConfigError
 from dairyplan_agent.journal import AlreadyRunning, Journal, exclusive
-from dairyplan_agent.source import SOURCE_MESSAGES
+from dairyplan_agent.source import SOURCE_MESSAGES, skipped_session_count
 from dairyplan_agent.transport import DISABLED, Receiver
 from dairyplan_agent.windows_text import REVIEW_ACTION, for_worker
 
@@ -260,6 +260,16 @@ class Exchange(Thread):
             detail = "Данные из отчёта переданы."
         else:
             detail = "Новых данных для отправки нет."
+        skipped = scan.get("skippedSessions", 0)
+        if not journal.settings.archive_date:
+            for name in journal.settings.inputs:
+                row = journal.db.execute("""SELECT f.issues FROM fragments f JOIN cursors c
+                    ON f.input=c.input AND f.generation=c.generation
+                    WHERE f.input=? ORDER BY f.start DESC LIMIT 1""", (name,)).fetchone()
+                if row:
+                    skipped += skipped_session_count(row[0])
+        if skipped:
+            detail += f" Пропущено доек без времени начала или конца: {skipped}."
         return Status("Работает", detail, state="working")
 
     def run(self):

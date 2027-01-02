@@ -251,6 +251,25 @@ def _receipt(j, e, checksum, result):
     return receipt
 
 
+def _index_archive(con, seq, kind, payload):
+    mass = 'total' if kind == 'archive_mses' else 'mass'
+    normalized = dict(payload, **{mass: rules.grams(payload[mass], payload['unit']), 'unit': 'g'})
+    if kind == 'archive_mses' and payload['end']:
+        # Старый агент записывал напечатанный ноль как null. При совпадении остальных
+        # полей в сверке остаётся строка с полуночью, а оба исходных события сохраняются.
+        midnight = f"{payload['date']}T00:00:00{payload['end'][19:]}"
+        if payload['start'] == midnight:
+            legacy = rules.digest([kind, dict(normalized, start=None)])
+            con.execute('DELETE FROM dp_archive WHERE subject=?', (legacy,))
+        elif payload['start'] is None:
+            known = rules.digest([kind, dict(normalized, start=midnight)])
+            if con.execute('SELECT 1 FROM dp_archive WHERE subject=?', (known,)).fetchone():
+                return
+    subject = rules.digest([kind, normalized])
+    con.execute('INSERT INTO dp_archive VALUES(?,?,?,?) ON CONFLICT(subject) DO NOTHING',
+                (seq, kind, payload['date'], subject))
+
+
 def _import(j, body):
     rules.keys(body, _EXPECT + 'hash event')
     e = body['event']
@@ -286,10 +305,7 @@ def _import(j, body):
                        None if archive else p.get('checked'), p.get('factId'), utc(j.now)))
         j.advance(seq)
         if archive:
-            mass_key = 'total' if e['type'] == 'archive_mses' else 'mass'
-            subject = rules.digest([e['type'], dict(p, **{mass_key: rules.grams(p[mass_key], p['unit']), 'unit': 'g'})])
-            j.con.execute('INSERT INTO dp_archive VALUES(?,?,?,?) ON CONFLICT(subject) DO NOTHING',
-                          (seq, e['type'], p['date'], subject))
+            _index_archive(j.con, seq, e['type'], p)
             return _receipt(j, e, checksum, 'archive_only')
         if not j.rt['firstSeen']:
             j.rt['firstSeen'] = utc(j.now)

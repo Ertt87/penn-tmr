@@ -485,6 +485,27 @@ class Quick(fixture.Fixture):
         self.call('preview', {'combinedPath': report})
         self.prompt.assert_called_with('pick')
 
+    def test_preview_counts_the_latest_report_and_keeps_schedules(self):
+        from dairyplan_agent import reports
+
+        report = Path(self.combined())
+        complete = report.read_bytes()
+        session = next(line for line in complete.splitlines(keepends=True) if line.startswith(b' S\t'))
+        skipped = session.replace(b'06:40', b'     ')
+        frame = complete.replace(b' ROWS', skipped + skipped.replace(b'       2\t', b'       3\t') + b' ROWS')
+        frame = frame.replace(b' ROWS\t         1\t         1', b' ROWS\t         1\t         3')
+        body = {'combinedPath': str(report), 'archive': False}
+        self.prompt.return_value = str(report)
+        self.call('pick')
+        report.write_bytes(frame * 3)
+        preview = self.call('preview', body)
+        self.assertEqual((preview['skippedSessions'], preview['schedules'], preview['schedulesComplete']), (2, [1], True))
+
+        report.write_bytes(complete * 2 + frame + frame[:-5])
+        with patch.object(reports, 'MAX_READ_BYTES', len(complete) * 2 + 30):
+            preview = self.call('preview', body)
+        self.assertEqual((preview['skippedSessions'], preview['schedules'], preview['schedulesComplete']), (2, [1], False))
+
     def combined(self):
         report = self.root / 'Combined.tsv'
         report.write_bytes(

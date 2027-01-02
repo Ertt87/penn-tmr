@@ -172,6 +172,22 @@ class LocalHTTPTest(Fixture):
                          {"schema", "combinedPath", "archiveDate", "identity"})
         self.assertIsNone(self.launch(epoch="new-receiver-epoch"))
 
+    def test_embedded_agent_exchanges_frame_with_a_skipped_session(self):
+        self.serve()
+        older = combined("2030-01-16", end="")
+        skipped = next(line for line in older.splitlines(keepends=True) if line.startswith(b"S "))
+        raw = combined().replace(b"ROWS \t2\t1", skipped + b"ROWS \t2\t2")
+        self.report.write_bytes(raw)
+        preview = local.preview(str(self.report), details=True)
+        self.assertEqual(preview["skippedSessions"], 1)
+        self.assertEqual(preview["dates"], [DAY])
+        handle = self.launch(combined_path=str(self.report))
+        self.until(lambda: dp.status()["contiguousSeq"], lambda seq: seq == 3)
+        run = self.request_run()
+        self.assertEqual(run["status"], "done")
+        issues, = self.journal(handle, "SELECT issues FROM fragments")
+        self.assertEqual([item["code"] for item in json.loads(issues[0])], ["skipped_session"])
+
     def test_archive_journal_only_and_replays_dropped_receipt(self):
         class DropReceipt(Handler):
             dropped = False

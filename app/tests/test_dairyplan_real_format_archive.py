@@ -35,6 +35,22 @@ class TestArchive(Fixture):
         super().setUp()
         self.setup_plan(staleSeconds=86400)
 
+    def test_reimport_of_legacy_null_start_keeps_one_midnight_row(self):
+        midnight = archive_close(DAY, '00:00', '01:15', at('01:25'), '127.25')
+        legacy = dict(midnight, start=None, total='127250', unit='g')
+        self.send(1, legacy, 'archive_mses')
+        self.assertIsNone(dp.history(DAY)['sessions'][0]['start'])
+        self.send(2, midnight, 'archive_mses')
+        self.send(3, legacy, 'archive_mses')
+        self.send(4, midnight, 'archive_mses')
+        row, = dp.history(DAY)['sessions']
+        self.assertEqual(row['start'], at('00:00'))
+        self.assertNotIn('conflicting_closure', row['issues'])
+        self.assertEqual(dp.history(DAY)['totalKg'], 127.25)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM dp_event"), 4)
+        self.send(5, dict(midnight, total='128'), 'archive_mses')
+        self.assertTrue(all('conflicting_closure' in item['issues'] for item in dp.history(DAY)['sessions']))
+
     def test_protected_http_receipt_and_overlapping_inputs(self):
         from srv.http_api import Handler, Server
 

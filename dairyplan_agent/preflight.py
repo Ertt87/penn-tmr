@@ -63,6 +63,10 @@ def _fragment(part):
         "groups": [asdict(row) for row in part.groups], "sessions": [asdict(row) for row in part.sessions],
         "sections": [{"tag": item.tag, "start": item.start, "end": item.end} for item in part.sections],
         "issues": [asdict(issue) for issue in part.issues],
+        "skipped_sessions": [{"start": row.start, "end": row.end, "date": row.start_date,
+                              "missing": [key for key, value in (("MSes_StartTime", row.start_time),
+                                          ("MSes_EndTime", row.end_time)) if value is None]}
+                             for row in part.skipped_sessions],
     }
 
 
@@ -103,7 +107,7 @@ def _check_separate(args, fmt):
         except ReportReadError as exc:
             errors["baseline"] = {"code": exc.code, "message": str(exc)}
         assessed = assess_release(parts.get("groups"), parts.get("sessions"),
-                                  previous_sessions=baseline.sessions if baseline and baseline.valid else None,
+                                  previous_sessions=baseline.sessions if baseline and baseline.trusted else None,
                                   **_settings(args))
         assessment = asdict(assessed)
         valid = valid and assessed.status == "candidate"
@@ -163,7 +167,7 @@ def _same_rows(left, right):
 def _compare_release(frame, groups, sessions, previous, settings):
     assessed_split = assess_release(groups, sessions, previous_sessions=previous, **settings)
     assessed_frame = assess_release(frame, previous_sessions=previous, **settings) if frame else None
-    matched = bool(frame and frame.valid and groups.valid and sessions.valid
+    matched = bool(frame and frame.trusted and groups.trusted and sessions.trusted
                    and _same_rows(frame.groups, groups.groups) and _same_rows(frame.sessions, sessions.sessions))
     return {
         "matched": matched,
@@ -186,9 +190,9 @@ def _check_compare(args, fmt):
     prefix = bool(first) and second.startswith(first)
     frame_a = first_parts[0] if len(first_parts) == 1 else None
     frame_b = second_parts[1] if prefix and len(second_parts) == 2 and second_parts[1].start == len(first) else None
-    previous = baseline.sessions if baseline.valid else None
+    previous = baseline.sessions if baseline.trusted else None
     release_a = _compare_release(frame_a, groups_a, sessions_a, previous, _settings(args, "first"))
-    if previous is not None and sessions_a.valid:
+    if previous is not None and sessions_a.trusted:
         previous = previous + sessions_a.sessions
     else:
         previous = None

@@ -114,7 +114,7 @@ class SessionRow:
 
 @dataclass(frozen=True)
 class ArchiveSessionRow(SessionRow):
-    """Только для сверки. В рабочие Fragment эти строки не попадают."""
+    """Строка с возможными пропусками для диагностики и архивной сверки."""
     start_date: Optional[date]
     start_time: Optional[time]
     end_time: Optional[time]
@@ -134,10 +134,15 @@ class Fragment:
     report_at: Optional[datetime]
     declared_counts: Optional[Tuple[int, int]]
     observed_counts: Tuple[int, int]
+    skipped_sessions: Tuple[ArchiveSessionRow, ...] = ()
 
     @property
     def valid(self):
         return self.complete and not self.issues
+
+    @property
+    def trusted(self):
+        return self.valid and not self.skipped_sessions
 
 
 @dataclass(frozen=True)
@@ -397,24 +402,27 @@ def _group(fields, section, fmt):
 def _session(fields, section, fmt, *, archive=False):
     _columns(fields, 11)
     check_day, check, start_day, start, end, sched, num, milk, count, reattach, unit = fields
-    # Единственное особое значение, в обоих написаниях. Начало рабочей строки обязательно,
-    # поэтому дата конца следует из него. Прочие 24:xx и 24:00 в других полях отклоняются.
+    # DPList в минутном формате печатает нулевое начало пустым полем.
+    if fmt.time_format == "%H:%M" and not start and start_day and end:
+        start = "00:00"
+    # Конец 24:00 относится к следующей дате. В остальных полях 24:00 недопустимо.
     end_24 = end in ("24:00", "24:00:00")
     values = (_date(check_day, "MSes_Date", fmt), _time(check, "MSes_Time", fmt),
               _date(start_day, "MSes_StartDate", fmt, optional=archive),
-              _time(start, "MSes_StartTime", fmt, optional=archive),
-              (None if archive else time.min) if end_24 else _time(end, "MSes_EndTime", fmt, optional=archive),
+              _time(start, "MSes_StartTime", fmt, optional=True),
+              time.min if end_24 else _time(end, "MSes_EndTime", fmt, optional=True),
               _integer(sched, "MSes_SchedNum"), _integer(num, "MSes_SessNum"),
               _mass(milk, "MSes_TotalMilk", fmt), _integer(count, "MSes_NumMkTotal", optional=True),
               _integer(reattach, "MSes_NumReattach", optional=True), _unit(unit), section.start, section.end)
-    return (ArchiveSessionRow if archive else SessionRow)(*values, end_24)
+    return (ArchiveSessionRow if archive or not (start and end) else SessionRow)(*values, end_24)
 
 
 def archive_sessions(part, fmt):
     """Строгие строки повторно не разбираем. Допускаем только известные особенности печати."""
     parsed = {row.start: row for row in part.sessions}
+    skipped = {row.start for row in part.skipped_sessions}
     for section in part.sections:
-        if section.tag != "S":
+        if section.tag != "S" or section.start in skipped:
             continue
         if section.start in parsed:
             yield parsed[section.start]
@@ -460,7 +468,7 @@ def _fields(section, fmt, *, tagged):
 
 def _fragment(kind, sections, fmt, *, complete=False):
     start, end = sections[0].start, sections[-1].end
-    issues, groups, sessions = [], [], []
+    issues, groups, sessions, skipped = [], [], [], []
     group_nums, session_keys = set(), set()
     report_at, counts = None, None
     observed_g = observed_s = 0
@@ -503,7 +511,7 @@ def _fragment(kind, sections, fmt, *, complete=False):
                 group_nums.add(row.group_num)
             elif tag == "S":
                 row = _session(fields, section, fmt)
-                sessions.append(row)
+                (skipped if isinstance(row, ArchiveSessionRow) else sessions).append(row)
                 if row.key in session_keys:
                     raise _FieldError("duplicate_session", "Ключ MSes повторяется в выпуске")
                 session_keys.add(row.key)
@@ -523,9 +531,11 @@ def _fragment(kind, sections, fmt, *, complete=False):
 
     if kind == "combined" and counts != (observed_g, observed_s):
         issues.append(Issue("row_counts", "ROWS не совпадает с количеством строк G и S", start, end))
+    if kind in ("combined", "sessions") and skipped and not sessions:
+        issues.append(Issue("no_readable_sessions", "В выпуске нет читаемых строк MSes", start, end))
     return Fragment(kind, start, end, b"".join(part.raw for part in sections), complete,
                     tuple(groups), tuple(sessions), tuple(sections), tuple(issues),
-                    report_at, counts, (observed_g, observed_s))
+                    report_at, counts, (observed_g, observed_s), tuple(skipped))
 
 
 def parse_combined(data, *, offset=0, fmt=ReportFormat(), final=False) -> ParseResult:
@@ -732,6 +742,9 @@ def assess_release(
     issues = list(groups.issues if groups else ())
     if sessions is not None and sessions is not groups:
         issues.extend(sessions.issues)
+    if sessions:
+        issues.extend(Issue("skipped_session", "В строке MSes отсутствует время начала или конца", row.start, row.end)
+                      for row in sessions.skipped_sessions)
     new, repeated, conflict = _history(sessions.sessions if sessions else (), previous_sessions, issues)
     control = new[0] if len(new) == 1 else None
     session_start = session_end = group_kg = control_kg = residual = None
@@ -753,7 +766,7 @@ def assess_release(
         add("session_missing", "Нет читаемой контрольной записи MSes")
         return result("invalid" if invalid else "awaiting_session")
     if control is None:
-        if not sessions.valid or (groups is not None and not groups.valid):
+        if not sessions.trusted or (groups is not None and not groups.trusted):
             return result("invalid")
         return result("diagnostic" if previous_sessions is None else "repeat")
     if schedule is not None and control.schedule != schedule:
@@ -777,7 +790,7 @@ def assess_release(
     if groups is None or not groups.groups:
         add("groups_missing", "Для наблюдения MSes отсутствует читаемый групповой срез", control)
         return result("missing_groups")
-    if not groups.valid or not sessions.valid:
+    if not groups.trusted or not sessions.trusted:
         return result("invalid")
     actual = {row.group_num for row in groups.groups}
     expected = actual if expected_groups is None else set(expected_groups)

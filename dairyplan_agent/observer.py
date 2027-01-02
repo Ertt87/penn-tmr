@@ -336,7 +336,7 @@ class Observer:
             start = self.state["combined"]["end"]
             parsed = reports.parse_combined(raw, offset=start, fmt=self.settings.format)
             require(len(parsed.fragments) == 1 and not parsed.pending and not parsed.blocked and
-                    parsed.fragments[0].kind == "combined" and parsed.fragments[0].valid,
+                    parsed.fragments[0].kind == "combined" and parsed.fragments[0].trusted,
                     "DPList не выпустил ровно один полный Combined.")
             part = parsed.fragments[0]
             require(self.settings.timestamp(work["combinedStarted"]) <=

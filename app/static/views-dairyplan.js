@@ -926,6 +926,9 @@
           (schedules.length > 12 ? ' и другие.' : '.') + ' ' : '') +
         'Введите номер из завершённой сводки. Сервер проверит его при подключении.</p>';
     }
+    if (draft.place === 'local' && draft.skippedSessions) {
+      previewNote += '<p class="dp-quick-note">Пропущено доек без времени начала или конца: ' + esc(draft.skippedSessions) + '.</p>';
+    }
     var schedule = draft.place === 'remote' ? '<details class="dp-period"><summary>Расписание DairyPlan · предложено № ' + esc(draft.remoteSchedule) + '</summary>' +
       '<p class="small muted">Сверьте номер по сводке доек DairyPlan. Измените его, если в отчёте на другом компьютере указан другой номер.</p>' +
       '<label class="field"><span>Номер расписания в сводке доек</span><input type="text" name="remoteSchedule" inputmode="numeric" maxlength="5" value="' +
@@ -1422,6 +1425,7 @@
           if (archive && draft.dates.indexOf(draft.archiveDate) < 0) draft.archiveDate = draft.dates[0];
           draft.schedules = reply.schedules;
           draft.schedulesComplete = reply.schedulesComplete;
+          draft.skippedSessions = reply.skippedSessions;
           draft.previewBytes = reply.previewBytes;
           draft.fileBytes = reply.fileBytes;
           if (reply.schedules.indexOf(draft.schedule) < 0) draft.schedule = reply.schedules.length === 1 ? reply.schedules[0] : null;

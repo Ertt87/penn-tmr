@@ -20,7 +20,7 @@
 
   var Mem = root.TMRStorage, LS = Mem.LS;
 
-  var NEED_SERVER = '2.3.18';
+  var NEED_SERVER = '2.3.19';
   var state = {
     recs: {},
     outbox: [],

@@ -4,6 +4,7 @@ from copy import deepcopy
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import shutil
 import ssl
 import subprocess
@@ -25,6 +26,10 @@ DAY = '2030-01-17'
 
 
 class ConnectionImport(unittest.TestCase):
+    def test_sync_result_describes_milkings_without_times(self):
+        result = SimpleNamespace(stdout=json.dumps({'counts': {'skippedSessions': 2}}), stderr='', returncode=0)
+        self.assertIn('Пропущено доек без времени начала или конца: 2.', core.sync_result(result))
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix='DairyPlan test ')
         self.addCleanup(temp.cleanup)

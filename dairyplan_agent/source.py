@@ -37,7 +37,11 @@ def source_message(path, code, overdue=False):
 
 
 def has_report_issue(issues):
-    return any(issue["code"] != "snapshot_unconfirmed" for issue in json.loads(issues))
+    return any(issue["code"] not in ("snapshot_unconfirmed", "skipped_session") for issue in json.loads(issues))
+
+
+def skipped_session_count(issues):
+    return sum(issue["code"] == "skipped_session" for issue in json.loads(issues))
 
 
 def reference(name, generation, start, end, raw):
@@ -104,6 +108,8 @@ class Source:
     def fragment(self, name, generation, part):
         origin = reference(name, generation, part.start, part.end, part.raw)
         issues = [asdict(issue) for issue in part.issues]
+        issues.extend({"code": "skipped_session", "start": row.start, "end": row.end}
+                      for row in part.skipped_sessions)
         self.db.execute("INSERT OR IGNORE INTO fragments VALUES (?,?,?,?,?,?,?)",
                         (name, generation, part.start, part.end, part.kind, origin["sha256"], canonical(issues)))
         return origin
@@ -145,6 +151,8 @@ class Source:
         return "pending_tail" if cursor["pending"] else "ready"
 
     def poll(self, name, path, max_chunks=32):
+        if name == "combined":
+            self.agent.restore_legacy_midnights()
         if self.cursor(name) is None:
             with self.journal.tx():
                 self.initialize(name, 1, "first")
@@ -210,6 +218,7 @@ class Source:
                             origin = self.fragment(name, generation, fragment)
                             if name == "sessions":
                                 self.agent.observe_fragment(fragment, name, generation)
+                                self.agent.skipped_sessions(fragment, origin)
                             for issue in fragment.issues:
                                 self.agent.source_issue(issue, origin)
                         start += lf

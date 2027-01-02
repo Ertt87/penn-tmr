@@ -14,7 +14,7 @@ import tempfile
 from urllib.parse import urlencode, urlsplit
 import uuid
 
-from dairyplan_agent import reports
+from dairyplan_agent import archive as archive_reader, reports
 from dairyplan_agent.config import ConfigError, decode_json, iso_day, load, read_json, read_token, require, validate_url
 from dairyplan_agent.journal import AlreadyRunning, Journal, exclusive, fingerprint
 from dairyplan_agent.transport import calendar_fields, calendar_issue, farm_day
@@ -403,10 +403,10 @@ def report_status(config):
         if len(parts) != 1 or not parts[0].complete:
             return False, f'{path.name}: нужен один закрытый кадр или законченный снимок. Проверьте окончание записи.'
         part = parts[0]
+        if part.skipped_sessions:
+            warnings.append(f'{path.name}. Пропущено доек без времени начала или конца: {len(part.skipped_sessions)}.')
         if archive:
-            rows = {section.start for section in part.sections if section.tag in ('G', 'S')}
-            recoverable = {'invalid_field', 'unknown_unit', 'unfinished_group', 'duplicate_session', 'duplicate_group'}
-            if any(issue.start not in rows or issue.code not in recoverable for issue in part.issues):
+            if not archive_reader.valid_structure(part):
                 return False, f'{path.name}: нарушен формат снимка. Проверьте TSV и настройки формата.'
             if part.issues:
                 warnings.append(f'{path.name}: замечаний разбора {len(part.issues)}. Агент уточнит их при сверке.')
@@ -646,8 +646,9 @@ def sync_result(result):
         warn = bool(result.returncode or errors or queued or pending or waiting or overdue)
         heading = 'Обмен требует внимания' if warn else 'Обмен завершён'
         return (f"{heading}. MSes: {counts.get('newMses', 0)}, группы: {counts.get('newGroups', 0)}, "
-                f"сигналы: {counts.get('newSignals', 0)}, доставлено: {counts.get('delivered', 0)}, в очереди: {queued}, "
-                f"незакрытых отчётов: {pending}, ошибок отчётов: {errors}, ожидание файлов: {waiting}, "
+                f"сигналы: {counts.get('newSignals', 0)}, доставлено: {counts.get('delivered', 0)}, в очереди: {queued}. "
+                f"Пропущено доек без времени начала или конца: {counts.get('skippedSessions', 0)}. "
+                f"Незакрытых отчётов: {pending}, ошибок отчётов: {errors}, ожидание файлов: {waiting}, "
                 f"просрочено: {overdue}. Код агента: {result.returncode}.\n"
                 f"{result.stderr.strip()}").strip()
     if result.returncode in (0, 4) and ('Ручной обмен запрошен.' in result.stdout or

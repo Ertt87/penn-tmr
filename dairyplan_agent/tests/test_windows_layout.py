@@ -334,7 +334,8 @@ class WindowsLayout(unittest.TestCase):
         prefs.profile = self.profile.path
         prefs.save()
         states = (
-            (True, Status("Работает", "Данные из отчёта переданы.", state="working")),
+            (True, Status("Работает", "Данные из отчёта переданы. Пропущено доек без времени начала или конца: 2.",
+                          state="working")),
             (False, Status("Обмен остановлен")),
             (True, Status("Нет связи с программой «Анализ кормления»",
                           "Запустите «Анализ кормления» и проверьте адрес. Обмен возобновится сам.",
@@ -379,6 +380,9 @@ class WindowsLayout(unittest.TestCase):
                         app.render(running)
                         scenario = f"status {scale}% {size} {status.heading} {button.cget('text')}"
                         self.confirm_layout(window, scenario)
+                        if status.state == "working":
+                            self.assertEqual(app.detail.cget("text"), status.detail, scenario)
+                            self.assertGreaterEqual(app.detail.winfo_height(), app.detail.winfo_reqheight(), scenario)
                         self.assertEqual(app.sync_button.instate(("disabled",)), not running)
                         button.invoke()
                         if app.wizard:

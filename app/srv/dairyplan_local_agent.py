@@ -211,8 +211,25 @@ def preview(combined_path, *, archive_date=None, archive_mode=False, details=Fal
         raise LocalAgentError("В Combined.tsv нет читаемых строк MSes за выбранную дату начала.")
     result = {"dates": sorted(dates, reverse=True)[:366]}
     if details:
+        latest = frames[-1]
+        # Даты и расписания берём из первого МиБ, счётчик — из последней закрытой порции.
+        tail = chunk
+        while tail.end < chunk.stamp.size:
+            pending = parsed.pending
+            try:
+                tail = reports.read_chunk(path, tail.end, previous=chunk.stamp, anchor=tail.anchor,
+                                          limit=reports.MAX_READ_BYTES, opener=_open_combined)
+            except reports.ReportReadError:
+                raise LocalAgentError("Дождитесь завершения записи Combined.tsv и повторите проверку.") from None
+            if tail.stamp != chunk.stamp or not tail.data:
+                raise LocalAgentError("Дождитесь завершения записи Combined.tsv и повторите проверку.")
+            parsed = reports.parse_combined((pending.raw if pending else b"") + tail.data,
+                                            offset=pending.start if pending else tail.start,
+                                            fmt=FORMAT, final=tail.end == chunk.stamp.size)
+            latest = next((part for part in reversed(parsed.fragments) if archive.valid_structure(part)), latest)
         result.update(previewBytes=chunk.end, fileBytes=chunk.stamp.size, checksum=digest(chunk.data),
-                      schedulesComplete=full and len(frames) == len(parsed.fragments))
+                      schedulesComplete=full and len(frames) == len(parsed.fragments),
+                      skippedSessions=len(latest.skipped_sessions))
     return result
 
 

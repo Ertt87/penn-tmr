@@ -219,6 +219,7 @@ class Archive(Base):
         result = self.milk()
         self.assertEqual((result['status'], result['reason'], result['rows'], result['totals']),
                          ('none', 'no_reports', [], []))
+        self.assertEqual(result['message'], 'Отчёты за эти сутки не поступали.')
         past = '2030-01-10'
         self.add(mses(date=past, start=at('06:05', past), end=at('06:40', past), checked=at('06:55', past)))
         self.add(group(1, '150', date=past, first=at('06:10', past), last=at('06:30', past)))
@@ -226,6 +227,38 @@ class Archive(Base):
         self.assertEqual((result['totalKg'], result['review'][0]['kg'], result['review'][0]['group']),
                          (None, 150, None))
         self.assertEqual(result['totals'][0]['kg'], 150)
+
+    def test_anomaly_only(self):
+        self.add(dict(factId='anomaly-1', reason='Нет времени доения', date=DAY, slot='am'), 'anomaly')
+        result = self.milk()
+        self.assertEqual((result['status'], result['reason'], result['totals'], result['rows'], result['review']),
+                         ('none', 'anomaly_only', [], [], []))
+        self.assertEqual(result['message'], 'Отчёт за эти сутки пришёл, но молоко из него не прочитано. '
+                                            'Причина указана у дойки в журнале доек.')
+        self.resolve(action='missing')
+        decided = self.milk()
+        self.assertEqual((decided['reason'], decided['message']), (result['reason'], result['message']))
+
+    def test_anomaly_on_another_day_or_without_date(self):
+        self.add(dict(factId='anomaly-1', reason='Нет времени доения', date=NEXT, slot='am'), 'anomaly')
+        self.add(dict(factId='anomaly-2', reason='Нет времени доения'), 'anomaly')
+        result = self.milk()
+        self.assertEqual((result['status'], result['reason'], result['message']),
+                         ('none', 'no_reports', 'Отчёты за эти сутки не поступали.'))
+
+    def test_delivery_takes_priority_over_anomaly(self):
+        self.add(dict(factId='anomaly-1', reason='Нет времени доения', date=DAY, slot='am'), 'anomaly')
+        run = dp.post('run', {})
+        env = dict(self.binding, **fixture.IDENTITY, runId=run['runId'])
+        dp.post('agent/run', dict(env, status='running'))
+        dp.post('agent/run', dict(env, status='error', newEvents=1, delivered=0, reasonCode='delivery_incomplete'))
+        result = self.milk()
+        self.assertEqual((result['status'], result['reason'], result['deliveryReason']),
+                         ('none', 'delivery_incomplete', 'delivery_incomplete'))
+        with self.assertRaises(fixture.rules.Error):
+            self.send(1, mses(), 'archive_mses')
+        result = self.milk()
+        self.assertEqual((result['status'], result['reason']), ('none', 'paused'))
 
     def test_operator_decision_wins_over_archive(self):
         self.add(mses())

@@ -107,11 +107,12 @@ def _enqueue(agent, snapshots):
         dates.add(latest)
     group_days = {row.date for _, part in snapshots.values() for row in part.groups if row.date}
     selected = set()
-    skipped = undated = strict_issues = 0
+    skipped = incomplete_times = undated = strict_issues = 0
     for name, (generation, part) in snapshots.items():
         strict_issues += len(part.issues)
         sessions = list(reports.archive_sessions(part, settings.format))
-        skipped += sum(part.observed_counts) - len(part.groups) - len(sessions)
+        incomplete_times += len(part.skipped_sessions)
+        skipped += sum(part.observed_counts) - len(part.groups) - len(sessions) - len(part.skipped_sessions)
         for row in sessions + list(part.groups):
             group = isinstance(row, reports.GroupRow)
             if group and row.date is None:
@@ -138,7 +139,7 @@ def _enqueue(agent, snapshots):
             agent.journal.enqueue(topic, kind, payload, settings.versions[-1]["version"], origin)
     return {"date": settings.archive_date.isoformat(), "selectedMses": len(selected),
             "latestGroupDate": latest.isoformat() if latest else None, "undatedGroups": undated,
-            "strictIssues": strict_issues, "unreadableRows": skipped}
+            "strictIssues": strict_issues, "unreadableRows": skipped, "skippedSessions": incomplete_times}
 
 
 def poll(journal):

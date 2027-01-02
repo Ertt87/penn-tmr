@@ -56,24 +56,22 @@ class ArchiveTest(Fixture):
                 self.assertEqual(saved[0], raw)
                 self.assertEqual(journal.high(), 0)
 
-    def test_blank_and_beyond_midnight_times_remain_invalid_for_work(self):
+    def test_archive_skips_empty_times_and_keeps_errors_for_invalid_times(self):
         self.cfg.update(inputs={"sessions": "reports/s.tsv"})
         self.persist()
-        raw = (session(checked="11:10:00", start="", end="") +
+        raw = (session() + session(checked="11:10:00", start="", end="") +
                session(checked="11:20:00", start="", end="24:00:00") +
                session(checked="11:30:00", start="12:00:00", end="24:01:00") +
                session(checked="11:40:00", start="24:00:00", end="24:00:00"))
         self.settings.inputs["sessions"].write_bytes(raw)
         strict = reports.parse_snapshot(raw, "sessions", completed=True)
-        self.assertEqual(strict.sessions, ())
+        self.assertEqual(len(strict.sessions), 1)
         self.assertFalse(strict.valid)
         journal = self.open()
         self.assertIsNotNone(archive.poll(journal))
         self.assertEqual(journal.get("archiveScan")["unreadableRows"], 2)
-        blank, undated = (e["payload"] for e in self.events(journal))
-        self.assertIsNone(blank["start"])
-        self.assertIsNone(blank["end"])
-        self.assertIsNone(undated["start"])
+        self.assertEqual(journal.get("archiveScan")["skippedSessions"], 2)
+        self.assertEqual(len(self.events(journal, "archive_mses")), 1)
 
     def test_printed_end_24_with_start_is_next_midnight_without_duplicate(self):
         self.cfg.update(inputs={"sessions": "reports/s.tsv"})
@@ -147,7 +145,8 @@ class ArchiveHTTPTest(HTTPFixture):
         self.assertEqual([counts[k] for k in ("newMses", "newGroups", "newSignals", "errorReports")],
                          [2, 1, 0, 0])
         self.assertEqual(journal.acknowledged(), 3)
-        self.assertEqual(journal.get("archiveScan")["strictIssues"], 1)
+        self.assertEqual(journal.get("archiveScan")["strictIssues"], 0)
+        self.assertEqual(journal.get("archiveScan")["skippedSessions"], 1)
         self.assertIsNone(journal.get("observedThrough"))
         self.assertTrue(all(e["type"].startswith("archive_") for e in self.events(journal)))
         data = self.dp.history(DAY)

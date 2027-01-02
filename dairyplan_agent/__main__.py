@@ -18,7 +18,7 @@ from dairyplan_agent.journal import AlreadyRunning, Journal, exclusive, fingerpr
 from dairyplan_agent.manual import SOURCE_GAP, SOURCE_GAP_MESSAGE, ManualRuns, reason_code
 from dairyplan_agent.observer import Observer
 from dairyplan_agent.preflight import _Parser
-from dairyplan_agent.source import UNAVAILABLE, WAITING, has_report_issue, reference, source_message
+from dairyplan_agent.source import UNAVAILABLE, WAITING, has_report_issue, reference, skipped_session_count, source_message
 from dairyplan_agent.transport import Receiver, calendar_check, deliver, tls_context
 
 INCOMPLETE = 3
@@ -204,11 +204,17 @@ def cycle_counts(journal, before):
     delivered_gap = any(json.loads(row[0])["type"] == "gap" for row in retried)
     source_gap = bool(by_kind["gap"] or delivered_gap or capture_status.get("halted") or
                       capture_status.get("reportBlocked") or any(row["blocked"] for row in files))
-    fragments = journal.db.execute("SELECT issues FROM fragments WHERE rowid>?", (before["fragment"],)).fetchall()
-    parse_errors = sum(has_report_issue(row[0]) for row in fragments)
+    fragments = journal.db.execute("SELECT input,kind,issues FROM fragments WHERE rowid>? ORDER BY rowid",
+                                   (before["fragment"],)).fetchall()
+    parse_errors = sum(has_report_issue(row["issues"]) for row in fragments)
     if journal.settings.archive_date:
         scan = journal.get("archiveScan", {})
         parse_errors = int(bool(scan.get("error") or scan.get("unreadableRows")))
+        skipped_sessions = scan.get("skippedSessions", 0) if fragments else 0
+    else:
+        latest = {row["input"]: row["issues"] for row in fragments
+                  if row["input"] != "combined" or row["kind"] == "combined"}
+        skipped_sessions = sum(skipped_session_count(issues) for issues in latest.values())
     return {"newReports": len(fragments), "newMses": by_kind["mses"] + by_kind["archive_mses"],
             "newGroups": by_kind["groups"] + by_kind["archive_group"], "newSignals": sum(
                 n for kind, n in by_kind.items() if kind not in ("mses", "groups", "archive_mses", "archive_group")
@@ -218,6 +224,7 @@ def cycle_counts(journal, before):
             "pendingReports": sum(row["position"] > row["pending_start"] for row in files),
             "waitingInputs": sum(row["status"]["code"] in WAITING and not row["status"]["overdue"] for row in files),
             "overdueInputs": sum(row["status"]["overdue"] for row in files),
+            "skippedSessions": skipped_sessions,
             "errorReports": parse_errors + sum(row["error"] is not None or row["blocked"] != 0 or
                 row["status"]["code"] not in WAITING | {"ready"} for row in files)}
 
@@ -245,12 +252,15 @@ def cycle_output(journal, counts, issue, reason):
             if data[section]:
                 for field in fields:
                     data[section][field] = None
-    public_counts = {key: value for key, value in counts.items() if key != "sourceGap"}
+    public_counts = {key: value for key, value in counts.items()
+                     if key != "sourceGap" and (key != "skippedSessions" or value)}
     return {**data, "counts": public_counts, "warning": issue, "message": issue or success_message(counts),
             "reasonCode": reason}
 
 
 def success_message(counts):
+    if counts["skippedSessions"]:
+        return f"Обмен завершён. Пропущено доек без времени начала или конца: {counts['skippedSessions']}."
     if any(counts[key] for key in ("newReports", "newMses", "newGroups", "newSignals", "delivered")):
         return "Обмен завершён."
     return "Новых данных нет."

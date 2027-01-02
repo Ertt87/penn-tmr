@@ -1,7 +1,7 @@
 """Сопоставление MSes, групп и ожидаемых интервалов."""
 
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 import json
 
@@ -59,21 +59,81 @@ class Agent:
         self.journal.enqueue(key, kind, payload, version["version"], archive or {})
 
     def source_issue(self, issue, origin):
-        if issue.code == "snapshot_unconfirmed":
+        if issue.code in ("snapshot_unconfirmed", "no_readable_sessions"):
             return
         marker = [origin["input"], origin["generation"], issue.start, issue.end, issue.code]
         self.signal("anomaly", marker, "DPList: " + issue.message[:460], archive=origin)
 
+    @staticmethod
+    def skipped_marker(row, plan):
+        return ["skipped_session", row.start_date.isoformat(),
+                row.check_date.isoformat(), row.check_time.isoformat(), row.schedule, row.session_num,
+                plan.address]
+
+    def skipped_sessions(self, part, origin):
+        cut = clock(self.settings.versions[0]["dayStart"])
+        for row in part.skipped_sessions:
+            day = row.start_date
+            start = row.start_time
+            # При неизвестном начале Check до границы суток той же даты
+            # задаёт верхний предел: начало также относится к предыдущим суткам.
+            before_cut = start < cut if start is not None else row.check_date == day and row.check_time < cut
+            if before_cut:
+                if day <= self.settings.first_day:
+                    continue
+                day -= timedelta(days=1)
+            version = self.settings.version_for(day)
+            if not version or not 1900 <= day.year <= 9998 or row.schedule != version["schedule"]:
+                continue
+            plans = self.settings.plans(day)
+            matching = ()
+            if start is not None:
+                start_at = datetime.combine(row.start_date, start, self.settings.zone)
+                matching = tuple(plan for plan in plans if plan.start <= start_at < plan.end)
+            for plan in matching or plans:
+                self.signal("anomaly", self.skipped_marker(row, plan),
+                            "В отчёте DairyPlan у этой дойки не было времени начала или конца. Сверьте дойку вручную.",
+                            plan, archive=origin)
+
+    def restore_legacy_midnights(self):
+        """Восстанавливает полуночные строки последнего выпуска старого журнала."""
+        if self.settings.format.time_format == "%H:%M" and self.journal.get("legacyMidnights") is None:
+            with self.journal.tx():
+                last = self.db.execute("""SELECT generation,start,end,issues FROM fragments
+                    WHERE input='combined' AND kind='combined' ORDER BY generation DESC,start DESC LIMIT 1""").fetchone()
+                known = {}
+                if last:
+                    offsets = {i["start"] for i in json.loads(last["issues"]) if i["code"] == "invalid_field"
+                               and i["message"].startswith("Поле MSes_StartTime ")}
+                    if offsets:
+                        raw = self.source.bytes("combined", last["generation"], last["start"], last["end"])
+                        parsed = reports.parse_combined(raw, offset=last["start"], fmt=self.settings.format)
+                        for part in parsed.fragments:
+                            for row in part.sessions:
+                                if row.start in offsets and row.start_time == time.min:
+                                    known[row_descriptor(row)] = (part, row)
+                self.journal.put("legacyMidnights", list(known))
+                for part, row in known.values():
+                    if self.describe(row)[0] is not None:
+                        self.observe_fragment_row(part, row, "combined", last["generation"])
+
     def observe_fragment(self, part, name, generation):
+        legacy = set(self.journal.get("legacyMidnights", [])) if name == "combined" else set()
         for row in part.sessions:
-            start = row.start - part.start
-            end = row.end - part.start
-            origin = reference(name, generation, row.start, row.end, part.raw[start:end])
-            if self.journal.get("needsHistory", True):
-                self.db.execute("INSERT OR IGNORE INTO observations VALUES (?,?)",
-                                (fingerprint(origin), canonical(origin)))
-            else:
-                self.observe(row, origin)
+            if (row.start_time == time.min and legacy and row_descriptor(row) in legacy and
+                    self.describe(row)[0] is None):
+                continue
+            self.observe_fragment_row(part, row, name, generation)
+
+    def observe_fragment_row(self, part, row, name, generation):
+        start = row.start - part.start
+        end = row.end - part.start
+        origin = reference(name, generation, row.start, row.end, part.raw[start:end])
+        if self.journal.get("needsHistory", True):
+            self.db.execute("INSERT OR IGNORE INTO observations VALUES (?,?)",
+                            (fingerprint(origin), canonical(origin)))
+        else:
+            self.observe(row, origin)
 
     def flush_observations(self):
         staged = self.db.execute("SELECT * FROM observations ORDER BY rowid LIMIT 1024").fetchall()
@@ -129,7 +189,16 @@ class Agent:
         prior = self.db.execute("SELECT seq FROM sessions WHERE identity=? ORDER BY seq DESC",
                                 (identity,)).fetchone()
         cutoff = self.settings.timestamp(baseline) if baseline else None
-        if cutoff and checked <= cutoff:
+        horizon = self.journal.get("observedThrough") if not witnessed else None
+        late = horizon is not None and checked <= self.settings.timestamp(horizon)
+        recovered = False
+        if not witnessed and plan is not None and (late or cutoff and checked <= cutoff):
+            legacy_midnight = (origin.get("input") == "combined" and row.start_time == time.min and
+                               version in (self.journal.get("legacyMidnights") or []))
+            recovered = legacy_midnight or self.db.execute(
+                "SELECT 1 FROM events WHERE topic=?",
+                (fingerprint(["anomaly", self.skipped_marker(row, plan)]),)).fetchone() is not None
+        if cutoff and checked <= cutoff and not recovered:
             if version not in self.journal.get("baselineRows", []) and (plan is not None or prior):
                 self.signal("anomaly", ["changed_before_baseline", version],
                             "Ранее неизвестная версия MSes до исходной границы.", plan,
@@ -149,14 +218,12 @@ class Agent:
             self.signal("anomaly", ["invalid_mses", version], "MSes вне допустимого времени, интервала или массы.",
                         plan, mses_seq=prior[0] if prior else None, archive=origin)
             return None
-        if not witnessed:
-            horizon = self.journal.get("observedThrough")
-            if horizon and checked <= self.settings.timestamp(horizon):
-                self.signal("anomaly", ["history_late", version],
-                            "Новая строка MSes внутри ранее подтверждённой границы.", plan,
-                            mses_seq=prior[0] if prior else None, archive=origin)
-                if not diagnostic:
-                    return None
+        if late and not recovered:
+            self.signal("anomaly", ["history_late", version],
+                        "Новая строка MSes внутри ранее подтверждённой границы.", plan,
+                        mses_seq=prior[0] if prior else None, archive=origin)
+            if not diagnostic:
+                return None
         # Предметная версия включает фактическое начало, конец и время Check.
         # Доказанный повтор отличим от повторного вывода прежней строки.
         if fact:
@@ -254,11 +321,14 @@ class Agent:
             self.journal.put("needsHistory", True)
         if part.kind == "combined":
             self.stage_preview(part, part, [origin], "combined")
+            self.skipped_sessions(part, origin)
         for issue in part.issues:
             self.source_issue(issue, origin)
 
     def stage_preview(self, groups, sessions, origins, name):
         comparable = set(self.journal.get("historyRows", [])) | set(self.journal.get("seen-" + name, []))
+        if name == "combined":
+            comparable.update(self.journal.get("legacyMidnights") or [])
         relevant = {row_descriptor(row): row for row in sessions.sessions
                     if row.schedule in {item["schedule"] for item in self.settings.versions} and
                     row_descriptor(row) not in comparable}

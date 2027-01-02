@@ -245,7 +245,7 @@ def _schedules(agent, path, details, requested, check_pending):
         if not agent.archive.valid_structure(part):
             continue
         sessions = list(agent.reports.archive_sessions(part, agent.FORMAT))
-        if len(sessions) != part.observed_counts[1]:
+        if len(sessions) + len(part.skipped_sessions) != part.observed_counts[1]:
             details['schedulesComplete'] = False
         for row in sessions:
             day = row.start_date or row.check_date
@@ -621,7 +621,10 @@ class Session:
                 result = _preview(body)
                 self._pending(pending)
                 if 'archive' not in body and result.get('schedulesComplete', True):
-                    return {k: result[k] for k in ('ok', 'dates', 'schedules')}
+                    fields = ('ok', 'dates', 'schedules')
+                    if result.get('skippedSessions'):
+                        fields += ('skippedSessions',)
+                    return {k: result[k] for k in fields}
                 return result
         if action == 'setup':
             plan = _calendar(body)

@@ -16,6 +16,8 @@ _DELIVERY_BLOCKERS = ('paused',) + _DELIVERY_REASONS
 
 MESSAGES = {
     'no_reports': 'Отчёты за эти сутки не поступали.',
+    'anomaly_only': 'Отчёт за эти сутки пришёл, но молоко из него не прочитано. '
+                    'Причина указана у дойки в журнале доек.',
     'outside_calendar': 'Дата вне календаря DairyPlan: привязка групп за эти сутки не подтверждена.',
     'paused': 'Приём DairyPlan на паузе. Сначала выполните сверку с архивом.',
     'delivery_in_progress': 'Идёт обмен с DairyPlan. Дождитесь его окончания и откройте окно переноса снова.',
@@ -155,12 +157,11 @@ def _defect(cfg, candidate, events):
     return rules.pair(cfg, candidate['close'], dict(batch['payload'], verified=True, evidence='manual'))[1]
 
 
-def _current_observation(j, day, cfg, slot):
+def _current_observation(j, day, cfg, slot, events):
     """Обычные (не архивные) отчёты этой дойки и решение оператора по ней."""
     name = slot['id']
     decision = j.decision(day, name)
     action = decision['action'] if decision else None
-    events = j.events(day, name)
     closes = [e for e, _ in events if e['type'] == 'mses']
     if not closes:
         return None, action
@@ -246,11 +247,14 @@ def transfer(j, day):
     sessions, strays = _archive(j, day)
     archive = [_archive_observation(j, day, cfg, s) for s in sessions]
     slots, observations = {}, list(archive)
+    has_anomaly = False
     # Разрыв касается потока текущих отчётов. Готовый архивный файл от него не зависит.
     gap = j.rt.get('review') and j.rt['reason'] == 'gap'
     for slot in cfg['slots']:
         name = slot['id']
-        current, action = _current_observation(j, day, cfg, slot)
+        events = j.events(day, name)
+        has_anomaly = has_anomaly or any(event['type'] == 'anomaly' for event, _ in events)
+        current, action = _current_observation(j, day, cfg, slot, events)
         old = [o for o in archive if o['slot'] == name]
         if current:
             if gap:
@@ -286,7 +290,7 @@ def transfer(j, day):
     for row in strays:
         if day_reason:
             _review(j, cfg, result, row, None, 'archive', blocked or row['reason'])
-    return _finish(result, day_reason)
+    return _finish(result, day_reason, has_anomaly=has_anomaly)
 
 
 def _totals(result, observations, unplaced, slots, reason_of):
@@ -373,7 +377,7 @@ def _outside_calendar(j, day, result):
     return _finish(result, 'outside_calendar')
 
 
-def _finish(result, day_reason):
+def _finish(result, day_reason, *, has_anomaly=False):
     visible = result['rows'] or result['totals'] or any(r['kg'] is not None for r in result['review'])
     sources = {x['source'] for x in (result['rows'] or result['totals'] + result['review']) if x['source']}
     result['source'] = None if not sources else (sources.pop() if len(sources) == 1 else 'mixed')
@@ -385,6 +389,9 @@ def _finish(result, day_reason):
         reason = day_reason or next((r['reason'] for r in result['review']), 'disputed')
     else:
         result['status'] = 'none'
-        reason = day_reason if day_reason in _DELIVERY_BLOCKERS else 'no_reports'
+        if day_reason in _DELIVERY_BLOCKERS:
+            reason = day_reason
+        else:
+            reason = 'anomaly_only' if has_anomaly else 'no_reports'
     result.update(_note(reason))
     return result

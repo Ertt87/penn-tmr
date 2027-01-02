@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 
-VERSION = '2.3.18'
+VERSION = '2.3.19'
 LOCAL_ONLY = os.environ.get('TMR_LOCAL_ONLY') == '1'
 SCHEMA_VERSION = 3
 FROZEN = bool(getattr(sys, 'frozen', False))
